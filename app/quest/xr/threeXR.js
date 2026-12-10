@@ -14,6 +14,7 @@
 // 头显里看得清(模块交 target.legible 时):1 像素的细线换成按像素定宽的粗线、淡线托亮、小字放大。
 import * as THREE from 'three';
 import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
+import { isRelayedSession, replayInputSources } from './sessionRelay';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
@@ -1075,6 +1076,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(nativeFramebufferScale(session)); }
 		if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(XR_FOVEATION); }
 		await renderer.xr.setSession(session);
+		if(isRelayedSession(session)){ replayInputSources(session); }   // 换模块接力来的会话:手柄早连上了,补发一次让 three 认上
 	}catch(e){
 		// 开场失败(参考空间不支持、显卡上下文切不过去等):场景与渲染器原样还原,会话关掉,错误交给调用方提示
 		threw = true;

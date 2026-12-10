@@ -15,9 +15,8 @@ describe('渲染清晰度', ()=>{
 		expect(nativeFramebufferScale({}, null)).toBe(1);
 		expect(nativeFramebufferScale({}, { getNativeFramebufferScaleFactor: ()=>{ throw new Error('x'); } })).toBe(1);
 	});
-	test('注视点是轻档(three.js 缺省 1.0 是最强一档,信息卡所在的视野边缘会糊)', ()=>{
-		expect(XR_FOVEATION).toBeGreaterThanOrEqual(0);
-		expect(XR_FOVEATION).toBeLessThanOrEqual(0.34);
+	test('注视点渲染关掉(视野外圈不降分辨率:指着远处星星时名牌 / 信息卡正落在那一圈)', ()=>{
+		expect(XR_FOVEATION).toBe(0);
 	});
 });
 

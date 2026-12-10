@@ -1,5 +1,6 @@
 // 天文馆:桌面版 PlanetariumMain 原样挂载(观测时间地点取当前命盘;改时间 / 地点 / 播放都在天文馆自己的控件里)。
-import { forwardRef, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import { releaseBabylonEngine } from '../xr/releaseGl';
 import PlanetariumMain from '../../components/planetarium/PlanetariumMain';
 
 import { findPlanetariumScene } from '../xr/babylonXR';
@@ -102,10 +103,21 @@ export function observationNow(fields, now = new Date(), zoneNow = null){
 
 function PlanetariumPane({ height, fields }, ref){
 	const hook = useRef({}).current;
+	const mainRef = useRef(null);   // 外层载入壳(看载入失败)
 	const instRef = useRef(null);   // 天文馆页组件实例:沉浸面板调它自己的时间 / 播放 / 图层方法(与平面画面同一套)
+	// 卸载(换模块)时:布局清理先于宿主组件的卸载,在这里记下引擎,等宿主拆完画布再交还上下文(见 xr/releaseGl.js)
+	useLayoutEffect(()=>()=>{
+		const scene = findPlanetariumScene();
+		const engine = scene && typeof scene.getEngine === 'function' ? scene.getEngine() : null;
+		if(engine){ releaseBabylonEngine(engine); }
+	}, []);
 	useImperativeHandle(ref, ()=>({
 		isReady(){
 			return !!(instRef.current && findPlanetariumScene());
+		},
+		// 渲染核心载入失败(离线时脚本取不到等):画不出来了,应用不再等它
+		loadFailed(){
+			return !!(mainRef.current && mainRef.current.state && mainRef.current.state.loadError);
 		},
 		xrSurface(){
 			const inst = instRef.current;
@@ -175,6 +187,7 @@ function PlanetariumPane({ height, fields }, ref){
 				dispatch={noopDispatch}
 				hook={hook}
 				instanceRef={instRef}
+				ref={mainRef}
 				active
 			/>
 		</div>

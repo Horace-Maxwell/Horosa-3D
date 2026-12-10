@@ -1,6 +1,7 @@
 // 主限法天球:桌面版 AstroPDSphere 原样挂载。已落库口径 / 构参 / 改口径后回写 fields
 // 全部走桌面版主限页同一组纯函数(direction/main/pdRequest + fetchFields)。
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import { releaseThreeRenderer } from '../xr/releaseGl';
 import AstroPDSphere from '../../components/astro3d/AstroPDSphere';
 import { appliedPdConfigFor, buildPrimaryDirectionRequestFor } from '../../components/direction/main/pdRequest';
 import { buildPrimaryDirectionFetchFields, normalizePdYears } from '../../components/direction/main/fetchFields';
@@ -51,6 +52,11 @@ function PdSpherePane({ height, fields, chartObj, onReplaceFields }, ref){
 	const sphereRef = useRef(null);
 	const mounted = useRef(true);
 	useEffect(()=>()=>{ mounted.current = false; }, []);
+	// 卸载(换模块)时:等宿主拆完画布再交还上下文(见 xr/releaseGl.js)
+	useLayoutEffect(()=>()=>{
+		const e = sphereRef.current && sphereRef.current.engine;
+		if(e && e.renderer){ releaseThreeRenderer(e.renderer); }
+	}, []);
 	// 沉浸模式:取桌面版组件里的 three.js 场景(AstroPDSphere → engine)
 	useImperativeHandle(ref, ()=>({
 		isReady(){

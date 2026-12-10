@@ -28,6 +28,7 @@ import { MODULES } from './questModules';
 import { registerQuestPwa, subscribePwa, applyPwaUpdate, askContentVersion } from './questPwa';
 import AboutPanel from './AboutPanel';
 import { immersiveSupported } from './xr/xrSupport';
+import { createSessionRelay } from './xr/sessionRelay';
 import { buildXrPanelState, runXrAction, launchedAsApp } from './questXrBridge';
 import XrEntry from './XrEntry';
 import { L, LANGS, getLang, setLang, onLangChange } from './questI18n';
@@ -138,6 +139,9 @@ export default function QuestApp(){
 		}
 	}, []);
 	const xrSwitchRef = useRef(null);
+	// 换模块的会话接力(见 xr/sessionRelay.js):旧会话一结束就申请好新会话拿着,新模块画好了交给它
+	const relayRef = useRef(null);
+	const dropRelay = ()=>{ const r = relayRef.current; relayRef.current = null; if(r){ r.release(); } };
 	const stageRef = useRef(null);
 	// 沉浸期间画面高度定住:进出头显时容器高度可能一闪为 0 或抖动,那会把 3D 画面卸掉 / 改尺寸(沉浸中改渲染尺寸三维库会拒绝)
 	const stageHLive = useStageHeight(stageRef);
@@ -306,17 +310,44 @@ export default function QuestApp(){
 			return;
 		}
 		enteringRef.current = true;
+		// 自动再进且手里拿着接力的会话:交给这个模块的引擎;手动进入不用它(拿着的就关掉)
+		const relay = relayRef.current;
+		relayRef.current = null;
+		const relayXr = auto && relay && (relay.state === 'held' || relay.state === 'requesting') ? relay : null;
+		if(relay && !relayXr){ relay.release(); }
 		setXrOn(true);
 		setNotice(null);
 		setEntryOpen(false);
 		try{
+			if(relayXr){
+				await relayXr.hold();
+				if(relayXr.state === 'lost' || relayXr.state === 'released'){
+					// 加载时用户按系统键退出了(或等太久已关):不再自动进
+					throw Object.assign(new Error('沉浸已退出'), { name: 'AbortError' });
+				}
+			}
+			if(!paneRef.current){
+				throw new Error('模块已关闭');
+			}
 			await paneRef.current.enterXR({
+				...(relayXr && relayXr.state === 'held' ? { xr: relayXr.xrFor() } : {}),
 				panel: xrPanel,
 				onEnd: ()=>{
 					enteringRef.current = false;
 					xrExitRef.current = null;
 					const next = xrSwitchRef.current;
 					xrSwitchRef.current = null;
+					if(next && typeof navigator !== 'undefined' && navigator.xr){
+						// 当场申请(还在扳机的宽限内),拿在手里;用户在加载时按系统键退出 = 不再自动进
+						dropRelay();
+						const r = createSessionRelay({
+							onLost: ()=>{ if(relayRef.current === r){ relayRef.current = null; setXrWant(null); } },
+							// 新模块迟迟画不好(载入失败等):不再干等,改弹入口
+							onTimeout: ()=>{ if(relayRef.current === r){ relayRef.current = null; setXrWant(null); setEntryOpen(true); } },
+						});
+						relayRef.current = r;
+						r.hold();
+					}
 					// 推迟一拍:会话结束的派发里还有引擎自己的收尾(还原画布、恢复渲染循环),
 					// 这时换模块会把旧模块的渲染器先拆掉
 					window.setTimeout(()=>{
@@ -333,12 +364,16 @@ export default function QuestApp(){
 			});
 		}catch(e){
 			enteringRef.current = false;
+			if(relayXr){ relayXr.release(); }   // 接力的会话没交出去(模块进入前就出错):关掉,不把人困在加载画面里
 			xrExitRef.current = null;    // 进不去:面板可能已登记过退出,作废(不然以后换模块会去关一个不存在的会话)
 			xrSwitchRef.current = null;
 			if(!mountedRef.current){
 				return;
 			}
 			setXrOn(false);
+			if(e && e.name === 'AbortError'){
+				return;   // 用户自己退出的:不提示、不弹入口
+			}
 			if(auto){
 				// 自动进入没被允许(网页里没有点按、或点按已过期):给入口,扳机点一下就进
 				setEntryOpen(true);
@@ -357,6 +392,11 @@ export default function QuestApp(){
 		const check = ()=>{
 			const ok = !!(paneRef.current && paneRef.current.isReady && paneRef.current.isReady());
 			setPaneReady(ok);
+			// 排着自动进入的模块载入失败(画不出来了):不再等,拿着的接力会话关掉、改弹入口(入口上看得到原因)
+			if(!ok && xrWant && paneRef.current && typeof paneRef.current.loadFailed === 'function' && paneRef.current.loadFailed()){
+				setXrWant(null);
+				setEntryOpen(true);
+			}
 		};
 		check();
 		const t = window.setInterval(check, 300);
@@ -370,6 +410,13 @@ export default function QuestApp(){
 			setEntryOpen(true);
 		}
 	}, [failure, xrWant, xrOn]);
+
+	// 不再排着自动进入(作废 / 改弹入口 / 失败)时,手里接力的会话关掉 —— 不然人停在加载画面里
+	useEffect(()=>{
+		if(!xrWant && !enteringRef.current){ dropRelay(); }
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [xrWant]);
+	useEffect(()=>()=>{ dropRelay(); }, []);
 
 	// 排着的自动进入只对它要的那个模块有效:用户在平面里换了别的模块,就作废(免得以后切回来突然进天球)
 	useEffect(()=>{

@@ -12,6 +12,7 @@
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
 import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
+import { isRelayedSession, replayInputSources } from './sessionRelay';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
@@ -300,7 +301,7 @@ export function createFadeMesh(B, scene, camera, alpha = 1){
 	}
 }
 
-export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null } = {}){
+export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null, xr: xrApi = null } = {}){
 	const B = (typeof window !== 'undefined' && window.BABYLON) || null;
 	const RM = B && B.RenderingManager;
 	const groupsWas = RM ? RM.MAX_RENDERINGGROUPS : null;
@@ -421,7 +422,14 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 手势追踪要在建会话时请求(关了默认按钮时,上面 optionalFeatures 不会转交给会话)。
 		// 渲染目标要传默认体验建好的那个(带上面的 outputCanvasOptions):传 undefined 时 Babylon 按缺省选项另建一个,
 		// 原生分辨率的取值器根本不会被读
+		// 换模块的会话接力(见 sessionRelay.js):应用交来一个「xr」,申请会话时交出旧会话结束那一刻就申请好的那个。
+		// Babylon 经会话管理器上的 _xrNavigator.xr 申请(7.54.3 构造时取 navigator;升级 Babylon 要复查)
+		if(xrApi && exp.sessionManager && typeof xrApi.requestSession === 'function'){
+			exp.sessionManager._xrNavigator = { xr: xrApi };
+		}
 		await exp.enterXRAsync('immersive-vr', 'local-floor', xr.renderTarget, { optionalFeatures: ['hand-tracking'] });
+		// 换模块接力来的会话:手柄早连上了,Babylon 只认 inputsourceschange —— 补发一次(已认的会跳过)
+		if(xrApi && exp.sessionManager && isRelayedSession(exp.sessionManager.session)){ replayInputSources(exp.sessionManager.session); }
 	}catch(e){
 		// 进不去(被拒、不支持 local-floor 等):这一套沉浸体验当场释放,免得每重试一次就多挂一套观察者
 		dispose();
