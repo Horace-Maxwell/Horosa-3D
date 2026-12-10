@@ -18,7 +18,7 @@ import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
 import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody } from './holo';
-import { hudFrame, reticlePose, tagPose, cardPose } from './hudLayout';
+import { hudFrame, reticlePose, tagPose, cardPose, tagSide } from './hudLayout';
 import { v3, sub, add, dot, scale as vscale, norm, len as vlen, qmul, qnorm, qyaw, qarc, qslerp, qangle, qlevel, ease, QI } from './vecMath';
 import { createLegibility } from './legible3';
 import { watchChartScript } from '../../utils/chartDrawGuard';
@@ -28,6 +28,7 @@ import {
 	drawPanel, drawHandle, drawHint, hintText, panelPose, yawOfForward, onPanelBody, hitPanel,
 } from './xrPanel';
 import { createPanelController } from './panelController';
+import { createFade } from './fade';
 
 export const VIEW_INSIDE = 'inside';
 export const VIEW_ORB = 'orb';
@@ -378,6 +379,29 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	const ground = groundDisc();
 	overlay.add(ground);
 	let lensSize = readLensSize();   // 放大镜大小(四档,存本机)
+	// 渐暗 / 渐亮(见 fade.js):叠画层里套在头上的黑色小球,画在最上面;换模块时先渐暗再退出
+	const fade = createFade();
+	let fadeMesh = null;
+	if(THREE.SphereGeometry && THREE.MeshBasicMaterial && THREE.Mesh){
+		fadeMesh = new THREE.Mesh(
+			// 半径取大(关了深度测试、最后画,多大都盖满):开场头一帧头显位姿还没写进相机,按缺省头位摆也罩得住坐着的人
+			new THREE.SphereGeometry(20, 16, 12),
+			new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: fade.alpha, side: THREE.BackSide !== undefined ? THREE.BackSide : 1, depthTest: false, depthWrite: false }),
+		);
+		fadeMesh.renderOrder = 1e9;
+		fadeMesh.frustumCulled = false;
+		overlay.add(fadeMesh);
+	}
+	const stepFade = (dt)=>{
+		const a = fade.step(dt);
+		if(!fadeMesh){
+			return;
+		}
+		fadeMesh.material.opacity = a;
+		fadeMesh.visible = a > 0.002;
+		const h = headNow();
+		if(h && fadeMesh.position && fadeMesh.position.set){ fadeMesh.position.set(h.x, h.y, h.z); }
+	};
 	const ctl = createPanelController({
 		app,
 		local: {
@@ -400,7 +424,12 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 					state.ground = !state.ground;
 				}
 			},
-			exit: endSession,
+			// 换模块:应用传 { fade: true },先渐暗再退出(帧不走时按墙钟兜底照样退)
+			exit: (opts)=>(opts && opts.fade && fadeMesh ? new Promise((res)=>fade.out(()=>{
+				res(endSession());
+				// 暗透了、退出也发了,2 秒后会话还在(退出没生效):渐亮回来,不把人困在黑屏里
+				setTimeout(()=>{ if(!ended){ fade.reveal(); } }, 2000);
+			})) : endSession()),
 		},
 	});
 	const aniso = renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function'
@@ -815,7 +844,8 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			const f = hudFrame(h, hp);
 			const r = reticlePose(f, 3.4);
 			showPlane(holo.hoverRet, r.pos, r.size, r.size, h);
-			const t = tagPose(f, r.size, TAG_M);
+			const cardOn = holo.card && holo.card.visible ? holo.card.position : null;
+			const t = tagPose(f, r.size, TAG_M, undefined, tagSide(f, cardOn));
 			showPlane(holo.tag, t.pos, t.k, t.k, h);
 		}else{
 			hideHolo(holo.hoverRet, holo.tag);
@@ -993,7 +1023,8 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		});
 		handGroups.forEach((h)=>{ if(h.parent){ h.parent.remove(h); } });
 		dots.dispose();
-		[panelMesh, handleMesh, hintMesh, holo.tag, holo.card, holo.hoverRet, holo.selRet, holo.leader, lens.disc, lens.rim].forEach(disposeMesh);
+		[panelMesh, handleMesh, hintMesh, holo.tag, holo.card, holo.hoverRet, holo.selRet, holo.leader, lens.disc, lens.rim, fadeMesh].forEach(disposeMesh);
+		fade.cancel();
 		if(lens.rt){ lens.rt.dispose(); lens.rt = null; }
 		if(legible){ legible.restore(); }
 		applyInsideHide(false);
@@ -1087,6 +1118,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		if(winFrames){ winFrames.tick(now); }
 		const dt = last === null ? 0 : Math.max(0, Math.min(0.1, (now - last) / 1000));
 		last = now;
+		stepFade(dt);
 		if(recentered){
 			recentered = false;
 			headMeasured = false;

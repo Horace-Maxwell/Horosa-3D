@@ -552,8 +552,9 @@ describe('天文馆沉浸(Babylon)', ()=>{
 			// 两只手都能点(手势追踪时 Babylon 不换手);射线只跟我们的板求交,从外面看时人被放大、射线要够长
 			pointerSelectionOptions: { enablePointerSelectionOnAllControllers: true, maxPointerDistance: 1e7 },
 		}));
-		expect(RM.MAX_RENDERINGGROUPS).toBe(6);
+		expect(RM.MAX_RENDERINGGROUPS).toBe(7);   // 面板 4、射线 5、渐暗黑幕 6
 		expect(scene.setRenderingAutoClearDepthStencil).toHaveBeenCalledWith(4, true, true, true);
+		expect(scene.setRenderingAutoClearDepthStencil).toHaveBeenCalledWith(6, true, true, true);
 		expect(exp.camera.position.set).toHaveBeenCalledWith(0, 0, 0);
 		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
 		const handle = meshes.find((m)=>m.name === 'quest-xr-handle');
@@ -1082,6 +1083,27 @@ describe('调整面板(three.js)', ()=>{
 		const groundOf = ()=>overlayOf().children[0];
 		return { scene, renderer, session, done, onEnd, click, panelMesh, handleMesh, groundOf, c0, c1 };
 	}
+
+	test('开场先黑、稳了渐亮;换模块(退出带 fade)先渐暗,暗透了才结束会话', async ()=>{
+		let exitFn = null;
+		const app = { getState: ()=>appState, act: jest.fn(), bindExit: (fn)=>{ exitFn = fn; } };
+		const x = await enter(app);
+		const fadeOf = ()=>x.panelMesh().parent.children.find((m)=>m.renderOrder === 1e9);
+		x.renderer.loop(1000);
+		expect(fadeOf().visible).toBe(true);
+		expect(fadeOf().material.opacity).toBe(1);
+		let t = 1000;
+		for(let i = 0; i < 90; i++){ t += 16; x.renderer.loop(t); }
+		expect(fadeOf().visible).toBe(false);   // 渐亮完:不挡
+		exitFn({ fade: true });
+		t += 16; x.renderer.loop(t);
+		t += 16; x.renderer.loop(t);
+		expect(x.session.ends).toBe(0);         // 还在渐暗
+		expect(fadeOf().material.opacity).toBeGreaterThan(0);
+		for(let i = 0; i < 40 && x.session.ends === 0; i++){ t += 16; x.renderer.loop(t); }
+		await Promise.resolve();
+		expect(x.session.ends).toBe(1);
+	});
 
 	test('开场:地面在脚下、面板收着;B 打开 / 再按收起,不退出;面板开着时把手藏起来', async ()=>{
 		const app = { getState: ()=>appState, act: jest.fn() };

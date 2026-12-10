@@ -280,9 +280,9 @@ export default function QuestApp(){
 			deviceNowProfile().then(apply).catch(()=>apply(nowProfile()));
 		},
 		switchModule: (key)=>{
-			// 换模块:先退出当前会话,退出回调里换模块并排队自动再进
+			// 换模块:先渐暗、再退出当前会话,退出回调里换模块并排队自动再进(新会话先黑、稳了再渐亮,见 xr/fade.js)
 			xrSwitchRef.current = key;
-			if(xrExitRef.current){ xrExitRef.current(); }
+			if(xrExitRef.current){ xrExitRef.current({ fade: true }); }
 		},
 	};
 	const xrPanel = useMemo(()=>{

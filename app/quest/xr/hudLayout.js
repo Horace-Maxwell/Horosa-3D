@@ -1,10 +1,14 @@
 // 全息界面在空间里的摆位(纯数据,两种引擎共用):准星、名牌、信息卡、引线都按「从眼睛看过去」的方向摆。
 // 准星不放在星的真实距离上(天文馆的星在几百米外),而放在 HUD 深度:最多 maxDist 米,星更近就略近于星。
 // 角大小固定(离得远就放大),看哪儿都一样大。handed:three.js 是右手系,Babylon 缺省左手系(「右边」的叉乘次序不同)。
-import { v3, add, sub, scale, cross, norm, len } from './vecMath';
+import { v3, add, sub, scale, cross, norm, len, dot } from './vecMath';
 
 const UP = v3(0, 1, 0);
 const DEG = Math.PI / 180;
+// 名牌 / 信息卡在头显里的角宽:画布上最小的字(名牌 28/960、信息卡 26/1120 像素)落到约 0.6° 以上 ——
+// 头显一度约 25 个像素,原来 12° / 26° 时小字只有 0.35° / 0.6°(九到十五个像素),指向远处的星时弹出来的字发糊
+export const TAG_DEG = 20;
+export const CARD_DEG = 30;
 
 export function hudFrame(head, target, { maxDist = 2.2, handed = 'right' } = {}){
 	const to = sub(target, head);
@@ -25,19 +29,29 @@ export function reticlePose(f, deg = 3.2){
 	return { pos: add(f.head, scale(f.dir, f.D)), size: 2 * f.D * Math.tan(deg / 2 * DEG) };
 }
 
-// 名牌:准星右上方;按深度缩放,保持在头显里约 tagDeg 度宽
-export function tagPose(f, retSize, tagM, tagDeg = 12){
+// 名牌:准星右上方(side = −1 时左上方);按深度缩放,保持在头显里约 tagDeg 度宽
+export function tagPose(f, retSize, tagM, tagDeg = TAG_DEG, side = 1){
 	const k = (2 * f.D * Math.tan(tagDeg / 2 * DEG)) / tagM.width;
 	const w = tagM.width * k;
 	const h = tagM.height * k;
-	const c = add(add(f.head, scale(f.dir, f.D)), add(scale(f.right, retSize * 0.62 + w / 2), scale(f.up, retSize * 0.35 + h * 0.1)));
+	const sr = scale(f.right, side < 0 ? -1 : 1);
+	const c = add(add(f.head, scale(f.dir, f.D)), add(scale(sr, retSize * 0.62 + w / 2), scale(f.up, retSize * 0.35 + h * 0.1)));
 	return { pos: c, k };
+}
+
+// 名牌放哪边:信息卡开着(avoid = 卡心位置)时放在背着卡片的那一边 —— 名牌 20° 宽,指着选中那颗左边的星时
+// 往右伸就压到卡片上(卡片更近,反把名牌挡住);没有卡片照旧放右边
+export function tagSide(f, avoid){
+	if(!avoid){
+		return 1;
+	}
+	return dot(norm(sub(avoid, f.head)), f.right) > 0 ? -1 : 1;
 }
 
 // 信息卡:在 cardDist 处、目标方向偏右;卡顶比目标略高。ratio = 卡片有内容那一截占整张画布的比例
 // 返回 { pos(卡心), k(缩放), from(引线起点:目标方向上的点), to(引线终点:卡片左上角附近) }
 // side:1 = 目标右边(缺省),−1 = 左边(指着它的手在右边时放左边,免得射线正好穿过卡片)
-export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = 26, gapDeg = 4, side = 1 } = {}){
+export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = CARD_DEG, gapDeg = 4, side = 1 } = {}){
 	const d = Math.min(cardDist, f.D);
 	const k = (2 * d * Math.tan(cardDeg / 2 * DEG)) / cardM.width;
 	const w = cardM.width * k;

@@ -1,9 +1,9 @@
 // 头显「指向与查看」:查看状态机(选中 / 双击锁定 / 握把 / 点空处 / 卡片按钮)、HUD 摆位、四元数、角度拾取、天文馆星名双语。
 import { createInspector, DOUBLE_SECONDS } from '../xr/inspector';
-import { hudFrame, reticlePose, tagPose, cardPose } from '../xr/hudLayout';
+import { hudFrame, reticlePose, tagPose, cardPose, tagSide, TAG_DEG, CARD_DEG } from '../xr/hudLayout';
 import { v3, add, sub, scale, len, norm, dot, qrot, qyaw, qarc, qmul, qconj, qlevel, qslerp, qangle, qaxis, QI } from '../xr/vecMath';
 import { angularPick } from '../xr/paneInspect';
-import { layoutCard, hitCard, onCardBody, CARD_W, CARD_H, TAG_M, CARD_M } from '../xr/holo';
+import { layoutCard, hitCard, onCardBody, drawTag, drawCard, CARD_W, CARD_H, TAG_W, TAG_M, CARD_M } from '../xr/holo';
 import { setLang, getLang } from '../questI18n';
 
 const near = (a, b, eps = 1e-9)=>{
@@ -348,5 +348,67 @@ describe('主限法点名 / 方向列表:英文按点位 id 拼(不翻平面版�
 	test('方向摘要:顺逆 + 度分 + 迫星 → 应星', ()=>{
 		expect(pdDirectionEnglish({ converse: true, arc: -0.7833, prom: 'D_Uranus_60', sig: 'N_Neptune_0' })).toBe('Converse 0°47′ Uranus 60° dexter → Neptune');
 		expect(pdDirectionEnglish({ converse: false, arc: 5.9999, prom: 'N_Sun_0', sig: 'Asc' })).toBe('Direct 6°00′ Sun → Ascendant');
+	});
+});
+
+describe('名牌 / 信息卡在头显里看得清', ()=>{
+	// 记下画布上用过的每个字号(像素),其余绘制调用都吞掉
+	const recorder = ()=>{
+		const sizes = [];
+		const g = new Proxy({}, {
+			get: (t, k)=>{
+				if(k === 'measureText'){ return (str)=>({ width: `${str}`.length * 20 }); }
+				if(k in t){ return t[k]; }
+				return ()=>{};
+			},
+			set: (t, k, v)=>{
+				if(k === 'font'){ const m = /(\d+)px/.exec(v); if(m){ sizes.push(Number(m[1])); } }
+				t[k] = v;
+				return true;
+			},
+		});
+		return { g, sizes };
+	};
+	const degOf = (px, canvasW, deg)=>px / canvasW * deg;
+	test('最小的字也有 0.55° 以上(头显一度约 25 像素;原来名牌 12° 宽时小字只有 0.35°,指向远处的星时发糊)', ()=>{
+		const t = recorder();
+		drawTag(t.g, { title: 'Sirius', kicker: 'Star', hint: 'Trigger to select' });
+		expect(t.sizes.length).toBeGreaterThan(0);
+		expect(degOf(Math.min(...t.sizes), TAG_W, TAG_DEG)).toBeGreaterThan(0.55);
+		const c = recorder();
+		const card = { title: 'Sirius', subtitle: 'α CMa', kicker: 'Star', rows: [['Magnitude', '−1.46']], list: { title: 'l', items: [{ id: '1', text: 'x' }], more: (n)=>`${n}` }, footer: 'f', actions: { lock: 'Lock' } };
+		drawCard(c.g, card, layoutCard(card), null, null);
+		expect(c.sizes.length).toBeGreaterThan(3);
+		expect(degOf(Math.min(...c.sizes), CARD_W, CARD_DEG)).toBeGreaterThan(0.55);
+	});
+	test('名牌 / 卡片在任何深度都保持这个角宽', ()=>{
+		[0.5, 2.2].forEach((D)=>{
+			const f = hudFrame(v3(0, 1.6, 0), v3(0, 1.6, -D / 0.95));
+			const t = tagPose(f, reticlePose(f).size, TAG_M);
+			const w = TAG_M.width * t.k;
+			expect(2 * Math.atan(w / 2 / f.D) * 180 / Math.PI).toBeCloseTo(TAG_DEG, 6);
+		});
+		const f = hudFrame(v3(0, 1.6, 0), v3(0, 1.6, -800));
+		const c = cardPose(f, CARD_M, 0.5);
+		expect(2 * Math.atan(c.w / 2 / 1.45) * 180 / Math.PI).toBeCloseTo(CARD_DEG, 6);
+	});
+});
+
+test('名牌背着信息卡放:卡在右边就放左边,卡在左边 / 没有卡片放右边(两种手系都按看上去的左右)', ()=>{
+	['right', 'left'].forEach((handed)=>{
+		const head = v3(0, 1.6, 0);
+		const f = hudFrame(head, v3(0, 1.6, handed === 'left' ? 800 : -800), { handed });
+		const ret = reticlePose(f).size;
+		const cardRight = add(add(head, scale(f.dir, 1.45)), scale(f.right, 0.4));
+		const cardLeft = add(add(head, scale(f.dir, 1.45)), scale(f.right, -0.4));
+		expect(tagSide(f, cardRight)).toBe(-1);
+		expect(tagSide(f, cardLeft)).toBe(1);
+		expect(tagSide(f, null)).toBe(1);
+		const centre = add(head, scale(f.dir, f.D));
+		const l = tagPose(f, ret, TAG_M, undefined, -1);
+		const r = tagPose(f, ret, TAG_M);
+		expect(dot(sub(l.pos, centre), f.right)).toBeLessThan(0);
+		expect(dot(sub(r.pos, centre), f.right)).toBeGreaterThan(0);
+		expect(dot(sub(l.pos, centre), f.up)).toBeCloseTo(dot(sub(r.pos, centre), f.up), 9);
 	});
 });

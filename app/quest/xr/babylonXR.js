@@ -17,7 +17,7 @@ import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
 import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody } from './holo';
-import { hudFrame, reticlePose, tagPose, cardPose } from './hudLayout';
+import { hudFrame, reticlePose, tagPose, cardPose, tagSide } from './hudLayout';
 import { v3, add, sub, dot, scale as vscale, norm, len as vlen, qmul, qnorm, qconj, qrot, qyaw, qarc, qslerp, qangle, qlevel, ease, QI } from './vecMath';
 import {
 	PANEL_W, PANEL_H, PANEL_M, HANDLE_W, HANDLE_H, HANDLE_M, HINT_W, HINT_H, HINT_M,
@@ -25,6 +25,7 @@ import {
 	drawPanel, drawHandle, drawHint, hintText, panelPose, yawOfForward, onPanelBody, hitPanel,
 } from './xrPanel';
 import { createPanelController } from './panelController';
+import { createFade } from './fade';
 
 const HINT_SECONDS = 12;
 const LABEL_FRAMES = 30;         // 名牌放大每隔这么多帧重算一次(新建的名牌最多晚半秒放大)
@@ -33,7 +34,8 @@ const REFRESH_FRAMES = 12;       // 面板内容每隔这么多帧比一次指�
 // Babylon 默认只渲染 0–3 组(RenderingManager.MAX_RENDERINGGROUPS = 4,每帧现读):沉浸期间临时放宽到 6,退出放回
 const UI_GROUP = 4;              // 面板 / 把手 / 提示 / 手部关节点
 const POINTER_GROUP = 5;         // 射线与落点圆点:指着面板时看得见落在哪个按钮上
-const GROUPS_NEEDED = 6;
+const FADE_GROUP = 6;            // 渐暗 / 渐亮的黑幕:单独最后一组,连射线一起盖住(同组透明件按 alphaIndex 排,射线缺省是最大值,会排在黑幕之后)
+const GROUPS_NEEDED = 7;
 const HEAD_MIN_Y = 0.05;         // 头显位姿还没到(相机还在原点)时不摆把手
 const DEFAULT_HEAD_Y = 1.5;      // 位姿还没到时先按这个眼高摆面板,到了再按真头位重摆
 export const VIEW_GROUND = 'ground';
@@ -244,6 +246,60 @@ export function xrPressTracker(scene){
 // opts.inspect():天文馆交来的「指向与查看」接口(见 planetariumInspect);opts.sceneMode(mode):切天文馆的地表 / 外观场景(不动相机)
 const NEAR_M = 0.05;   // 近裁剪面(米)
 
+// 放大镜圆盘的贴图坐标按「离屏渲染图」摆正:Babylon 的 CreateDisc 把圆盘顶端对到 v = 0,
+// 而渲染目标的图 v = 0 是画面底边 —— 原样贴上去镜内整幅上下颠倒(天空在下、地面在上)。左右本来就对(u 随 x 增)。
+// 这里按每个顶点的位置重写 v = (1 + y / 半径) / 2(顶端 = 画面顶边),与 Babylon 的 UV 朝向开关无关
+export function lensDiscUvUpright(B, disc){
+	if(!B || !disc || typeof disc.getVerticesData !== 'function'){
+		return false;
+	}
+	const pos = disc.getVerticesData(B.VertexBuffer.PositionKind);
+	const uv = disc.getVerticesData(B.VertexBuffer.UVKind);
+	if(!pos || !uv || uv.length / 2 !== pos.length / 3){
+		return false;
+	}
+	let r = 0;
+	for(let i = 0; i < pos.length; i += 3){ r = Math.max(r, Math.hypot(pos[i], pos[i + 1])); }
+	if(!(r > 0)){
+		return false;
+	}
+	const out = new Float32Array(uv.length);
+	for(let i = 0, j = 0; i < pos.length; i += 3, j += 2){
+		out[j] = (1 + pos[i] / r) / 2;
+		out[j + 1] = (1 + pos[i + 1] / r) / 2;
+	}
+	disc.setVerticesData(B.VertexBuffer.UVKind, out);
+	return true;
+}
+
+// 渐暗 / 渐亮的黑幕(见 fade.js):挂在头显相机下的背面小球,单独放在最后一组(FADE_GROUP)、深度测试恒通过,
+// 盖住天空、面板、射线;不可拾取,放大镜也不画它(questXR)。没有 Babylon / 建不了就返回 null(照旧不渐变)
+export function createFadeMesh(B, scene, camera, alpha = 1){
+	if(!B || !B.MeshBuilder || typeof B.MeshBuilder.CreateSphere !== 'function' || !camera){
+		return null;
+	}
+	try{
+		const mesh = B.MeshBuilder.CreateSphere('quest-xr-fade', { diameter: 0.4, segments: 8, sideOrientation: B.Mesh.BACKSIDE }, scene);
+		const fm = new B.StandardMaterial('quest-xr-fade-mat', scene);
+		fm.disableLighting = true;
+		fm.emissiveColor = new B.Color3(0, 0, 0);
+		fm.diffuseColor = new B.Color3(0, 0, 0);
+		fm.backFaceCulling = false;
+		fm.disableDepthWrite = true;
+		fm.depthFunction = (B.Constants && B.Constants.ALWAYS) || 519;
+		fm.alpha = alpha;
+		fm.transparencyMode = 2;   // 一直按透明件画(MATERIAL_ALPHABLEND)
+		mesh.material = fm;
+		mesh.renderingGroupId = FADE_GROUP;
+		mesh.isPickable = false;
+		mesh.metadata = { questXR: true };
+		mesh.parent = camera;
+		return mesh;
+	}catch(e){
+		return null;
+	}
+}
+
 export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null } = {}){
 	const B = (typeof window !== 'undefined' && window.BABYLON) || null;
 	const RM = B && B.RenderingManager;
@@ -255,6 +311,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 新加的两组各自先清深度:面板不被天空的深度挡住,射线不被面板挡住
 		scene.setRenderingAutoClearDepthStencil(UI_GROUP, true, true, true);
 		scene.setRenderingAutoClearDepthStencil(POINTER_GROUP, true, true, true);
+		scene.setRenderingAutoClearDepthStencil(FADE_GROUP, true, true, true);
 	}
 	// Babylon 的指针选择特性挂上时把「每次移动都拾取指针下的网格」打开、卸下时不关:进来前记下,退出放回(平面画面不白做拾取)
 	const pickUnderWas = scene.constantlyUpdateMeshUnderPointer;
@@ -543,8 +600,28 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			writeLensSize(key);
 			applyLensSize();
 		};
+		// 渐暗 / 渐亮(见 fade.js):挂在头显相机下的黑色小球,画在最上面;换模块时先渐暗再退出
+		const fade = createFade();
+		extras.push({ dispose: ()=>fade.cancel() });   // 会话被系统结束时撤掉渐暗的兜底定时器
+		const fadeMesh = createFadeMesh(B, scene, exp.camera, fade.alpha);
+		if(fadeMesh){ meshes.push(fadeMesh); }
+		const stepFade = (dt)=>{
+			const a = fade.step(dt);
+			if(!fadeMesh){
+				return;
+			}
+			fadeMesh.material.alpha = a;
+			fadeMesh.setEnabled(a > 0.002);
+			const k = Math.max(1, rs.S);   // 外视角时近裁剪面随缩放放大:球跟着放大,不被裁掉
+			if(fadeMesh.scaling.x !== k){ fadeMesh.scaling.set(k, k, k); }
+		};
 		const ctlLocal = {
-			exit,
+			// 换模块:应用传 { fade: true },先渐暗再退出(帧不走时按墙钟兜底照样退)
+			exit: (opts)=>(opts && opts.fade && fadeMesh ? new Promise((res)=>fade.out(()=>{
+				res(exit());
+				// 暗透了、退出也发了,2 秒后会话还在(退出没生效):渐亮回来,不把人困在黑屏里
+				setTimeout(()=>{ if(exp.state !== 3 && !scene.isDisposed){ fade.reveal(); } }, 2000);
+			})) : exit()),
 			view: ()=>[
 				{ id: `view:${VIEW_GROUND}`, label: L('站在地面', 'On the ground'), active: rs.view === VIEW_GROUND },
 				{ id: `view:${VIEW_OUTSIDE}`, label: L('从外面看', 'From outside'), active: rs.view === VIEW_OUTSIDE },
@@ -665,6 +742,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				lens.rtt.renderListPredicate = (m)=>!(m.metadata && m.metadata.questXR) && m.renderingGroupId < UI_GROUP && m.layerMask !== 0;
 				lens.rtt.forceLayerMaskCheck = true;
 				lens.disc = B.MeshBuilder.CreateDisc('quest-xr-lens', { radius: LENS_R, tessellation: 96, sideOrientation: B.Mesh.DOUBLESIDE }, scene);
+				lensDiscUvUpright(B, lens.disc);   // 不翻的话镜内上下颠倒(见 lensDiscUvUpright)
 				const mat = new B.StandardMaterial('quest-xr-lens-mat', scene);
 				mat.emissiveTexture = lens.rtt;
 				mat.disableLighting = true;
@@ -974,7 +1052,8 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				const f = hudFrame(h, toLocal(hpw), { handed: 'left' });
 				const r = reticlePose(f, 3.4);
 				show(holo.hoverRet, r.pos, r.size, r.size, h);
-				const t = tagPose(f, r.size, TAG_M);
+				const cardOn = holo.card && holo.card.isEnabled() && holo.cardAt ? holo.cardAt.pos : null;
+				const t = tagPose(f, r.size, TAG_M, undefined, tagSide(f, cardOn));
 				show(holo.tag, t.pos, t.k, t.k, h);
 			}else{
 				hide(holo.hoverRet, holo.tag);
@@ -1313,6 +1392,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 			const dt = lastT === null ? 0 : Math.min(0.1, Math.max(0, (now - lastT) / 1000));
 			lastT = now;
+			stepFade(dt);
 			// 系统菜单盖在上面时不读手柄
 			const s = sessionVisible(session) ? readSticks(session) : { x: 0, y: 0, a: false, b: false, squeeze: false, src: null };
 			if(s.b && !bWas){
