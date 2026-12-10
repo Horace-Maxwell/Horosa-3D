@@ -6,6 +6,7 @@ export const QUEST_STORAGE_KEYS = [
 	{ key: 'horosa.quest.profiles.v1', kind: 'user-data', backup: true, format: 'json', restoreReplace: '头显版的命盘列表,整份随头显本机走', label: '头显版命盘列表' },
 	{ key: 'horosa.quest.session.v1', kind: 'settings', backup: true, format: 'json', label: '头显版上次状态(当前命盘 / 模块)' },
 	{ key: 'horosa.quest.uiScale.v1', kind: 'device-local', backup: false, label: '头显版界面大小' },
+	{ key: 'horosa.quest.lang.v1', kind: 'settings', backup: true, format: 'text', label: '头显版界面语言(英文 / 中文)' },
 ];
 
 QUEST_STORAGE_KEYS.forEach((e)=>{

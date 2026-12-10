@@ -4,6 +4,10 @@ import ReactDOM from 'react-dom';
 import { act } from 'react-dom/test-utils';
 import { ConfigProvider } from 'antd';
 import ProfilePanel from '../ProfilePanel';
+import { setLang } from '../questI18n';
+
+// 本文件查的是面板的行为,文案按中文写:界面语言定为中文
+beforeAll(()=>{ setLang('zh'); });
 
 const P1 = { id: 'now', name: '此刻', date: '2026-12-08', time: '22:00:00', zone: '+08:00', zoneAuto: true, place: { name: '北京', lat: 39.9042, lon: 116.4074 } };
 const P2 = { ...P1, name: '此刻', time: '22:00:05', zone: '-05:00', place: { name: '纽约', lat: 40.7128, lon: -74.006 } };

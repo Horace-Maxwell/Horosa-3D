@@ -6,6 +6,10 @@ import {
 import { loadProfiles, saveProfile, removeProfile, loadSession, saveSession, PROFILES_KEY, MAX_PROFILES } from '../questStore';
 import { autoScale, resolveScale, SCALE_MIN, SCALE_MAX } from '../questScale';
 import { fieldsToParams } from '../../models/astro/fields';
+import { setLang } from '../questI18n';
+
+// 校验说明按中文逐字核对:界面语言定为中文(英文写法另在 questI18nApp.test.js 里看)
+beforeAll(()=>{ setLang('zh'); });
 
 const BJ = placeRecord({ name: '北京', region: '中国', gpsLat: 39.9042, gpsLon: 116.4074 });
 const base = { id: 'p1', name: '甲', date: '1990-06-15', time: '08:30:00', zone: '+08:00', place: BJ };

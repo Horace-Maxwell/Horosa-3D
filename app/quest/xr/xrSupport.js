@@ -16,6 +16,7 @@ export function readSticks(session){
 		return out;
 	}
 	let best = 0;
+	let pressSrc = null;
 	for(const src of session.inputSources){
 		const gp = src.gamepad;
 		if(!gp){
@@ -25,17 +26,22 @@ export function readSticks(session){
 		const x = Number(ax.length >= 4 ? ax[2] : ax[0]) || 0;
 		const y = Number(ax.length >= 4 ? ax[3] : ax[1]) || 0;
 		const m = Math.hypot(x, y);
-		if(m > best){
+		// 摇杆静止时也有零点几的漂移:过了死区才算「这只手在推」(不然另一只手按键的震动会给到漂移的这只)
+		if(m > best && Math.max(Math.abs(x), Math.abs(y)) >= DEADZONE){
 			best = m;
 			out.x = x;
 			out.y = y;
 			out.src = src;
 		}
 		const bt = gp.buttons || [];
-		if(bt[4] && bt[4].pressed){ out.a = true; }   // A / X
-		if(bt[5] && bt[5].pressed){ out.b = true; }   // B / Y
-		if(bt[1] && bt[1].pressed){ out.squeeze = true; }
+		const on = (i)=>!!(bt[i] && bt[i].pressed);
+		if(on(4)){ out.a = true; }   // A / X
+		if(on(5)){ out.b = true; }   // B / Y
+		if(on(1)){ out.squeeze = true; }
+		if(!pressSrc && (on(4) || on(5) || on(1))){ pressSrc = src; }
 	}
+	// 只按了键、摇杆没推:震按键的那只手(不然 A / B / 握把的反馈震不出来)
+	if(!out.src){ out.src = pressSrc; }
 	return out;
 }
 
@@ -80,5 +86,63 @@ export function shadowMethods(obj, overrides){
 		saved.forEach(([k, own, prev])=>{
 			if(own){ obj[k] = prev; }else{ delete obj[k]; }
 		});
+	};
+}
+
+// 沉浸时代为推进窗口的逐帧回调:Quest 浏览器沉浸时不跑 window.requestAnimationFrame,
+// 模块自己的补间(主限法天球播放、锁定转动)、换语言 / 简繁后的名牌重画都挂在它上面,会卡住。
+// 期间把它换成「排队 + 同时照常向窗口登记」:头显每帧 tick 一次跑掉排着的;窗口那边若也跑了(平面页面还可见时),谁先到谁跑,不重复
+export function pumpWindowFrames(win = (typeof window !== 'undefined' ? window : null)){
+	if(!win || typeof win.requestAnimationFrame !== 'function'){
+		return null;
+	}
+	const origR = win.requestAnimationFrame;
+	const origC = win.cancelAnimationFrame;
+	const pending = new Map();   // 我们的编号 → { cb, native }
+	let seq = 0;
+	const run = (id, t)=>{
+		const job = pending.get(id);
+		if(!job){
+			return;
+		}
+		pending.delete(id);
+		job.cb(t);
+	};
+	const raf = (cb)=>{
+		seq += 1;
+		const id = -seq;   // 负号:与窗口自己的编号分开
+		const job = { cb, native: null };
+		pending.set(id, job);
+		job.native = origR.call(win, (t)=>run(id, t));
+		return id;
+	};
+	const caf = (id)=>{
+		const job = pending.get(id);
+		if(job){
+			pending.delete(id);
+			if(job.native != null && typeof origC === 'function'){ origC.call(win, job.native); }
+			return;
+		}
+		if(typeof origC === 'function'){ origC.call(win, id); }
+	};
+	win.requestAnimationFrame = raf;
+	win.cancelAnimationFrame = caf;
+	return {
+		tick(t){
+			if(!pending.size){
+				return;
+			}
+			const ids = [...pending.keys()];   // 这一拍只跑此刻排着的;回调里再登记的留到下一拍
+			ids.forEach((id)=>{
+				const job = pending.get(id);
+				if(job && job.native != null && typeof origC === 'function'){ origC.call(win, job.native); }
+				try{ run(id, t); }catch(e){ /* 单个回调出错不连累其余 */ }
+			});
+		},
+		// 还原:还排着的照样会由窗口那边的登记跑掉
+		restore(){
+			if(win.requestAnimationFrame === raf){ win.requestAnimationFrame = origR; }
+			if(win.cancelAnimationFrame === caf){ win.cancelAnimationFrame = origC; }
+		},
 	};
 }

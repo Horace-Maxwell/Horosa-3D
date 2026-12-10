@@ -2,6 +2,10 @@
 import { layoutPanel, hitPanel, PANEL_W, PANEL_H, panelPose, yawOfForward, EXIT_ARM_SECONDS } from '../xr/xrPanel';
 import { createPanelController } from '../xr/panelController';
 import { buildXrPanelState, runXrAction, launchedAsApp } from '../questXrBridge';
+import { setLang } from '../questI18n';
+
+// 这一组断言的是中文界面的字(版面 / 行为与语言无关;英文另见 questI18nApp 与下面「提示」一条)
+beforeAll(()=>{ setLang('zh'); });
 
 const profiles = [
 	{ id: 'a', name: '示例甲', date: '1990-06-15', time: '08:30:00', zone: '+08:00', zoneAuto: true, place: { name: '北京', gpsLat: 39.9, gpsLon: 116.4 } },
@@ -204,11 +208,22 @@ describe('面板文字与提示', ()=>{
 		expect(textWidth('ab', 10)).toBeCloseTo(11.6, 6);
 	});
 	test('提示随输入方式换:手势 / 手柄(天文馆不提摇杆)', ()=>{
-		const { hintText, HINT_TEXT, HINT_TEXT_FIXED, HINT_TEXT_HANDS } = require('../xr/xrPanel');
-		expect(hintText({ hands: true })).toBe(HINT_TEXT_HANDS);
-		expect(hintText({ hands: false, sticks: true })).toBe(HINT_TEXT);
-		expect(hintText({ hands: false, sticks: false })).toBe(HINT_TEXT_FIXED);
-		expect(HINT_TEXT_HANDS).toMatch(/捏/);
+		const { hintText, hintLines } = require('../xr/xrPanel');
+		// 手势:说「捏」;手柄:扳机看详情、连按两下 / 握把锁定、B / Y 面板
+		expect(hintText({ hands: true })).toMatch(/捏/);
+		const inside = hintText({ hands: false, sticks: true, inside: true });
+		const orb = hintText({ hands: false, sticks: true, inside: false });
+		[inside, orb].forEach((t)=>expect(t).toMatch(/扳机.*详情.*连按两下.*握把.*锁定.*B \/ Y/));
+		expect(inside).toMatch(/放大镜/);
+		expect(orb).toMatch(/走进球里/);
+		// 模块另给摇杆说法(天文馆):接在通用说法后面
+		expect(hintText({ hands: false, sticks: true, extra: '某某' })).toMatch(/ · 某某$/);
+		// 两行以内
+		expect(hintLines(inside, 38, 1520).length).toBeLessThanOrEqual(2);
+		// 英文界面
+		setLang('en');
+		expect(hintText({ hands: false, sticks: true, inside: true })).toMatch(/Trigger.*details.*lock.*B \/ Y: menu/);
+		setLang('zh');
 	});
 	test('四个很长的命盘名:按钮宽度封顶、仍排在一行,后面的「显示」「模块」行不被挤出板外', ()=>{
 		const long = (k)=>({ id: `profile:${k}`, label: `一个特别特别特别长的命盘名字${k}`, active: k === 'a' });

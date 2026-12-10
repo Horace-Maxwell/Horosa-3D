@@ -1,9 +1,10 @@
-// 头显版应用壳:顶栏(模块切换 / 当前命盘 / 界面大小 / 沉浸)+ 当前模块铺满其余空间 + 命盘面板 + 启动屏。
+// 头显版应用壳:顶栏(模块切换 / 当前命盘 / 界面大小 / 语言 / 沉浸)+ 当前模块铺满其余空间 + 命盘面板 + 启动屏。
 // 三个 3D 模块是桌面版同一份组件;算盘请求经本地计算通道进头显里的计算引擎(quest/engine)。
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';   // jest 用经典 JSX 转换,要 React 在作用域里
 import { createDeferredResizeObserver } from '../utils/deferredResizeObserver';
 import { ConfigProvider } from 'antd';
 import zhCN from 'antd/es/locale/zh_CN';
+import enUS from 'antd/es/locale/en_US';
 import 'moment/locale/zh-cn';
 // 全站样式:与桌面版布局层同样以 CSS Modules 方式引入(文件里的 :global 块只有这样才生效)
 import appGlobalStyles from '../layouts/app.less';
@@ -15,11 +16,12 @@ import { fetchChart } from '../services/astro';
 import { fieldsToParams } from '../models/astro/fields';
 import { randomStr } from '../utils/helper';
 import { getEngine } from './engine/engineClient';
+import { installSceneLabelLang } from './questCanvasLang';
 import { lastQuestComputeError } from './engine/routes';
 import { QUEST_ENGINE_BASE } from './questBoot';
 import BootScreen from './BootScreen';
 import ProfilePanel from './ProfilePanel';
-import { nowProfile, deviceNowProfile, profileToFields, profileFromFields, patchFields, profileSummary } from './questProfile';
+import { nowProfile, deviceNowProfile, profileToFields, profileFromFields, patchFields, profileSummary, profileDisplayName } from './questProfile';
 import { loadProfiles, saveProfile, removeProfile, loadSession, saveSession } from './questStore';
 import { SCALE_PRESETS, readScalePref, applyScale } from './questScale';
 import { MODULES } from './questModules';
@@ -28,8 +30,15 @@ import AboutPanel from './AboutPanel';
 import { immersiveSupported } from './xr/xrSupport';
 import { buildXrPanelState, runXrAction, launchedAsApp } from './questXrBridge';
 import XrEntry from './XrEntry';
+import { L, LANGS, getLang, setLang, onLangChange } from './questI18n';
+
+// 三维场景画在画布上的名牌(方位 / 圈名 / 星名)随界面语言换写法:模块一加载就挂上(引擎建场景时就按当前语言画)
+installSceneLabelLang();
 
 const moduleNeedsChart = (key)=>!!(MODULES.find((m)=>m.key === key) || {}).needsChart;
+// 「没算出来」又没有更具体的原因:状态里存这个记号,显示时按当前语言写(切语言后跟着换)
+const NO_CHART = 'quest:no-chart';
+const failureMessage = (f)=>(f === NO_CHART ? L('没能算出这一盘', 'Couldn’t calculate this chart') : f);
 
 const PlanetariumPane = lazy(()=>import(/* webpackChunkName: "quest-planetarium" */ './panes/PlanetariumPane'));
 const Chart3DPane = lazy(()=>import(/* webpackChunkName: "quest-chart3d" */ './panes/Chart3DPane'));
@@ -81,7 +90,18 @@ function useStageHeight(ref){
 	return h;
 }
 
+// 界面语言:切了整个应用重画(界面上的字都是渲染时按当前语言取的);根元素的 lang 跟着换(读屏 / 断词 / 字体回退)
+function useQuestLang(){
+	const [lang, setLangState] = useState(getLang);
+	useEffect(()=>onLangChange(setLangState), []);
+	useEffect(()=>{
+		document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+	}, [lang]);
+	return lang;
+}
+
 export default function QuestApp(){
+	const lang = useQuestLang();
 	const engine = useMemo(()=>getEngine({ baseUrl: QUEST_ENGINE_BASE }), []);
 	const [engineState, setEngineState] = useState(engine.getState());
 	const [profiles, setProfiles] = useState(()=>loadProfiles());
@@ -184,7 +204,7 @@ export default function QuestApp(){
 			setComputing(false);
 			const Result = rsp && rsp.Result;
 			if(!Result || !Result.params){
-				fail('没能算出这一盘');
+				fail(NO_CHART);
 				return;
 			}
 			Result.params.name = fields.name ? fields.name.value : null;
@@ -198,7 +218,7 @@ export default function QuestApp(){
 				return;
 			}
 			setComputing(false);
-			fail((e && e.message) || '没能算出这一盘');
+			fail((e && e.message) || NO_CHART);
 		});
 	}, [fields, ready]);
 
@@ -323,7 +343,7 @@ export default function QuestApp(){
 				// 自动进入没被允许(网页里没有点按、或点按已过期):给入口,扳机点一下就进
 				setEntryOpen(true);
 			}else{
-				setNotice(`没能进入天球：${(e && e.message) || e}`);
+				setNotice(`${L('没能进入天球：', 'Couldn’t enter VR: ')}${(e && e.message) || e}`);
 			}
 		}
 	};
@@ -375,16 +395,19 @@ export default function QuestApp(){
 	const needsChart = moduleMeta && moduleMeta.needsChart;
 	// 要命盘的模块:没有盘、这一盘还在算、或算失败了(后两种手上那张是上一盘,和顶栏写的命盘对不上)都不能进
 	const chartBlocked = !!needsChart && (!chartObj || !!failure || computing);
+	// 语言切换:显示「另一种」语言的名字(用那种语言写,认得的人一眼看见)
+	const otherLang = LANGS.find((l)=>l.id !== lang) || LANGS[0];
+	const failureText = failure ? `${L('这一盘没能算出来：', 'This chart couldn’t be calculated: ')}${failureMessage(failure)}` : '';
 
 	return (
-		<ConfigProvider locale={zhCN} autoInsertSpaceInButton={false}>
+		<ConfigProvider locale={lang === 'zh' ? zhCN : enUS} autoInsertSpaceInButton={false}>
 			<div className="quest-app horosa-workspace-shell">
 				<header className="quest-bar">
-					<div className="quest-brand" aria-label="星阙 3D">
-						<span className="quest-brand-mark">星阙</span>
+					<div className="quest-brand" aria-label={L('星阙 3D', 'Horosa 3D')}>
+						<span className="quest-brand-mark">{L('星阙', 'Horosa')}</span>
 						<span className="quest-brand-sub">3D</span>
 					</div>
-					<nav className="quest-modules" aria-label="模块">
+					<nav className="quest-modules" aria-label={L('模块', 'Modules')}>
 						{MODULES.map((m)=>(
 							<button
 								key={m.key} type="button"
@@ -400,11 +423,11 @@ export default function QuestApp(){
 					</nav>
 					<div className="quest-bar-tail">
 						{pwa.updateReady ? (
-							<XQButton size="large" type="primary" disabled={xrOn} onClick={applyPwaUpdate}>更新到新版本</XQButton>
+							<XQButton size="large" type="primary" disabled={xrOn} onClick={applyPwaUpdate}>{L('更新到新版本', 'Update to new version')}</XQButton>
 						) : null}
 						<button type="button" className="quest-profile-chip" disabled={xrOn} onClick={()=>setSheetOpen(true)} aria-haspopup="dialog">
 							<XQIcon name="user" />
-							<span className="quest-profile-chip-name">{profile.name || '未命名'}</span>
+							<span className="quest-profile-chip-name">{profileDisplayName(profile)}</span>
 							<span className="quest-profile-chip-summary">{profileSummary(profile)}</span>
 						</button>
 						{xrOk ? (
@@ -413,45 +436,54 @@ export default function QuestApp(){
 								disabled={xrOn || !ready || chartBlocked}
 								onClick={()=>enterXR()}
 							>
-								{xrOn ? '在天球里' : '进入天球'}
+								{xrOn ? L('在天球里', 'In VR') : L('进入天球', 'Enter VR')}
 							</XQButton>
 						) : null}
 						<XQDropdown
 							trigger={['click']}
 							menu={{
 								selectedKeys: [scalePref],
-								items: SCALE_PRESETS.map((s)=>({ key: s.key, label: `界面${s.label === '自动' ? '大小：自动' : s.label}` })),
+								items: SCALE_PRESETS.map((s)=>({ key: s.key, label: s.label })),
 								onClick: ({ key })=>changeScale(key),
 							}}
 						>
-							<XQButton size="large" iconName="zoomIn" aria-label="界面大小" disabled={xrOn}>界面大小</XQButton>
+							<XQButton size="large" iconName="zoomIn" aria-label={L('界面大小', 'Interface size')} disabled={xrOn}><span className="quest-bar-label">{L('界面大小', 'Size')}</span></XQButton>
 						</XQDropdown>
-						<XQButton size="large" iconName="help" aria-label="关于与许可" disabled={xrOn} onClick={openAbout}>关于</XQButton>
+						<XQButton
+							size="large" iconName="script" className="quest-lang-switch"
+							aria-label={L('界面语言:切换到 English', 'Interface language: switch to 中文')}
+							title={L('界面语言', 'Interface language')}
+							disabled={xrOn}
+							onClick={()=>setLang(otherLang.id)}
+						>
+							<span lang={otherLang.id === 'zh' ? 'zh-CN' : 'en'}>{otherLang.label}</span>
+						</XQButton>
+						<XQButton size="large" iconName="help" aria-label={L('关于与许可', 'About and licenses')} disabled={xrOn} onClick={openAbout}><span className="quest-bar-label">{L('关于', 'About')}</span></XQButton>
 					</div>
 				</header>
 				<div className={`quest-progress${computing ? ' is-on' : ''}`} aria-hidden="true" />
 
 				<main className="quest-stage" ref={stageRef}>
 					{!ready ? (
-						<BootScreen engine={engineState} onRetry={()=>window.location.reload()} />
+						<BootScreen engine={engineState} lang={lang} onRetry={()=>window.location.reload()} />
 					) : (
 						<>
 							{notice ? (
 								<div className="quest-banner" role="alert">
 									<span>{notice}</span>
-									<XQButton size="large" onClick={()=>setNotice(null)}>知道了</XQButton>
+									<XQButton size="large" onClick={()=>setNotice(null)}>{L('知道了', 'OK')}</XQButton>
 								</div>
 							) : null}
 							{failure ? (
 								<div className="quest-banner" role="alert">
-									<span>这一盘没能算出来：{failure}</span>
-									<XQButton size="large" disabled={xrOn} onClick={()=>setSheetOpen(true)}>改时间地点</XQButton>
+									<span>{failureText}</span>
+									<XQButton size="large" disabled={xrOn} onClick={()=>setSheetOpen(true)}>{L('改时间地点', 'Edit time and place')}</XQButton>
 								</div>
 							) : null}
 							{needsChart && !chartObj ? (
-								<div className="quest-placeholder">{failure ? '' : '正在排盘…'}</div>
+								<div className="quest-placeholder">{failure ? '' : L('正在排盘…', 'Calculating chart…')}</div>
 							) : (
-								<Suspense fallback={<div className="quest-placeholder">正在载入{moduleMeta.label}…</div>}>
+								<Suspense fallback={<div className="quest-placeholder">{L(`正在载入${moduleMeta.label}…`, `Loading ${moduleMeta.label}…`)}</div>}>
 									{stageH > 0 ? (
 										<Pane
 											ref={paneRef}
@@ -470,19 +502,21 @@ export default function QuestApp(){
 
 				<ProfilePanel
 					open={sheetOpen}
+					lang={lang}
 					profile={profile}
 					profiles={profiles}
 					onApply={applyProfile}
 					onDelete={deleteProfile}
 					onClose={()=>setSheetOpen(false)}
 				/>
-				{aboutOpen ? <AboutPanel version={contentVersion} onClose={closeAbout} /> : null}
+				{aboutOpen ? <AboutPanel version={contentVersion} lang={lang} onClose={closeAbout} /> : null}
 				{entryOpen && xrOk && !xrOn ? (
 					<XrEntry
 						module={module}
+						lang={lang}
 						onPick={setModule}
 						ready={ready && paneReady && !chartBlocked}
-						status={!ready ? '正在准备计算引擎…' : (chartBlocked ? (failure && !computing ? `这一盘没能算出来：${failure}` : '正在排盘…') : (!paneReady ? `正在画${moduleMeta.label}…` : ''))}
+						status={!ready ? L('正在准备计算引擎…', 'Starting the calculation engine…') : (chartBlocked ? (failure && !computing ? failureText : L('正在排盘…', 'Calculating chart…')) : (!paneReady ? L(`正在画${moduleMeta.label}…`, `Drawing the ${moduleMeta.label}…`) : ''))}
 						onEnter={()=>enterXR()}
 						onDismiss={()=>setEntryOpen(false)}
 					/>

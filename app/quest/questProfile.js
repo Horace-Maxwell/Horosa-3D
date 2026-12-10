@@ -6,6 +6,7 @@ import { resolvePlaceOffline } from '../utils/aiTools/normalize/place';
 import { geoPairToRecordFields } from '../utils/aiTools/normalize/geoCompass';
 import { resolveZone } from '../utils/aiTools/normalize/zone';
 import { parseDateParts, formatSignedDate, civilDateStrOfMs, civilShiftDateTimeStr } from '../utils/dateStrSafe';
+import { L } from './questI18n';
 
 // 头显版星历覆盖的年代(引擎包只带这段;见头显版仓库 config/quest_release.json)
 export const QUEST_YEAR_MIN = 1200;
@@ -53,7 +54,7 @@ export function nowProfile(now = new Date(), place = DEFAULT_PLACE, zone = null)
 	const rec = placeRecord(place);
 	const utcDate = civilDateStrOfMs(now.getTime());
 	const z = zone || zoneForPlace(rec, utcDate) || '+08:00';
-	return { id: 'now', name: '此刻', ...clockIn(z, now), zone: z, zoneAuto: true, place: rec };
+	return { id: 'now', name: L('此刻', 'Now'), ...clockIn(z, now), zone: z, zoneAuto: true, place: rec };
 }
 
 // 头显所在城市的「此刻」:按系统时区名(如 Asia/Shanghai、America/New_York)在内置城市库里找同名城市,
@@ -96,30 +97,30 @@ export function validateProfile(p){
 	const raw = (p && p.date) || '';
 	const d = parseDateParts(raw);
 	if(!d || formatSignedDate(d.year, d.month, d.day) !== raw){
-		errors.date = '日期写成 年-月-日,例如 1990-06-15';
+		errors.date = L('日期写成 年-月-日,例如 1990-06-15', 'Enter the date as YYYY-MM-DD, e.g. 1990-06-15');
 	}else{
 		const y = d.year;
 		const m = d.month;
 		const day = d.day;
 		const probe = new Date(Date.UTC(2000, m - 1, day));
 		if(m < 1 || m > 12 || day < 1 || probe.getUTCMonth() !== m - 1){
-			errors.date = '这一天不存在';
+			errors.date = L('这一天不存在', 'This date doesn’t exist');
 		}else if(y < QUEST_YEAR_MIN || y > QUEST_YEAR_MAX){
-			errors.date = `头显版可排 ${QUEST_YEAR_MIN}–${QUEST_YEAR_MAX} 年`;
+			errors.date = L(`头显版可排 ${QUEST_YEAR_MIN}–${QUEST_YEAR_MAX} 年`, `Years ${QUEST_YEAR_MIN}–${QUEST_YEAR_MAX} are supported`);
 		}else if(m === 2 && day === 29 && !isLeapYear(y)){
-			errors.date = `${y} 年没有 2 月 29 日`;
+			errors.date = L(`${y} 年没有 2 月 29 日`, `${y} has no February 29`);
 		}else if(y === 1582 && m === 10 && day >= 5 && day <= 14){
-			errors.date = '1582 年 10 月 5–14 日在改历时被跳过,这几天不存在';
+			errors.date = L('1582 年 10 月 5–14 日在改历时被跳过,这几天不存在', 'October 5–14, 1582 were skipped by the calendar reform and don’t exist');
 		}
 	}
 	if(!TIME_RE.test((p && p.time) || '')){
-		errors.time = '时间写成 时:分 或 时:分:秒,24 小时制';
+		errors.time = L('时间写成 时:分 或 时:分:秒,24 小时制', 'Enter the time as HH:MM or HH:MM:SS (24-hour)');
 	}
 	if(!ZONE_RE.test((p && p.zone) || '')){
-		errors.zone = '时区写成 +08:00 这样的形式';
+		errors.zone = L('时区写成 +08:00 这样的形式', 'Enter the time zone like +08:00');
 	}
 	if(!(p && p.place && Number.isFinite(Number(p.place.gpsLat)) && Number.isFinite(Number(p.place.gpsLon)))){
-		errors.place = '先选一个地点';
+		errors.place = L('先选一个地点', 'Choose a place first');
 	}
 	return { ok: Object.keys(errors).length === 0, errors };
 }
@@ -201,6 +202,14 @@ export function zoneForPlace(place, date){
 	return z.zone || null;
 }
 
+// 显示用的命盘名:「此刻」那一盘按当前界面语言叫(它的名字是生成时的语言),其余用用户起的名字,没名字 = 未命名
+export function profileDisplayName(p){
+	if(p && p.id === 'now'){
+		return L('此刻', 'Now');
+	}
+	return (p && p.name) || L('未命名', 'Untitled');
+}
+
 // 显示用:「1990-06-15 08:30 · 北京」
 export function profileSummary(p){
 	if(!p){
@@ -254,13 +263,14 @@ export function patchFields(fields, values){
 
 // 沉浸面板里的「−1日 / +1时 / −10分 …」:命盘钟面时间前后挪(墙钟挪,跨夏令时也保持钟面时刻);
 // 时区按地点自动时跟着新日期重推(夏令时随日期变)。挪出头显版可排年代就原样不动。
+// label 是取值器:按当前界面语言给
 export const TIME_STEPS = [
-	{ id: 'time:-1d', label: '−1日', ms: -86400000 },
-	{ id: 'time:-1h', label: '−1时', ms: -3600000 },
-	{ id: 'time:-10m', label: '−10分', ms: -600000 },
-	{ id: 'time:+10m', label: '+10分', ms: 600000 },
-	{ id: 'time:+1h', label: '+1时', ms: 3600000 },
-	{ id: 'time:+1d', label: '+1日', ms: 86400000 },
+	{ id: 'time:-1d', get label(){ return L('−1日', '−1 d'); }, ms: -86400000 },
+	{ id: 'time:-1h', get label(){ return L('−1时', '−1 h'); }, ms: -3600000 },
+	{ id: 'time:-10m', get label(){ return L('−10分', '−10 min'); }, ms: -600000 },
+	{ id: 'time:+10m', get label(){ return L('+10分', '+10 min'); }, ms: 600000 },
+	{ id: 'time:+1h', get label(){ return L('+1时', '+1 h'); }, ms: 3600000 },
+	{ id: 'time:+1d', get label(){ return L('+1日', '+1 d'); }, ms: 86400000 },
 ];
 
 export function shiftProfileTime(p, ms){

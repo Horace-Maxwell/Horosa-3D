@@ -3,6 +3,10 @@ import React from 'react';
 import ReactDOM from 'react-dom';
 import { act } from 'react-dom/test-utils';
 import XrEntry from '../XrEntry';
+import { setLang } from '../questI18n';
+
+// 本文件查的是入口的行为,文案按中文写:界面语言定为中文
+beforeAll(()=>{ setLang('zh'); });
 
 let host;
 beforeEach(()=>{ host = document.createElement('div'); document.body.appendChild(host); });

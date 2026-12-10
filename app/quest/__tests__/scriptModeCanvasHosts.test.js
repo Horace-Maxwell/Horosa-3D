@@ -13,6 +13,10 @@ const LIBS = {
 	'xr/xrPanel.js': [
 		['xr/threeXR.js', /ctl\.dirty\.panel = true/],
 		['xr/babylonXR.js', /ctl\.dirty\.panel = true/],
+	],	// 全息名牌 / 信息卡:宿主订阅后让查看状态机按新写法重拼(名牌、卡片随之重画)
+	'xr/holo.js': [
+		['xr/threeXR.js', /ins\.relabel\(\)/],
+		['xr/babylonXR.js', /ins\.relabel\(\)/],
 	],
 };
 

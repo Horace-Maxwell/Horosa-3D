@@ -12,6 +12,7 @@
 - `HOROSA_REF` 钉住主仓的一个提交;`scripts/horosa_src.sh` 把它展开到 `build/horosa-src/`,再叠上本仓的 `app/quest/` 与 `app/.umirc.quest.js`。
 - 主仓位置缺省是同级目录 `../Horosa-Public`(`HOROSA_REPO` 可改);没有就自动克隆到 `build/horosa-repo`。
   前端依赖在主仓检出的 `Horosa-Web/astrostudyui` 下 `npm install`(或用 `HOROSA_NODE_MODULES` 指向一份同版本依赖)。
+- 头显版对主仓源码的少量改动(给别的宿主用的拾取 / 详情出口等)不进星阙仓,以补丁 `app/host/horosa-hooks.patch` 形式保存,展开源码后打上。
 - 联调主仓未提交的改动:`HOROSA_WORKTREE=<主仓检出目录>`(只供调试,发版只认 `HOROSA_REF`)。
 
 ## 构建

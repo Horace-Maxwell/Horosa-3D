@@ -2,6 +2,7 @@
 //   app:应用给的 { getState(): 面板状态, act(id): 执行 }(时间、命盘、模块、各模块自己的显示项)
 //   local:引擎这边自己管的 { view(): 视角按钮, toggles(): 本地开关, act(id), exit() }
 import { layoutPanel, hitPanel, panelSignature, EXIT_ARM_SECONDS } from './xrPanel';
+import { LANGS, getLang, setLang } from '../questI18n';
 
 export const PRESS_SECONDS = 0.16;
 
@@ -27,6 +28,8 @@ export function createPanelController({ app, local = {} }){
 			...base,
 			toggles: [...(base.toggles || []), ...localToggles],
 			view: local.view ? local.view() : (base.view || []),
+			// 语言一行:两种引擎、三个模块都有(换了之后整个头显版的字跟着换)
+			langs: LANGS.map((l)=>({ id: `lang:${l.id}`, label: l.label, active: getLang() === l.id })),
 			exitArmed: exitArmedLeft > 0,
 		};
 	};
@@ -133,6 +136,8 @@ export function createPanelController({ app, local = {} }){
 				}else{
 					exitArmedLeft = EXIT_ARM_SECONDS;
 				}
+			}else if(id.startsWith('lang:')){
+				setLang(id.slice('lang:'.length));   // 订阅了语言变化的各处(面板 / 名牌 / 信息卡 / 平面画面)自己重画
 			}else if(local.owns && local.owns(id)){
 				local.act(id);
 			}else if(app && app.act){

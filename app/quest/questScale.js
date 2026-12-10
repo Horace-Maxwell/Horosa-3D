@@ -3,17 +3,19 @@
 // 「自动」档 = 窗口宽 / 1440,夹在 1.0–1.8 之间、取到 0.05。用户可在「显示」里改成固定档。
 import './questStorageKeys';
 import { safeLocalStorageSet } from '../utils/safeStorage';
+import { L } from './questI18n';
 
 export const SCALE_KEY = 'horosa.quest.uiScale.v1';
 export const SHELL_ZOOM_KEY = 'horosa.shell.zoom';   // global.js 启动时读它(utils/shellZoom)
 export const DESIGN_WIDTH = 1440;
 export const SCALE_MIN = 1.0;
 export const SCALE_MAX = 1.8;
+// label 是取值器:按当前界面语言给
 export const SCALE_PRESETS = [
-	{ key: 'auto', label: '自动' },
-	{ key: '1.2', label: '小' },
-	{ key: '1.4', label: '中' },
-	{ key: '1.6', label: '大' },
+	{ key: 'auto', get label(){ return L('界面大小：自动', 'Interface size: auto'); } },
+	{ key: '1.2', get label(){ return L('界面小', 'Small interface'); } },
+	{ key: '1.4', get label(){ return L('界面中', 'Medium interface'); } },
+	{ key: '1.6', get label(){ return L('界面大', 'Large interface'); } },
 ];
 
 export function autoScale(width){

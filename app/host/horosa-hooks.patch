@@ -1,0 +1,727 @@
+# 头显版对星阙公开源码的补丁:构建时由 scripts/horosa_src.sh 打到展开的源码树上(星阙仓本身不改)。
+# 内容:天文馆 / 3D 星盘 / 主限法天球给别的宿主用的拾取与详情出口,天文馆名牌纹理随字加宽,及其测试。
+# 底稿 = 仓库根 HOROSA_REF 钉住的公开提交;挪了 HOROSA_REF 打不上时,在新底稿上重做这份补丁(git apply 会指出哪一处)。
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js b/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
+index d9416d021..758bc2013 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
+@@ -538,6 +538,34 @@ class AstroPDSphere extends Component{
+ 		writePdSphereStamp((this.props.value && this.props.value.params) || {}, `${rowSummary(row)}（${catTxt}口径）`);
+ 	}
+ 
++	// 实体点的详情(别的宿主,如头显里的信息卡,同一出处):
++	// { title(短名), point(点位原始数据), rows: [[标签, 值], …](黄经纬 / 赤经纬),
++	//   directions: [{ idx, text(与工具条同一句话摘要), converse, arc, prom, sig, date }](这个点参与的应期行) }
++	pointDetail(pid){
++		if(!pid){
++			return null;
++		}
++		const pt = this.res && this.res.points ? this.res.points[pid] : null;
++		const deg = (v)=>{
++			const n = Number(v);
++			if(!Number.isFinite(n)){ return ''; }
++			return `${n < 0 ? '-' : ''}${arcDegreeText(n)}`;
++		};
++		const rows = [];
++		if(pt){
++			const add = (label, a, b)=>{ const x = deg(a); const y = deg(b); if(x || y){ rows.push([label, `${x || '—'} / ${y || '—'}`]); } };
++			add('黄经 / 黄纬', pt.lon, pt.lat);
++			add('赤经 / 赤纬', pt.ra, pt.decl);
++		}
++		const directions = [];
++		(this.shownRows() || []).forEach((r, i)=>{
++			if(r && (r.prom === pid || r.sig === pid)){
++				directions.push({ idx: i, text: rowSummary(r), converse: isConverseRow(r), arc: r.arc, prom: r.prom, sig: r.sig, date: r.date || '' });
++			}
++		});
++		return { title: pdPointShortName(pid), point: pt || null, rows, directions };
++	}
++
+ 	// —— 行选择与播放 ——
+ 	selectAndPlay(idx){
+ 		const row = this.shownRows()[idx];
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/__tests__/hostPickHooks.test.js b/Horosa-Web/astrostudyui/src/components/astro3d/__tests__/hostPickHooks.test.js
+new file mode 100644
+index 000000000..1e711d3eb
+--- /dev/null
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/__tests__/hostPickHooks.test.js
+@@ -0,0 +1,104 @@
++// 3D 星盘 / 主限法天球给别的宿主(手柄射线一类)用的拾取与详情出口:
++//   星盘:planetOfNode / planetDetail(提示卡与它同一出处,行与旧卡逐字一致);
++//   天球:setHoverPoint(悬停提亮)/ pickPointByRay(按夹角取最近实体点)/ pointDetail(点位坐标 + 参与的应期行)。
++import { interactionMethods } from '../astro3dMain/interaction';
++import { setupViewMethods } from '../pdSphere/setupView';
++import AstroPDSphere from '../AstroPDSphere';
++
++const at = (x, y, z)=>({ visible: true, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1] } });
++
++describe('3D 星盘:命中的网格 → 星体 → 详情行', ()=>{
++	test('沿 parent 链上溯取星体;纯装饰件 / 无黄经的返回 null', ()=>{
++		const planet = { id: 'Sun', signlon: 12.5 };
++		const glow = { parent: { planet, parent: null } };
++		expect(interactionMethods.planetOfNode(glow)).toBe(planet);
++		expect(interactionMethods.planetOfNode({ parent: null })).toBe(null);
++		expect(interactionMethods.planetOfNode({ planet: { id: 'X' }, parent: null })).toBe(null);
++	});
++
++	test('详情:标题 / 星座度数 / 明细行(缺的字段整行跳过)', ()=>{
++		const d = interactionMethods.planetDetail({ id: 'Sun', sign: 'Aries', signlon: 12.5, lon: 12.5, lat: 0, ra: 11.5, decl: 4.9, distAU: 0.99 });
++		expect(d.title).toBeTruthy();
++		expect(d.degLine).toMatch(/12º30'/);
++		expect(d.rows.map((r)=>r[0])).toEqual(['黄经', '黄纬', '赤经', '赤纬', '距离']);
++		expect(d.rows[0][1]).toBe('12.5º');
++		expect(d.rows[4][1]).toBe('0.99 AU');
++	});
++
++	test('提示卡照旧由同一份详情拼出(行数据不变)', ()=>{
++		const div = { style: {} };
++		const self = {
++			...interactionMethods,
++			planetHintDiv: div,
++			width: 800,
++			height: 600,
++			transPosition: ()=>({ x: 10, y: 10 }),
++		};
++		const planet = { id: 'Moon', sign: 'Cancer', signlon: 95.25, lon: 95.25, lat: -1.5, azimuth: 120 };
++		expect(self.showPlanetHint({ point: {}, object: { planet, parent: null } })).not.toBe(false);
++		expect(div.innerHTML).toContain('<li><span>黄经</span><span>95.25º</span></li>');
++		expect(div.innerHTML).toContain('<li><span>黄纬</span><span>-1.5º</span></li>');
++		expect(div.innerHTML).toContain('地平经度');
++		expect(self.showPlanetHint({ point: {}, object: { parent: null } })).toBe(false);
++	});
++});
++
++describe('主限法天球:射线拾取与悬停', ()=>{
++	const mkEngine = ()=>{
++		const map = new Map();
++		map.set('N_Sun_0', { dot: at(0, 0, -10), isVirtual: false });
++		map.set('N_Moon_0', { dot: at(1, 0, -10), isVirtual: false });     // 与正前方夹角约 5.7°
++		map.set('A_Sun', { dot: at(0, 0.05, -10), isVirtual: true });      // 虚点不算
++		map.set('N_Mars_0', { dot: { ...at(0, -0.1, -10), visible: false }, isVirtual: false });  // 藏着的不算
++		const scaled = [];
++		return {
++			...setupViewMethods,
++			pointMeshMap: map,
++			_hoverPid: null,
++			wake(){},
++			_scaleDot(entry, k){ scaled.push([entry, k]); },
++			scaled,
++		};
++	};
++
++	test('取夹角最小的实体点;超出容差返回 null', ()=>{
++		const e = mkEngine();
++		expect(e.pickPointByRay({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 })).toBe('N_Sun_0');
++		expect(e.pickPointByRay({ x: 0, y: 0, z: 0 }, { x: 0.1, y: 0, z: -1 }, 2.5)).toBe('N_Moon_0');
++		expect(e.pickPointByRay({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 })).toBe(null);
++		expect(e.pickPointByRay({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 })).toBe(null);
++	});
++
++	test('悬停:换点时旧的还原、新的放大;同一个点不重复处理', ()=>{
++		const e = mkEngine();
++		expect(e.setHoverPoint('N_Sun_0')).toBe(true);
++		expect(e.scaled.pop()[1]).toBeCloseTo(1.35);
++		expect(e.setHoverPoint('N_Sun_0')).toBe(false);
++		expect(e.setHoverPoint(null)).toBe(true);
++		expect(e.scaled.pop()[1]).toBe(1);
++		expect(e._hoverPid).toBe(null);
++	});
++});
++
++describe('主限法天球:点位详情', ()=>{
++	test('坐标行 + 这个点参与的应期行(与工具条同一句话摘要,附结构化字段)', ()=>{
++		const rows = [
++			{ prom: 'N_Sun_0', sig: 'N_Moon_0', arc: 12.5, date: '2001-01-01' },
++			{ prom: 'N_Mars_0', sig: 'N_Venus_0', arc: 3, date: '1990-01-01' },
++			{ prom: 'N_Jupiter_0', sig: 'N_Sun_0', arc: -4.25, date: '1994-06-01' },
++		];
++		const self = {
++			res: { points: { N_Sun_0: { lon: 280.5, lat: 0, ra: 281.25, decl: -23 } } },
++			shownRows: ()=>rows,
++		};
++		const d = AstroPDSphere.prototype.pointDetail.call(self, 'N_Sun_0');
++		expect(d.title).toBeTruthy();
++		expect(d.point).toBe(self.res.points.N_Sun_0);
++		expect(d.rows.map((r)=>r[0])).toEqual(['黄经 / 黄纬', '赤经 / 赤纬']);
++		expect(d.rows[1][1]).toBe('281°15′ / -23°00′');
++		expect(d.directions.map((x)=>x.idx)).toEqual([0, 2]);
++		expect(d.directions[0]).toMatchObject({ prom: 'N_Sun_0', sig: 'N_Moon_0', arc: 12.5, date: '2001-01-01' });
++		expect(d.directions[0].text).toMatch(/12°30′/);
++		expect(AstroPDSphere.prototype.pointDetail.call(self, '')).toBe(null);
++	});
++});
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js b/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js
+index 5f52279f2..c88d21f32 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js
+@@ -48,19 +48,21 @@ export const interactionMethods = {
+ 		}
+ 	},
+ 
+-	showPlanetHint(obj){
+-		let vec = obj.point;
+-		// raycast 可能命中程序化星体的子件(光晕 sprite/glyph 名牌,Group 结构)——沿 parent 链
+-		// 上溯取 planet;拾到纯装饰件或无黄经数据(signlon 缺失)的对象时静默跳过,不出提示卡。
+-		let node = obj.object;
++	// 命中的网格 → 它代表的星体(沿 parent 链上溯;程序化星体的子件 = 光晕 / 名牌);纯装饰件或无黄经数据返回 null
++	planetOfNode(node){
+ 		let planet = null;
+ 		while(node && (planet === undefined || planet === null)){
+ 			planet = node.planet;
+ 			node = node.parent;
+ 		}
+ 		if(planet === undefined || planet === null || planet.signlon === undefined || planet.signlon === null){
+-			return false;   // 纯装饰件/无数据 → 让调用方继续找下一个命中
++			return null;
+ 		}
++		return planet;
++	},
++
++	// 星体的详情(提示卡与别的宿主同一出处):{ title, degLine, rows: [[标签, 值], …] }
++	planetDetail(planet){
+ 		let degparts = AstroHelper.splitDegree(planet.signlon);
+ 		let ntxt = AstroText.AstroMsgCN[planet.id];
+ 		if(ntxt === undefined || ntxt === null){
+@@ -79,18 +81,50 @@ export const interactionMethods = {
+ 			? `${signTxt}座 ${degparts[0]}º${degparts[1]}'`
+ 			: `${degparts[0]}º${degparts[1]}'`;
+ 		const fmtDeg = (v)=>`${Math.round(v*1000)/1000}º`;
++		// WS-2:多中心盘天体无地平量(非地心中心物理上无地平)——undefined 字段整行跳过
++		const rows = [];
++		const degRow = (label, v)=>{ if(!(v === undefined || v === null || Number.isNaN(v))){ rows.push([label, fmtDeg(v)]); } };
++		degRow('黄经', planet.lon);
++		degRow('黄纬', planet.lat);
++		degRow('赤经', planet.ra);
++		degRow('赤纬', planet.decl);
++		degRow('真地平纬度', planet.altitudeTrue);
++		degRow('视地平纬度', planet.altitudeAppa);
++		if(!(planet.azimuth === undefined || planet.azimuth === null)){ rows.push(['地平经度', getAzimuthStr(planet.azimuth)]); }
++		if(!(planet.distAU === undefined || planet.distAU === null)){ rows.push(['距离', `${Math.round(planet.distAU * 1000) / 1000} AU`]); }
++		return { title: ntxt, degLine, rows };
++	},
++
++	// 用一条世界射线拾取(手柄类指针;与点选同一份可拾取列表、同一套「首个有效命中」规则):{ planet, point, object } 或 null
++	pickByRay(origin, direction){
++		if(this.disposed || !origin || !direction){
++			return null;
++		}
++		const raycaster = new THREE.Raycaster(origin.clone(), direction.clone().normalize());
++		raycaster.camera = this.camera;   // 名牌 / 光晕是 Sprite:它的拾取要按相机朝向
++		const intersects = raycaster.intersectObjects(this.getPlanetsAry());
++		for(let i = 0; i < intersects.length; i++){
++			const planet = this.planetOfNode(intersects[i].object);
++			if(planet){
++				return { planet, point: intersects[i].point, object: intersects[i].object };
++			}
++		}
++		return null;
++	},
++
++	showPlanetHint(obj){
++		let vec = obj.point;
++		// raycast 可能命中程序化星体的子件(光晕 sprite/glyph 名牌,Group 结构)——沿 parent 链
++		// 上溯取 planet;拾到纯装饰件或无黄经数据(signlon 缺失)的对象时静默跳过,不出提示卡。
++		const planet = this.planetOfNode(obj.object);
++		if(!planet){
++			return false;   // 纯装饰件/无数据 → 让调用方继续找下一个命中
++		}
++		const d = this.planetDetail(planet);
++		const ntxt = d.title;
++		const degLine = d.degLine;
+ 		const row = (label, value)=>`<li><span>${label}</span><span>${value}</span></li>`;
+-		// WS-2:多中心盘天体无地平量(非地心中心物理上无地平)——undefined 字段整行跳过;
+-		// 地心盘字段齐全,degRow 输出与旧 row 逐字一致(零行为变化)
+-		const degRow = (label, v)=>((v === undefined || v === null || Number.isNaN(v)) ? '' : row(label, fmtDeg(v)));
+-		let rows = degRow('黄经', planet.lon)
+-			+ degRow('黄纬', planet.lat)
+-			+ degRow('赤经', planet.ra)
+-			+ degRow('赤纬', planet.decl)
+-			+ degRow('真地平纬度', planet.altitudeTrue)
+-			+ degRow('视地平纬度', planet.altitudeAppa)
+-			+ ((planet.azimuth === undefined || planet.azimuth === null) ? '' : row('地平经度', getAzimuthStr(planet.azimuth)))
+-			+ ((planet.distAU === undefined || planet.distAU === null) ? '' : row('距离', `${Math.round(planet.distAU * 1000) / 1000} AU`));
++		let rows = d.rows.map((r)=>row(r[0], r[1])).join('');
+ 		let dom = `<div class="${styles.astro3dtapTitle}">${ntxt}</div>`
+ 			+ `<div class="${styles.astro3dtapDeg}">${degLine}</div>`
+ 			+ `<ul>${rows}</ul>`;
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
+index bb4fd8315..59ed80585 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
+@@ -12,6 +12,13 @@ import { unitOf, zenithOf, eastPointOf, northPointOf, horizonSelfCheck } from '.
+ import { PD_COLOR, PD_LEVELS } from './sceneConst';
+ import { pdStarBaseIds } from './pointNames';
+ 
++// 点的世界坐标(先按父链刷新世界矩阵,取平移分量;拿不到返回 null)
++function pointWorldPosition(obj){
++	if(typeof obj.updateWorldMatrix === 'function'){ obj.updateWorldMatrix(true, false); }
++	const e = obj.matrixWorld && obj.matrixWorld.elements;
++	return e && e.length >= 15 ? { x: e[12], y: e[13], z: e[14] } : null;
++}
++
+ export const setupViewMethods = {
+ 	// —— 生命周期 ——
+ 	init(){
+@@ -165,15 +172,9 @@ export const setupViewMethods = {
+ 		this._onPickMove = (ev)=>{
+ 			let pid = null;
+ 			try{ pid = pick(ev); }catch(_){ pid = null; }
+-			if(pid === this._hoverPid){ return; }
+-			// 还原/施加均走 _scaleDot(sprite 纵横比安全);selK=选中态基档,悬停在其上再乘 1.35
+-			const prev = this._hoverPid && this.pointMeshMap.get(this._hoverPid);
+-			if(prev && prev.dot){ this._scaleDot(prev, prev.selK || 1); }
+-			this._hoverPid = pid;
+-			const cur = pid && this.pointMeshMap.get(pid);
+-			if(cur && cur.dot){ this._scaleDot(cur, (cur.selK || 1) * 1.35); }
+-			el.style.cursor = pid ? 'pointer' : '';
+-			this.wake(1);
++			if(this.setHoverPoint(pid)){
++				el.style.cursor = pid ? 'pointer' : '';
++			}
+ 		};
+ 		this._onPickClick = (ev)=>{
+ 			// 球心档拖拽松手抑制一次(环视≠点星选行)
+@@ -186,6 +187,41 @@ export const setupViewMethods = {
+ 		el.addEventListener('click', this._onPickClick);
+ 	},
+ 
++	// 悬停提亮哪个实体点(null = 都不亮;别的宿主,如手柄射线,也走这里)。有变化返回 true
++	setHoverPoint(pid){
++		if(!this.pointMeshMap || pid === this._hoverPid){ return false; }
++		// 还原/施加均走 _scaleDot(sprite 纵横比安全);selK=选中态基档,悬停在其上再乘 1.35
++		const prev = this._hoverPid && this.pointMeshMap.get(this._hoverPid);
++		if(prev && prev.dot){ this._scaleDot(prev, prev.selK || 1); }
++		this._hoverPid = pid || null;
++		const cur = pid && this.pointMeshMap.get(pid);
++		if(cur && cur.dot){ this._scaleDot(cur, (cur.selK || 1) * 1.35); }
++		this.wake(1);
++		return true;
++	},
++
++	// 用一条世界射线拾取实体点(手柄类指针):与射线夹角最小、且不超过 maxDeg 度的那个(虚点、藏着的不算);返回 pid 或 null。
++	// 屏幕距离拾取按像素容差,射线这里按角度容差 —— 头显里点很小,同样不靠网格求交。origin / direction 只要有 x y z
++	pickPointByRay(origin, direction, maxDeg = 2.5){
++		if(!this.pointMeshMap || !origin || !direction){ return null; }
++		const dl = Math.hypot(direction.x, direction.y, direction.z);
++		if(!(dl > 0)){ return null; }
++		const dx = direction.x / dl, dy = direction.y / dl, dz = direction.z / dl;
++		let best = null;
++		let bestCos = Math.cos(maxDeg * Math.PI / 180);
++		this.pointMeshMap.forEach((entry, pid)=>{
++			if(entry.isVirtual || !entry.dot || entry.dot.visible === false){ return; }
++			const p = pointWorldPosition(entry.dot);
++			if(!p){ return; }
++			const vx = p.x - origin.x, vy = p.y - origin.y, vz = p.z - origin.z;
++			const len = Math.hypot(vx, vy, vz);
++			if(!(len > 0)){ return; }
++			const c = (vx * dx + vy * dy + vz * dz) / len;
++			if(c > bestCos){ bestCos = c; best = pid; }
++		});
++		return best;
++	},
++
+ 	resize(width, height){
+ 		if(this.disposed || !this.renderer){
+ 			return;
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumHostHooks.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumHostHooks.test.js
+new file mode 100644
+index 000000000..e785bfd0b
+--- /dev/null
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumHostHooks.test.js
+@@ -0,0 +1,112 @@
++// 天文馆给别的宿主(手柄射线一类)用的出口:选中详情 / 天区读数行 / 选中项此刻的位置 / 只换显示状态不碰相机。
++class V3 {
++	constructor(x, y, z){ this.x = x; this.y = y; this.z = z; }
++	clone(){ return new V3(this.x, this.y, this.z); }
++}
++const BABYLON_STUB = {
++	Color3: function(r, g, b){ this.r = r; this.g = g; this.b = b; },
++	Color4: function(r, g, b, a){ this.r = r; this.g = g; this.b = b; this.a = a; },
++	Vector3: V3,
++};
++BABYLON_STUB.Color3.White = ()=>new BABYLON_STUB.Color3(1, 1, 1);
++BABYLON_STUB.Vector3.Zero = ()=>new V3(0, 0, 0);
++BABYLON_STUB.Vector3.TransformCoordinates = (p, m)=>new V3(p.x + m.dx, p.y, p.z);
++global.React = require('react');
++global.window = global.window || {};
++global.window.BABYLON = BABYLON_STUB;
++global.BABYLON = BABYLON_STUB;
++
++// eslint-disable-next-line import/first
++const { viewControlMethods } = require('../babylon/viewControls');
++// eslint-disable-next-line import/first
++const { rendererInteractionMethods } = require('../babylon/rendererInteraction');
++// eslint-disable-next-line import/first
++const { rendererViewMethods } = require('../babylon/rendererView');
++
++describe('天区读数行', ()=>{
++	test('三行:赤经赤纬 / 黄经黄纬 / 方位高度;没有读数为空', ()=>{
++		const rows = viewControlMethods.skyReadoutRows({ ra: 90, decl: 10, eclLon: 91, eclLat: -1, azimuth: 180, altitudeAppa: 30 });
++		expect(rows.map((r)=>r[0])).toEqual(['赤经 / 赤纬', '黄经 / 黄纬', '方位 / 高度']);
++		rows.forEach((r)=>expect(r[1]).toMatch(/ \/ /));
++		expect(viewControlMethods.skyReadoutRows(null)).toEqual([]);
++	});
++});
++
++describe('选中详情', ()=>{
++	const mk = (extra = {})=>({
++		...viewControlMethods,
++		state: {
++			data: {
++				bodies: [{ id: 'Sun', name: 'Sun', layer: 'body', ra: 120, decl: 20, lon: 121, magnitude: -26.7 }],
++				sky: {},
++				events: { riseSet: { Sun: { rise: { time: '05:01' }, transit: { time: '12:02' }, set: { time: '19:03' } } } },
++			},
++			time: { jdn: 2460500.5 },
++		},
++		getEffectiveFields: ()=>({ lat: { value: '39n54' }, lon: { value: '116e23' } }),
++		refractionActiveState: ()=>false,
++		jdToClock: ()=>'00:00',
++		...extra,
++	});
++
++	test('按最新数据刷新、加时角 / 恒星时 / 真视高度 / 升中天落', ()=>{
++		const self = mk();
++		const d = self.selectionDetail({ id: 'Sun', name: 'Sun', layer: 'body', ra: 1, decl: 1 });
++		expect(d.item.ra).toBe(120);
++		expect(d.title).toBeTruthy();
++		const labels = d.rows.map((r)=>r[0]);
++		['时角', '本地恒星时', '真/视高度', '升', '中天', '落'].forEach((k)=>expect(labels).toContain(k));
++		expect(d.rows.find((r)=>r[0] === '升')[1]).toBe('05:01');
++	});
++
++	test('详情卡渲染与它同一份行', ()=>{
++		const self = mk({ state: { ...mk().state, selected: { id: 'Sun', name: 'Sun', layer: 'body', ra: 1, decl: 1 } } });
++		const d = self.selectionDetail(self.state.selected);
++		const el = self.renderSelected();
++		const keys = el.props.children[2].map((x)=>x.key);
++		expect(keys).toEqual(d.rows.map((r)=>r[0]));
++	});
++});
++
++describe('选中项此刻的位置', ()=>{
++	test('有网格的取网格位置;暗星按星表序号取粒子位置;认不出为 null', ()=>{
++		const self = {
++			...rendererInteractionMethods,
++			bodyMeshes: { Sun: { getAbsolutePosition: ()=>new V3(1, 2, 3), isDisposed: ()=>false } },
++			starCatalog: [{ hipId: 7, name: 'A' }, { hipId: 9, name: 'B' }],
++			starPcs: { particles: [{ position: new V3(0, 0, 1) }, { position: new V3(5, 6, 7) }] },
++			starMesh: { getWorldMatrix: ()=>({ dx: 100 }) },
++		};
++		expect(self.skyPositionOf({ id: 'Sun' })).toEqual(new V3(1, 2, 3));
++		expect(self.skyPositionOf({ hipId: 9, name: 'whatever' })).toEqual(new V3(105, 6, 7));
++		expect(self.skyPositionOf({ name: 'B' })).toEqual(new V3(105, 6, 7));
++		expect(self.skyPositionOf({ hipId: 99 })).toBe(null);
++		expect(self.skyPositionOf(null)).toBe(null);
++	});
++});
++
++describe('只换显示状态,不碰相机', ()=>{
++	test('换到外观:地面元素关、天空重画、显隐重算;相机不动;同一档不重复做', ()=>{
++		const calls = [];
++		const cam = { name: 'ground' };
++		const self = {
++			...rendererViewMethods,
++			scene: { activeCamera: cam },
++			camera: cam,
++			viewMode: 'ground',
++			lastData: { x: 1 },
++			setGroundElementsEnabled: (v)=>calls.push(['ground', v]),
++			updateSky: ()=>calls.push(['sky']),
++			applyLabelVisibility: ()=>calls.push(['labels']),
++			applyModeBoundVisibility: ()=>calls.push(['bound']),
++		};
++		expect(self.setSceneMode('orbit')).toBe(true);
++		expect(self.viewMode).toBe('orbit');
++		expect(calls).toEqual([['ground', false], ['sky'], ['labels'], ['bound']]);
++		expect(self.scene.activeCamera).toBe(cam);
++		expect(self.camera).toBe(cam);
++		expect(self.setSceneMode('orbit')).toBe(false);
++		expect(self.setSceneMode('ground')).toBe(true);
++		expect(calls[4]).toEqual(['ground', true]);
++	});
++});
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js
+new file mode 100644
+index 000000000..e05f968b0
+--- /dev/null
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js
+@@ -0,0 +1,81 @@
++// 天文馆名牌:字比默认整幅(256 逻辑像素)宽时,整幅与牌面按同一比例加宽 —— 字不被纹理边裁掉、字高与像素密度不变;
++// 装得下的名牌(现有中文名)尺寸与原先逐一相同。
++describe('天文馆名牌随字加宽', ()=>{
++	let PlanetariumRenderer;
++	let measureW;
++	const planes = [];
++	beforeAll(()=>{
++		jest.resetModules();
++		const ctx = ()=>({
++			measureText: (t)=>({ width: measureW(t), actualBoundingBoxLeft: 0, actualBoundingBoxRight: measureW(t), actualBoundingBoxAscent: 40, actualBoundingBoxDescent: 10 }),
++			clearRect(){}, fillRect(){}, strokeText(){}, fillText(){},
++		});
++		const known = {
++			VertexBuffer: { PositionKind: 'position' },
++			Texture: { TRILINEAR_SAMPLINGMODE: 3 },
++			StandardMaterial: function StandardMaterial(){},
++			DynamicTexture: function DynamicTexture(name, canvasOrSize){
++				this.size = canvasOrSize && canvasOrSize.width !== undefined ? { w: canvasOrSize.width, h: canvasOrSize.height } : null;
++				this.getContext = ctx;
++				this.updateSamplingMode = ()=>{};
++				this.update = ()=>{};
++				this.dispose = ()=>{};
++				this.onDisposeObservable = { add(){} };
++			},
++			MeshBuilder: {
++				CreatePlane(name, opt){
++					const w = opt.width / 2;
++					const h = opt.height / 2;
++					let pos = [-w, -h, 0, w, -h, 0, w, h, 0, -w, h, 0];
++					const p = {
++						opt,
++						getVerticesData: ()=>pos,
++						setVerticesData: (k, v)=>{ pos = v; },
++						refreshBoundingInfo(){},
++						width: ()=>Math.max(...pos.filter((_, i)=>i % 3 === 0)) - Math.min(...pos.filter((_, i)=>i % 3 === 0)),
++					};
++					planes.push(p);
++					return p;
++				},
++			},
++		};
++		window.BABYLON = new Proxy(known, {
++			get(target, key){
++				if(!(key in target)){ target[key] = function Stub(){}; }
++				return target[key];
++			},
++		});
++		jest.spyOn(document, 'createElement').mockImplementation((tag)=>(tag === 'canvas' ? { width: 0, height: 0, getContext: ctx } : null));
++		// eslint-disable-next-line global-require
++		PlanetariumRenderer = require('../babylon/PlanetariumRenderer').PlanetariumRenderer;
++	});
++	afterAll(()=>{
++		delete window.BABYLON;
++		document.createElement.mockRestore();
++		jest.resetModules();
++	});
++	const make = (text)=>{
++		const r = Object.create(PlanetariumRenderer.prototype);
++		r.scene = {};
++		r._labelUploads = { push: ()=>false, drop(){} };
++		return r.createTextPlane(text, 48, '#fff', 'rgba(0,0,0,0)');
++	};
++
++	test('装得下:牌面宽 = 原先的 58 × 字号比例', ()=>{
++		measureW = (t)=>t.length * 60;   // 每字 60 逻辑像素 × 超采样
++		make('天赤道');
++		const p = planes[planes.length - 1];
++		expect(p.opt.width).toBeCloseTo(58, 6);
++		expect(p.width()).toBeLessThanOrEqual(58 + 1e-9);
++	});
++	test('装不下:整幅与牌面同比加宽,字的墨迹全在纹理里', ()=>{
++		const dpr = window.devicePixelRatio || 1;
++		const factor = Math.min(4, Math.max(2, Math.ceil(dpr * 2)));
++		measureW = (t)=>t.length * 30 * factor;   // 「Celestial equator」17 字 ≈ 510 逻辑像素,远超 256
++		make('Celestial equator');
++		const p = planes[planes.length - 1];
++		const inkLogical = 17 * 30;
++		// 牌面宽(世界单位) / 58 = 整幅宽(逻辑像素) / 256:字所占的牌面宽 ≥ 墨迹宽对应的那一段
++		expect(p.width()).toBeGreaterThan(58 * (inkLogical / 256) - 1e-6);
++	});
++});
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
+index 937642c8e..895d4bd9d 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
+@@ -33,6 +33,34 @@ export const rendererInteractionMethods = {
+ 		}
+ 	},
+ 
++	// 选中项此刻在天空里的位置(世界坐标,新向量):天体 / 亮星 / 宿星有自己的网格,取它的位置;
++	// 暗星在粒子云里,按星表序号取粒子当前位置(与点选同一套投影)。认不出返回 null。
++	skyPositionOf(item){
++		if(!item){
++			return null;
++		}
++		const meshes = this.bodyMeshes || {};
++		const mesh = meshes[item.id] || meshes[item.name] || meshes[item.displayName];
++		if(mesh && typeof mesh.getAbsolutePosition === 'function' && !(mesh.isDisposed && mesh.isDisposed())){
++			return mesh.getAbsolutePosition().clone();
++		}
++		if(!this.starCatalog || !this.starCatalog.length){
++			return null;
++		}
++		const i = this.starCatalog.findIndex((st)=>st === item
++			|| (item.hipId != null && st.hipId === item.hipId)
++			|| (item.hipId == null && item.name && st.name === item.name));
++		if(i < 0){
++			return null;
++		}
++		const particles = this.starPcs && this.starPcs.particles ? this.starPcs.particles : null;
++		if(particles && particles[i] && particles[i].position){
++			const wm = this.starMesh ? this.starMesh.getWorldMatrix() : null;
++			return wm ? BABYLON.Vector3.TransformCoordinates(particles[i].position, wm) : particles[i].position.clone();
++		}
++		return toSkyVector(this.starCatalog[i], STAR_RADIUS);
++	},
++
+ 	pickNearestStar(givenRay = null){
+ 		if(!this.camera || !this.scene || !this.starCatalog || !this.starCatalog.length || !this.onPick){
+ 			return null;
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
+index 15426ede0..6b8872adb 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
+@@ -53,16 +53,18 @@ export const rendererStarMethods = {
+ 		const factor = clamp(Math.ceil(dpr * 2), 2, 4);
+ 		const baseW = 256;
+ 		const baseH = 128;
+-		const texW = baseW * factor;
++		// 整幅宽随字加宽(只加不减):默认 256 逻辑像素装得下中文名牌;换成长的英文名等装不下时
++		// 整幅与牌面按同一比例加宽 —— 字的像素密度与世界里的字高不变,只是牌面变宽,字不被纹理边裁掉
++		let texW = baseW * factor;
+ 		const texH = baseH * factor;
+-		const FULL = { x: 0, y: 0, w: texW, h: texH };
++		let FULL = { x: 0, y: 0, w: texW, h: texH };
+ 		const hasBg = !!(bg && bg !== 'rgba(0,0,0,0)' && bg !== 'transparent');
+ 		// 文字用深色描边(halo)代替底板:任意背景都清晰、无方框(成熟星图做法)。
+ 		const fpx = Math.round(fontPx * factor);
+ 		const lineWidth = clamp(Math.round(fpx * 0.13), 3, 9);
+ 		const ty = Math.round(78 * factor);
+ 		const scale = Math.max(0.9, fontPx / 48);
+-		const planeW = 58 * scale;
++		let planeW = 58 * scale;
+ 		const planeH = 29 * scale;
+ 		const texName = `label-${text}-${Math.random()}`;
+ 		// 无底板的名牌只留字的那一块纹理(见 labelCrop.js):整幅 1024x512 一张约 2.7MB 显存,
+@@ -150,6 +152,17 @@ export const rendererStarMethods = {
+ 				setFont(measureCtx);
+ 				const m = measureCtx.measureText(text);
+ 				tw = m.width;
++				const inkW = Math.max(Number(m.width) || 0, (Number(m.actualBoundingBoxLeft) || 0) + (Number(m.actualBoundingBoxRight) || 0));
++				const needW = Math.ceil(inkW + 2 * (lineWidth + 8 * factor));
++				let grown = false;
++				if(Number.isFinite(needW) && needW > texW){
++					const step = 32 * factor;
++					const next = Math.ceil(needW / step) * step;
++					planeW = planeW * (next / texW);
++					texW = next;
++					FULL = { x: 0, y: 0, w: texW, h: texH };
++					grown = true;
++				}
+ 				const crop = labelCropRect({
+ 					texW, texH, ty, lineWidth,
+ 					tx: Math.max(0, (texW - tw) / 2),
+@@ -163,7 +176,7 @@ export const rendererStarMethods = {
+ 				});
+ 				const want = crop ? crop.rect : FULL;
+ 				const fits = crop ? labelRectCovers(rect, crop.need, texW, texH) : isFullLabelRect(rect, texW, texH);
+-				if(!texture || !fits){ bindTexture(want); rebound = swapped; }
++				if(!texture || !fits || grown){ bindTexture(want); rebound = swapped; }
+ 			}else if(!texture){
+ 				bindTexture(FULL);
+ 			}
+@@ -451,7 +464,8 @@ export const rendererStarMethods = {
+ 			return;
+ 		}
+ 		const ground = this.viewMode === 'ground';
+-		const showBody = ground ? true : this.camera.radius < 1040;
++		// 外观视角:拉远到一定距离就不标天体名;相机不是绕球心转的那台(如由外部姿态驱动)时没有半径,照常标
++		const showBody = ground || !(Number(this.camera.radius) >= 1040);
+ 		// 地表视角且开着地面:天体本身被地面挡住,名牌却画在地面之上(名牌那一组在地面之后画)——
+ 		// 平视看不太出来,低头就是一行字浮在石头上。天体在地平以下就把名牌一起藏起来
+ 		const groundOn = ground && !!(this.layers && this.layers.ground);
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js
+index 7748a55cb..fa6cb75bd 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js
+@@ -224,6 +224,23 @@ export const rendererViewMethods = {
+ 		requestAnimationFrame(tick);
+ 	},
+ 
++	// 只换「从哪看」的显示状态(地面 / 大气 / 天空底色 / 随视角显隐的图层),不碰相机:
++	// 相机由别的宿主管着的时候(如头显里由头显姿态驱动)用;平面画面切视角仍走 setViewMode
++	setSceneMode(mode){
++		const nextMode = mode === 'orbit' ? 'orbit' : 'ground';
++		if(!this.scene || this.viewMode === nextMode){
++			return false;
++		}
++		this.viewMode = nextMode;
++		this.setGroundElementsEnabled(nextMode === 'ground');
++		if(this.lastData){
++			this.updateSky(this.lastData);
++		}
++		this.applyLabelVisibility();
++		this.applyModeBoundVisibility();
++		return true;
++	},
++
+ 	setViewMode(mode, animate = true){
+ 		const nextMode = mode === 'orbit' ? 'orbit' : 'ground';
+ 		const nextCamera = nextMode === 'orbit' ? this.orbitCamera : this.groundCamera;
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js
+index 7d540fb10..0a2b0397c 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js
+@@ -174,19 +174,43 @@ export const viewControlMethods = {
+ 		return (
+ 			<div className="planetarium-sky-readout">
+ 				<h4>天区方向</h4>
+-				<div><span>赤经 / 赤纬</span><strong>{formatRa(r.ra)} / {formatDeg(r.decl)}</strong></div>
+-				<div><span>黄经 / 黄纬</span><strong>{formatDeg(r.eclLon)} / {formatDeg(r.eclLat)}</strong></div>
+-				<div><span>方位 / 高度</span><strong>{formatAzimuth(r.azimuth)} / {formatDeg(r.altitudeAppa)}</strong></div>
++				{this.skyReadoutRows(r).map((row)=>(
++					<div key={row[0]}><span>{row[0]}</span><strong>{row[1]}</strong></div>
++				))}
+ 			</div>
+ 		);
+ 	},
+ 
++	// 天区读数的行(画在读数卡上;别的宿主也可以拿去显示):[[标签, 值], …]
++	skyReadoutRows(r){
++		if(!r){ return []; }
++		return [
++			['赤经 / 赤纬', `${formatRa(r.ra)} / ${formatDeg(r.decl)}`],
++			['黄经 / 黄纬', `${formatDeg(r.eclLon)} / ${formatDeg(r.eclLat)}`],
++			['方位 / 高度', `${formatAzimuth(r.azimuth)} / ${formatDeg(r.altitudeAppa)}`],
++		];
++	},
++
+ 	renderSelected(){
+ 		const selected = this.state.selected;
+ 		if(!selected){
+ 			if(this.state.skyReadout || this.state.measureMode){ return null; } // 已有读数/测量时不再显空提示
+ 			return <div className="planetarium-empty">点击太阳、月亮、行星、二十八宿或北斗星点查看详情</div>;
+ 		}
++		const d = this.selectionDetail(selected);
++		return (
++			<div className="planetarium-detail">
++				<h3>{d.title}</h3>
++				{valuePresent(d.subtitle) ? <p>{d.subtitle}</p> : null}
++				{d.rows.map((row)=>(
++					<div key={row[0]}><span>{row[0]}</span><strong>{row[1]}</strong></div>
++				))}
++			</div>
++		);
++	},
++
++	// 选中天体的详情(详情卡与别的宿主同一出处):{ item(按当前时刻刷新过的), title, subtitle, rows: [[标签, 值], …] }
++	selectionDetail(selected){
+ 		// 选中体随播放/改日期/改经纬度实时刷新:this.state.selected 只是点击那一刻的快照,其轨道星历(赤经赤纬/黄经/距离/相位…)不会自更新。
+ 		// 从最新 state.data.bodies(播放每次重取都合并)按 id 取实时体覆盖之;alt/az 等观测量下方每帧重投影、升落走 rsEvents,均已实时。星(stars)位置恒定→不覆盖。
+ 		let item = selected;
+@@ -225,14 +249,6 @@ export const viewControlMethods = {
+ 		const subtitle = item.kind === 'catalogStar' || item.layer === 'stars'
+ 			? catalogIdText(item)
+ 			: bodyEnglishName(item);
+-		return (
+-			<div className="planetarium-detail">
+-				<h3>{bodyName(item)}</h3>
+-				{valuePresent(subtitle) ? <p>{subtitle}</p> : null}
+-				{rows.map((row)=>(
+-					<div key={row[0]}><span>{row[0]}</span><strong>{row[1]}</strong></div>
+-				))}
+-			</div>
+-		);
++		return { item, title: bodyName(item), subtitle, rows };
+ 	},
+ };

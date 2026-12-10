@@ -3,14 +3,15 @@
 //   ctx = { profile, profiles, module, computing, surface, applyProfile(p), setNow(), switchModule(key) }
 //   surface = 当前模块给的 { time?: { label(), step(amount, unit), now?() }, play?: { options(), set(v) }, toggles?: { list(), toggle(k) } }
 import { MODULES } from './questModules';
-import { TIME_STEPS, shiftProfileTime, profileSummary } from './questProfile';
+import { TIME_STEPS, shiftProfileTime, profileSummary, profileDisplayName } from './questProfile';
+import { L } from './questI18n';
 
 export const XR_PROFILE_SLOTS = 4;
 
 export function buildXrPanelState(ctx){
 	const { profile, profiles = [], module, computing, surface } = ctx || {};
 	const meta = MODULES.find((m)=>m.key === module) || MODULES[0];
-	const name = (profile && profile.name) || '未命名';
+	const name = profileDisplayName(profile);
 	const ownTime = surface && surface.time ? surface.time.label() : '';
 	// 当前命盘排第一,其余按存的顺序(最近改的在前)补满
 	const list = [];
@@ -19,14 +20,14 @@ export function buildXrPanelState(ctx){
 	}
 	profiles.forEach((p)=>{
 		if(list.length < XR_PROFILE_SLOTS && (!profile || p.id !== profile.id)){
-			list.push({ id: `profile:${p.id}`, label: p.name || '未命名', active: false });
+			list.push({ id: `profile:${p.id}`, label: profileDisplayName(p), active: false });
 		}
 	});
 	return {
 		title: meta.label,
-		summary: ownTime ? `${name} · 观测 ${ownTime}` : `${name} · ${profileSummary(profile)}`,
+		summary: ownTime ? `${name} · ${L('观测', 'Sky at')} ${ownTime}` : `${name} · ${profileSummary(profile)}`,
 		busy: !!computing,
-		time: { steps: TIME_STEPS.map((s)=>({ id: s.id, label: s.label })), nowLabel: '此刻' },
+		time: { steps: TIME_STEPS.map((s)=>({ id: s.id, label: s.label })), nowLabel: L('此刻', 'Now') },
 		profiles: list,
 		play: surface && surface.play ? surface.play.options() : [],
 		toggles: surface && surface.toggles ? surface.toggles.list() : [],

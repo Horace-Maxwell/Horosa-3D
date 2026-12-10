@@ -52,7 +52,7 @@ test('负数 / 非数字的 gap 当 0;不是 sprite 的对象不碰', ()=>{
 
 test('沉浸帧循环每帧调一次、退出还原时放回;主限法天球的点名与方向浮标带着 labelSide', ()=>{
 	const xr = fs.readFileSync(path.join(__dirname, '../xr/threeXR.js'), 'utf8');
-	expect(xr).toMatch(/place\(\);\n\t\tapplyLabelSides\(scene, state\.view === VIEW_INSIDE, sidedLabels\);/);
+	expect(xr).toMatch(/place\(\);\n\t\tconst inside = state\.view === VIEW_INSIDE;\n\t\tapplyLabelSides\(scene, inside, sidedLabels\);/);
 	expect(xr).toMatch(/scene\.matrixAutoUpdate = saved\.matrixAutoUpdate;\n\t\tapplyLabelSides\(scene, false, sidedLabels\);/);
 	const frames = fs.readFileSync(path.join(__dirname, '../../components/astro3d/pdSphere/frames.js'), 'utf8');
 	expect(frames).toMatch(/vpLabel\.userData\.labelSide = \{ side: 'above'/);

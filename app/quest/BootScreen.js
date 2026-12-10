@@ -1,10 +1,13 @@
 // 头显版启动屏:计算引擎在本机起来之前的那几秒。一条黄道弧随阶段走完;失败时说清原因与下一步。
+import React from 'react';   // jest 用经典 JSX 转换,要 React 在作用域里
 import { XQButton } from '../components/xq-ui';
+import { L } from './questI18n';
 
+// label 是取值器:按当前界面语言给
 const STEPS = [
-	{ key: 'runtime', label: '载入计算环境' },
-	{ key: 'packages', label: '载入星历与依赖' },
-	{ key: 'source', label: '载入排盘程序' },
+	{ key: 'runtime', get label(){ return L('载入计算环境', 'Loading the runtime'); } },
+	{ key: 'packages', get label(){ return L('载入星历与依赖', 'Loading ephemeris and libraries'); } },
+	{ key: 'source', get label(){ return L('载入排盘程序', 'Loading the chart engine'); } },
 ];
 const ORDER = ['idle', 'starting', 'runtime', 'packages', 'source', 'ready'];
 
@@ -44,13 +47,13 @@ export default function BootScreen({ engine, onRetry }){
 				<circle className="quest-boot-orbit-sun" cx="150" cy="150" r="7" />
 			</svg>
 			<div className="quest-boot-copy">
-				<div className="quest-boot-title">星阙 3D</div>
+				<div className="quest-boot-title">{L('星阙 3D', 'Horosa 3D')}</div>
 				{failed ? (
 					<div className="quest-boot-error">
-						<div className="quest-boot-error-head">计算引擎没能启动</div>
+						<div className="quest-boot-error-head">{L('计算引擎没能启动', 'The calculation engine didn’t start')}</div>
 						<div className="quest-boot-error-detail">{engine.error}</div>
-						<div className="quest-boot-error-hint">多半是首次载入时网络中断、文件没下载完整。连上网络后重新载入;载入完成一次之后就能完全离线使用。</div>
-						<XQButton type="primary" size="large" onClick={onRetry}>重新载入</XQButton>
+						<div className="quest-boot-error-hint">{L('多半是首次载入时网络中断、文件没下载完整。连上网络后重新载入;载入完成一次之后就能完全离线使用。', 'This usually means the network dropped during the first load and some files didn’t finish downloading. Reconnect and reload; once it has loaded fully, it works completely offline.')}</div>
+						<XQButton type="primary" size="large" onClick={onRetry}>{L('重新载入', 'Reload')}</XQButton>
 					</div>
 				) : (
 					<ol className="quest-boot-steps">
@@ -61,14 +64,14 @@ export default function BootScreen({ engine, onRetry }){
 									<span className="quest-boot-step-mark" aria-hidden="true" />
 									<span className="quest-boot-step-label">{s.label}</span>
 									{st === 'done' && engine.timings && engine.timings[s.key] !== undefined ? (
-										<span className="quest-boot-step-ms">{(engine.timings[s.key] / 1000).toFixed(1)} 秒</span>
+										<span className="quest-boot-step-ms">{(engine.timings[s.key] / 1000).toFixed(1)}{L(' 秒', ' s')}</span>
 									) : null}
 								</li>
 							);
 						})}
 					</ol>
 				)}
-				{failed ? null : <div className="quest-boot-note">全部计算都在这台头显上完成,不联网、不上传任何数据</div>}
+				{failed ? null : <div className="quest-boot-note">{L('全部计算都在这台头显上完成,不联网、不上传任何数据', 'All calculations run on this headset. Nothing goes online and no data is uploaded.')}</div>}
 			</div>
 		</div>
 	);

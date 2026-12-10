@@ -7,6 +7,10 @@ import { act } from 'react-dom/test-utils';
 import { ConfigProvider } from 'antd';
 import AboutPanel, { THIRD_PARTY } from '../AboutPanel';
 import { askContentVersion } from '../questPwa';
+import { setLang } from '../questI18n';
+
+// 中文文案的法律声明逐字核对:界面语言定为中文(英文版另在 questI18nApp.test.js 里看)
+beforeAll(()=>{ setLang('zh'); });
 
 const NOTICES = fs.readFileSync(path.join(__dirname, '../../../../../THIRD_PARTY_NOTICES.md'), 'utf8');
 

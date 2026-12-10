@@ -6,8 +6,9 @@ import path from 'path';
 import base from './.umirc';
 
 export default {
-	// 产物落到头显版仓库自己的 build/app(由构建脚本经 HOROSA_QUEST_APP_OUT 传入)
-	outputPath: process.env.HOROSA_QUEST_APP_OUT || path.join(__dirname, 'dist-quest'),
+	// 产物落到头显版仓库自己的 build/app(由构建脚本经 HOROSA_QUEST_APP_OUT 传入)。
+	// 给相对路径:umi 3 用 path.join(cwd, outputPath) 拼,绝对路径会被拼成源码树里的 Users/… 子目录(产物白白落错地方)
+	outputPath: process.env.HOROSA_QUEST_APP_OUT ? path.relative(__dirname, process.env.HOROSA_QUEST_APP_OUT) : 'dist-quest',
 	title: '星阙 3D',
 	routes: [
 		{ path: '/', component: '@/quest/QuestApp' },

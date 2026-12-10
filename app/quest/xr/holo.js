@@ -1,0 +1,409 @@
+// 沉浸模式里「指向 → 提示 → 点开」那一套全息界面的画法(与 three.js / Babylon 无关,两边各自把画布贴到板上)。
+//   名牌(tag):指着一颗星时浮在它旁边,写名字和「扳机看详情」;
+//   信息卡(card):点开后在它旁边展开,列出这颗星此刻的全部数据(与平面画面详情卡同一出处),
+//     顶上「锁定到视野中央 / 解除锁定」与关闭;主限法天球还列出它参与的全部应期,点一条就播那一条;
+//   准星(reticle):指着 / 已选中 / 已锁定 三种样式;
+//   镜框(lens):放大镜的外圈刻度与倍数。
+// 色调:冷青的全息线框 + 星阙的金色标题,深色半透明底;字号按头显里约 0.8°–1.2° 视角定。
+import { textWidth } from './xrPanel';
+import { toDisplayScript } from '../../utils/scriptMode';
+
+const FONT = '"Inter", "SF Pro Text", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", -apple-system, sans-serif';
+const H = {
+	bg: 'rgba(5, 14, 24, 0.86)',
+	bgHead: 'rgba(12, 34, 52, 0.9)',
+	line: 'rgba(110, 230, 255, 0.85)',
+	lineSoft: 'rgba(110, 230, 255, 0.28)',
+	glow: 'rgba(110, 230, 255, 0.55)',
+	cyan: '#6ee6ff',
+	gold: '#e9c377',
+	text: '#eef7fb',
+	soft: '#9fc3cf',
+	btn: 'rgba(110, 230, 255, 0.08)',
+	btnHover: 'rgba(110, 230, 255, 0.26)',
+	btnOn: '#6ee6ff',
+	onBtnOn: '#04121c',
+	press: 'rgba(233, 195, 119, 0.55)',
+};
+
+function rr(g, x, y, w, h, r){
+	g.beginPath();
+	g.moveTo(x + r, y);
+	g.arcTo(x + w, y, x + w, y + h, r);
+	g.arcTo(x + w, y + h, x, y + h, r);
+	g.arcTo(x, y + h, x, y, r);
+	g.arcTo(x, y, x + w, y, r);
+	g.closePath();
+}
+
+// 四角的折线括号(全息框的标志)
+function brackets(g, x, y, w, h, k, color, width = 4){
+	g.strokeStyle = color;
+	g.lineWidth = width;
+	g.beginPath();
+	[[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]].forEach(([px, py, sx, sy])=>{
+		g.moveTo(px + sx * k, py);
+		g.lineTo(px, py);
+		g.lineTo(px, py + sy * k);
+	});
+	g.stroke();
+}
+
+function shadowText(g, text, x, y, color, blur = 12){
+	g.save();
+	g.shadowColor = H.glow;
+	g.shadowBlur = blur;
+	g.fillStyle = color;
+	g.fillText(text, x, y);
+	g.restore();
+}
+
+// 按估算字宽断行(不依赖画布量字,jsdom 里也能排版);一个词太长时按字断
+export function wrapText(text, size, maxW, maxLines = 3){
+	const s = toDisplayScript(`${text === undefined || text === null ? '' : text}`);
+	const lines = [];
+	let cur = '';
+	const tokens = s.split(/(\s+)/).flatMap((tk)=>(/[⺀-￿]/.test(tk) ? Array.from(tk) : [tk]));
+	tokens.forEach((tk)=>{
+		const next = cur + tk;
+		if(textWidth(next, size) <= maxW || !cur.trim()){
+			if(textWidth(next, size) > maxW && !cur.trim()){
+				// 单个词就超宽:逐字塞
+				Array.from(tk).forEach((ch)=>{
+					if(textWidth(cur + ch, size) > maxW && cur){ lines.push(cur); cur = ''; }
+					cur += ch;
+				});
+			}else{
+				cur = next;
+			}
+		}else{
+			lines.push(cur.trimEnd());
+			cur = tk.trimStart();
+		}
+	});
+	if(cur.trim()){ lines.push(cur.trimEnd()); }
+	if(lines.length > maxLines){
+		const kept = lines.slice(0, maxLines);
+		kept[maxLines - 1] = `${kept[maxLines - 1].replace(/.$/, '')}…`;
+		return kept;
+	}
+	return lines.length ? lines : [''];
+}
+
+// —— 名牌 ——
+export const TAG_W = 960;
+export const TAG_H = 176;
+export const TAG_M = { width: 0.44, height: 0.44 * TAG_H / TAG_W };
+
+export function drawTag(g, { title = '', kicker = '', hint = '' } = {}){
+	g.clearRect(0, 0, TAG_W, TAG_H);
+	rr(g, 6, 6, TAG_W - 12, TAG_H - 12, 22);
+	g.fillStyle = H.bg;
+	g.fill();
+	g.lineWidth = 2;
+	g.strokeStyle = H.lineSoft;
+	g.stroke();
+	brackets(g, 6, 6, TAG_W - 12, TAG_H - 12, 26, H.line, 5);
+	// 左侧的小准星
+	g.strokeStyle = H.cyan;
+	g.lineWidth = 4;
+	g.beginPath();
+	g.arc(64, TAG_H / 2, 22, 0, Math.PI * 2);
+	g.stroke();
+	g.fillStyle = H.cyan;
+	g.beginPath();
+	g.arc(64, TAG_H / 2, 7, 0, Math.PI * 2);
+	g.fill();
+	g.textAlign = 'left';
+	g.textBaseline = 'middle';
+	const x = 112;
+	const maxW = TAG_W - x - 36;
+	if(kicker){
+		g.font = `600 28px ${FONT}`;
+		g.fillStyle = H.soft;
+		g.fillText(wrapText(kicker, 28, maxW, 1)[0], x, 44);
+	}
+	g.font = `600 56px ${FONT}`;
+	shadowText(g, wrapText(title, 56, maxW, 1)[0], x, kicker ? 96 : 76, H.text, 14);
+	if(hint){
+		g.font = `500 28px ${FONT}`;
+		g.fillStyle = H.cyan;
+		g.fillText(wrapText(hint, 28, maxW, 1)[0], x, kicker ? 146 : 132);
+	}
+}
+
+// —— 信息卡 ——
+export const CARD_W = 1120;
+export const CARD_H = 1800;
+export const CARD_M = { width: 0.68, height: 0.68 * CARD_H / CARD_W };
+const CP = 44;                 // 边距
+const HEAD_H = 196;            // 抬头(类别 / 名字 / 副名)
+const BTN_H = 80;
+const ROW_SIZE = 34;
+const ROW_LINE = 44;
+const LABEL_W = 320;
+const ITEM_H = 74;
+const MAX_ITEMS = 9;
+
+// card = { kicker, title, subtitle, rows: [[标签, 值]], list?: { title, items: [{ id, text }], more? },
+//          locked, actions: { lock: 文字, unlock: 文字, close: 文字 }, footer }
+export function layoutCard(card){
+	const c = card || {};
+	const buttons = [];
+	const innerW = CARD_W - CP * 2;
+	// 抬头右端:锁定 / 关闭
+	const closeW = 96;
+	buttons.push({ id: 'card:close', label: '×', x: CARD_W - CP - closeW, y: CP, w: closeW, h: BTN_H, kind: 'close' });
+	const lockLabel = c.locked ? (c.actions && c.actions.unlock) || 'Unlock' : (c.actions && c.actions.lock) || 'Lock';
+	const lockW = Math.min(420, Math.max(220, Math.ceil(textWidth(lockLabel, 34)) + 64));
+	buttons.push({ id: 'card:lock', label: lockLabel, x: CARD_W - CP - closeW - 18 - lockW, y: CP, w: lockW, h: BTN_H, kind: 'lock', on: !!c.locked });
+	const titleMaxW = CARD_W - CP * 2 - closeW - 18 - lockW - 24;
+	let y = CP + HEAD_H;
+	const rows = [];
+	(c.rows || []).forEach(([label, value])=>{
+		const lines = wrapText(value, ROW_SIZE, innerW - LABEL_W - 12, 3);
+		const h = Math.max(1, lines.length) * ROW_LINE + 18;
+		rows.push({ label, lines, y, h });
+		y += h;
+	});
+	let list = null;
+	if(c.list && c.list.items && c.list.items.length){
+		y += 18;
+		const head = { text: c.list.title || '', y };
+		y += 58;
+		const items = [];
+		c.list.items.slice(0, MAX_ITEMS).forEach((it)=>{
+			const b = { id: `card:item:${it.id}`, label: it.text, x: CP, y, w: innerW, h: ITEM_H, kind: 'item', on: !!it.active };
+			buttons.push(b);
+			items.push(b);
+			y += ITEM_H + 10;
+		});
+		const more = c.list.items.length - items.length;
+		list = { head, items, more: more > 0 ? (c.list.more ? c.list.more(more) : `+${more}`) : '', moreY: y + 14 };
+		if(more > 0){ y += 48; }
+	}
+	const footY = c.footer ? y + 30 : y;
+	const height = Math.min(CARD_H, (c.footer ? footY + 44 : y) + CP);
+	return { buttons, rows, list, titleMaxW, footY, height, overflow: (c.footer ? footY + 44 : y) + CP > CARD_H };
+}
+
+export function hitCard(layout, u, v){
+	if(!layout || !Number.isFinite(u) || !Number.isFinite(v)){
+		return null;
+	}
+	const x = u * CARD_W;
+	const y = (1 - v) * CARD_H;
+	return layout.buttons.find((b)=>x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
+}
+
+// 落在卡片有内容的那一截(下面透明的部分不算,射线穿过去照样能点天空)
+export function onCardBody(layout, v){
+	return !!layout && Number.isFinite(v) && (1 - v) * CARD_H <= layout.height;
+}
+
+export function drawCard(g, card, layout, hoverId, pressedId){
+	const c = card || {};
+	const h = layout.height;
+	g.clearRect(0, 0, CARD_W, CARD_H);
+	// 底板 + 抬头色带 + 细扫描线
+	rr(g, 6, 6, CARD_W - 12, h - 12, 26);
+	g.fillStyle = H.bg;
+	g.fill();
+	g.save();
+	rr(g, 6, 6, CARD_W - 12, h - 12, 26);
+	g.clip();
+	g.fillStyle = H.bgHead;
+	g.fillRect(6, 6, CARD_W - 12, CP + HEAD_H - 24);
+	g.fillStyle = 'rgba(110, 230, 255, 0.035)';
+	for(let sy = 10; sy < h; sy += 6){
+		g.fillRect(6, sy, CARD_W - 12, 1);
+	}
+	g.restore();
+	g.lineWidth = 2;
+	g.strokeStyle = H.lineSoft;
+	rr(g, 6, 6, CARD_W - 12, h - 12, 26);
+	g.stroke();
+	brackets(g, 6, 6, CARD_W - 12, h - 12, 54, H.line, 6);
+	// 抬头分隔线(带一小段亮的)
+	const sepY = CP + HEAD_H - 24;
+	g.fillStyle = H.lineSoft;
+	g.fillRect(CP, sepY, CARD_W - CP * 2, 2);
+	g.fillStyle = H.cyan;
+	g.fillRect(CP, sepY - 1, 180, 4);
+	// 抬头文字
+	g.textAlign = 'left';
+	g.textBaseline = 'middle';
+	g.font = `600 28px ${FONT}`;
+	g.fillStyle = H.cyan;
+	g.fillText(wrapText(c.kicker || '', 28, layout.titleMaxW, 1)[0], CP, CP + 22);
+	g.font = `700 60px ${FONT}`;
+	shadowText(g, wrapText(c.title || '', 60, layout.titleMaxW, 1)[0], CP, CP + 84, H.gold, 16);
+	if(c.subtitle){
+		g.font = `400 32px ${FONT}`;
+		g.fillStyle = H.soft;
+		g.fillText(wrapText(c.subtitle, 32, CARD_W - CP * 2, 1)[0], CP, CP + 144);
+	}
+	// 数据行
+	layout.rows.forEach((r, i)=>{
+		if(i % 2 === 0){
+			g.fillStyle = 'rgba(110, 230, 255, 0.045)';
+			g.fillRect(CP - 12, r.y, CARD_W - CP * 2 + 24, r.h);
+		}
+		g.textAlign = 'left';
+		g.font = `500 30px ${FONT}`;
+		g.fillStyle = H.soft;
+		g.fillText(wrapText(r.label, 30, LABEL_W - 16, 1)[0], CP, r.y + 9 + ROW_LINE / 2);
+		g.font = `500 ${ROW_SIZE}px ${FONT}`;
+		g.fillStyle = H.text;
+		r.lines.forEach((ln, k)=>g.fillText(ln, CP + LABEL_W, r.y + 9 + ROW_LINE / 2 + k * ROW_LINE));
+	});
+	// 列表(主限法:参与的应期)
+	if(layout.list){
+		g.font = `600 32px ${FONT}`;
+		g.fillStyle = H.cyan;
+		g.textAlign = 'left';
+		g.fillText(toDisplayScript(layout.list.head.text), CP, layout.list.head.y + 26);
+		if(layout.list.more){
+			g.font = `500 28px ${FONT}`;
+			g.fillStyle = H.soft;
+			g.fillText(toDisplayScript(layout.list.more), CP, layout.list.moreY + 10);
+		}
+	}
+	// 按钮
+	layout.buttons.forEach((b)=>{
+		const hover = b.id === hoverId;
+		const pressed = b.id === pressedId;
+		rr(g, b.x, b.y, b.w, b.h, b.kind === 'close' ? b.h / 2 : 16);
+		g.fillStyle = pressed ? H.press : (b.on ? H.btnOn : (hover ? H.btnHover : H.btn));
+		g.fill();
+		g.lineWidth = hover ? 4 : 2;
+		g.strokeStyle = hover ? H.cyan : H.lineSoft;
+		g.stroke();
+		g.fillStyle = b.on ? H.onBtnOn : H.text;
+		if(b.kind === 'item'){
+			g.textAlign = 'left';
+			g.font = `500 30px ${FONT}`;
+			g.fillText(wrapText(b.label, 30, b.w - 48, 1)[0], b.x + 24, b.y + b.h / 2 + 1);
+		}else{
+			g.textAlign = 'center';
+			g.font = b.kind === 'close' ? `400 56px ${FONT}` : `600 34px ${FONT}`;
+			g.fillText(toDisplayScript(b.label), b.x + b.w / 2, b.y + b.h / 2 + (b.kind === 'close' ? -3 : 1));
+		}
+	});
+	if(c.footer){
+		g.textAlign = 'left';
+		g.font = `400 26px ${FONT}`;
+		g.fillStyle = H.soft;
+		g.fillText(wrapText(c.footer, 26, CARD_W - CP * 2, 1)[0], CP, layout.footY + 18);
+	}
+}
+
+// —— 准星 ——
+export const RETICLE_PX = 256;
+export function drawReticle(g, kind = 'hover'){
+	const S = RETICLE_PX;
+	const c = S / 2;
+	g.clearRect(0, 0, S, S);
+	g.lineCap = 'round';
+	if(kind === 'hover'){
+		// 虚线圈 + 四道内指刻度
+		g.strokeStyle = H.cyan;
+		g.lineWidth = 7;
+		for(let i = 0; i < 12; i += 1){
+			const a0 = i * Math.PI / 6 + 0.08;
+			g.beginPath();
+			g.arc(c, c, S * 0.36, a0, a0 + Math.PI / 6 - 0.16);
+			g.stroke();
+		}
+		g.lineWidth = 8;
+		[0, 1, 2, 3].forEach((k)=>{
+			const a = k * Math.PI / 2;
+			g.beginPath();
+			g.moveTo(c + Math.cos(a) * S * 0.46, c + Math.sin(a) * S * 0.46);
+			g.lineTo(c + Math.cos(a) * S * 0.3, c + Math.sin(a) * S * 0.3);
+			g.stroke();
+		});
+		return;
+	}
+	const gold = kind === 'locked' ? H.cyan : H.gold;
+	g.strokeStyle = gold;
+	g.lineWidth = 8;
+	g.beginPath();
+	g.arc(c, c, S * 0.34, 0, Math.PI * 2);
+	g.stroke();
+	// 方框四角
+	brackets(g, S * 0.1, S * 0.1, S * 0.8, S * 0.8, S * 0.16, gold, 8);
+	if(kind === 'locked'){
+		g.lineWidth = 5;
+		g.beginPath();
+		g.arc(c, c, S * 0.24, 0, Math.PI * 2);
+		g.stroke();
+		g.beginPath();
+		[[0, -1], [0, 1], [-1, 0], [1, 0]].forEach(([dx, dy])=>{
+			g.moveTo(c + dx * S * 0.06, c + dy * S * 0.06);
+			g.lineTo(c + dx * S * 0.18, c + dy * S * 0.18);
+		});
+		g.stroke();
+	}
+}
+
+// —— 放大镜的镜框 ——
+export const LENS_PX = 1024;
+export function drawLensRim(g, zoom, label = ''){
+	const S = LENS_PX;
+	const c = S / 2;
+	g.clearRect(0, 0, S, S);
+	g.strokeStyle = H.line;
+	g.lineWidth = 10;
+	g.beginPath();
+	g.arc(c, c, S * 0.485, 0, Math.PI * 2);
+	g.stroke();
+	g.strokeStyle = H.lineSoft;
+	g.lineWidth = 3;
+	g.beginPath();
+	g.arc(c, c, S * 0.455, 0, Math.PI * 2);
+	g.stroke();
+	// 刻度:每 10° 一短、每 90° 一长
+	g.strokeStyle = H.cyan;
+	for(let i = 0; i < 36; i += 1){
+		const a = i * Math.PI / 18;
+		const long = i % 9 === 0;
+		g.lineWidth = long ? 6 : 3;
+		g.beginPath();
+		g.moveTo(c + Math.cos(a) * S * 0.485, c + Math.sin(a) * S * 0.485);
+		g.lineTo(c + Math.cos(a) * S * (long ? 0.43 : 0.455), c + Math.sin(a) * S * (long ? 0.43 : 0.455));
+		g.stroke();
+	}
+	// 中心十字
+	g.lineWidth = 3;
+	g.strokeStyle = 'rgba(110, 230, 255, 0.5)';
+	g.beginPath();
+	[[0, -1], [0, 1], [-1, 0], [1, 0]].forEach(([dx, dy])=>{
+		g.moveTo(c + dx * S * 0.02, c + dy * S * 0.02);
+		g.lineTo(c + dx * S * 0.06, c + dy * S * 0.06);
+	});
+	g.stroke();
+	// 倍数牌
+	const txt = `${zoom >= 10 ? Math.round(zoom) : zoom.toFixed(1)}×${label ? `  ${label}` : ''}`;
+	g.font = `700 48px ${FONT}`;
+	const w = textWidth(txt, 48) + 56;
+	rr(g, c - w / 2, S * 0.86, w, 72, 36);
+	g.fillStyle = H.bg;
+	g.fill();
+	g.lineWidth = 3;
+	g.strokeStyle = H.line;
+	g.stroke();
+	g.fillStyle = H.cyan;
+	g.textAlign = 'center';
+	g.textBaseline = 'middle';
+	g.fillText(toDisplayScript(txt), c, S * 0.86 + 38);
+}
+
+// 卡片 / 名牌内容的指纹:变了才重画
+export function holoSignature(x){
+	try{
+		return JSON.stringify(x);
+	}catch(e){
+		return `${Date.now()}`;
+	}
+}

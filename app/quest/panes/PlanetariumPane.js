@@ -5,13 +5,14 @@ import PlanetariumMain from '../../components/planetarium/PlanetariumMain';
 import { findPlanetariumScene } from '../xr/babylonXR';
 import DateTime from '../../components/comp/DateTime';
 import { clockIn } from '../questProfile';
+import { L } from '../questI18n';
 
 const noopDispatch = ()=>{};
 // 沉浸面板里的播放档与常用图层(与平面画面同名同义;更细的图层仍在平面画面里调)
-const PLAY_SPEEDS = [[0, '暂停'], [1, '实时'], [60, '60 倍'], [3600, '3600 倍']];
+const PLAY_SPEEDS = [[0, '暂停', 'Pause'], [1, '实时', 'Real time'], [60, '60 倍', '60×'], [3600, '3600 倍', '3600×']];
 const XR_LAYERS = [
-	['stars', '恒星'], ['constellationLines', '星座连线'], ['starNames', '星名'], ['milkyWay', '银河'],
-	['ground', '地面'], ['atmosphere', '大气'], ['horizon', '地平'], ['ecliptic', '黄道'], ['equator', '赤道'], ['su28', '二十八宿'],
+	['stars', '恒星', 'Stars'], ['constellationLines', '星座连线', 'Constellations'], ['starNames', '星名', 'Star names'], ['milkyWay', '银河', 'Milky Way'],
+	['ground', '地面', 'Ground'], ['atmosphere', '大气', 'Atmosphere'], ['horizon', '地平', 'Horizon'], ['ecliptic', '黄道', 'Ecliptic'], ['equator', '赤道', 'Equator'], ['su28', '二十八宿', 'Lunar mansions'],
 ];
 
 // 进沉浸前的两处准备,返回还原函数(可重复调用,只还原一次):
@@ -107,17 +108,18 @@ function PlanetariumPane({ height, fields }, ref){
 					now: ()=>inst.jumpToTime(observationNow(inst.props.fields, new Date(), inst.state.time && inst.state.time.zone)),
 				},
 				play: {
-					options: ()=>PLAY_SPEEDS.map(([v, label])=>({ id: `play:${v}`, label, active: (inst.state.speed || 0) === v })),
+					options: ()=>PLAY_SPEEDS.map(([v, zh, en])=>({ id: `play:${v}`, label: L(zh, en), active: (inst.state.speed || 0) === v })),
 					set: (v)=>inst.changeSpeed(v),
 				},
 				toggles: {
-					list: ()=>XR_LAYERS.map(([k, label])=>({ id: `toggle:${k}`, label, on: !!(inst.state.layers && inst.state.layers[k]) })),
+					list: ()=>XR_LAYERS.map(([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: !!(inst.state.layers && inst.state.layers[k]) })),
 					toggle: (k)=>inst.toggleLayer(k),
 				},
 			};
 		},
 		async enterXR(opts){
 			const { enterBabylonXR } = await import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/babylonXR');
+			const { planetariumInspect } = await import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumInspect');
 			const scene = findPlanetariumScene();
 			if(!scene){
 				throw new Error('天文馆还没画好');
@@ -126,7 +128,17 @@ function PlanetariumPane({ height, fields }, ref){
 			const onEnd = opts && opts.onEnd;
 			try{
 				// 先还原(相机、播放来源)再告诉应用沉浸结束
-				return await enterBabylonXR(scene, { ...(opts || {}), onEnd: ()=>{ undo(); if(onEnd){ onEnd(); } } });
+				const inst = instRef.current;
+				return await enterBabylonXR(scene, {
+					...(opts || {}),
+					// 指向星体看详情 / 锁定 / 点空处读天区(详情与平面画面详情卡同一出处,选中同步到平面画面)
+					inspect: ()=>planetariumInspect(inst),
+					// 「从外面看」:天文馆切到天球外观的场景(不动相机;沉浸里的视角由头显那边的人节点管)
+					sceneMode: (mode)=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.setSceneMode === 'function'){ inst.renderer.setSceneMode(mode); } },
+					// 沉浸里换语言:当场重画名牌(经事件的重画靠窗口逐帧回调,沉浸时未必跑)
+					repaintLabels: ()=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.repaintTextLabels === 'function'){ inst.renderer.repaintTextLabels(); } },
+					onEnd: ()=>{ undo(); if(onEnd){ onEnd(); } },
+				});
 			}catch(e){
 				undo();
 				throw e;

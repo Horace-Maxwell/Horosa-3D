@@ -4,11 +4,13 @@ import React, { useEffect, useRef } from 'react';   // jest 用经典 JSX 转换
 import { XQButton } from '../components/xq-ui';
 import XQIcon from '../components/xq-icons';
 import { MODULES } from './questModules';
+import { L } from './questI18n';
 
+// 各模块一句话说明:渲染时按当前界面语言取
 const BLURB = {
-	planetarium: '站在地面上看真实的星空：日月行星、二十八宿、星座',
-	chart3d: '站在命盘的正中，黄道十二宫与诸曜环绕四周',
-	pdsphere: '站在天球球心，看主限法的方向弧在天上走',
+	planetarium: ()=>L('站在地面上看真实的星空：日月行星、二十八宿、星座', 'Stand on the ground under the real sky: Sun, Moon, planets, lunar mansions and constellations'),
+	chart3d: ()=>L('站在命盘的正中，黄道十二宫与诸曜环绕四周', 'Stand at the center of the chart, with the twelve signs and the planets all around you'),
+	pdsphere: ()=>L('站在天球球心，看主限法的方向弧在天上走', 'Stand at the center of the celestial sphere and watch primary direction arcs move across the sky'),
 };
 
 export default function XrEntry({ module, onPick, ready, status, onEnter, onDismiss }){
@@ -70,9 +72,9 @@ export default function XrEntry({ module, onPick, ready, status, onEnter, onDism
 	return (
 		<div className="quest-entry" role="dialog" aria-modal="true" aria-labelledby="quest-entry-title" ref={cardRef}>
 			<div className="quest-entry-card">
-				<h2 id="quest-entry-title" className="quest-entry-title">站进天球里</h2>
-				<p className="quest-entry-lead">选一个，点「进入天球」。进去以后低头点视线下方的「调整」，就能调时间、换命盘、开关图层；手柄也可按 B / Y 键，用手时食指与拇指一捏就是点。要出来，点面板右上方的「退出沉浸」两下。</p>
-				<div className="quest-entry-modules" role="radiogroup" aria-label="模块" onKeyDown={onRadioKey}>
+				<h2 id="quest-entry-title" className="quest-entry-title">{L('站进天球里', 'Step into the sky')}</h2>
+				<p className="quest-entry-lead">{L('选一个，点「进入天球」。进去以后用手柄指着一颗星，扣一下扳机看它的全部数据，连扣两下或按握把把它锁在视野正中；A / X 键换「站在里面 / 从外面看」。低头点视线下方的「调整」（或按 B / Y）就能调时间、换命盘、开关图层、换语言；用手时食指与拇指一捏就是点。要出来，点面板右上方的「退出沉浸」两下。', 'Pick one and select Enter VR. Inside, point a controller at a star and pull the trigger to see everything about it; pull twice or squeeze the grip to lock it in the center of your view. A / X switches between standing inside and looking from outside. Look down and tap Menu (or press B / Y) to change the time, switch charts, toggle layers or change the language; with hands, pinch your index finger and thumb to tap. To leave, tap Exit VR at the top right of the panel twice.')}</p>
+				<div className="quest-entry-modules" role="radiogroup" aria-label={L('模块', 'Modules')} onKeyDown={onRadioKey}>
 					{MODULES.map((m)=>(
 						<button
 							key={m.key} type="button" role="radio" aria-checked={m.key === module}
@@ -82,15 +84,15 @@ export default function XrEntry({ module, onPick, ready, status, onEnter, onDism
 						>
 							<XQIcon name={m.icon} />
 							<span className="quest-entry-module-name">{m.label}</span>
-							<span className="quest-entry-module-blurb">{BLURB[m.key]}</span>
+							<span className="quest-entry-module-blurb">{BLURB[m.key] ? BLURB[m.key]() : ''}</span>
 						</button>
 					))}
 				</div>
 				<div className="quest-entry-actions">
 					<XQButton size="large" type="primary" iconName="sphere3d" disabled={!ready} onClick={onEnter} className="quest-entry-go">
-						进入天球
+						{L('进入天球', 'Enter VR')}
 					</XQButton>
-					<XQButton size="large" onClick={onDismiss}>先在平面里看看</XQButton>
+					<XQButton size="large" onClick={onDismiss}>{L('先在平面里看看', 'Stay in 2D for now')}</XQButton>
 				</div>
 				<p className="quest-entry-status" aria-live="polite">{ready ? '' : status}</p>
 			</div>

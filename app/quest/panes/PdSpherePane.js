@@ -4,8 +4,48 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 
 import AstroPDSphere from '../../components/astro3d/AstroPDSphere';
 import { appliedPdConfigFor, buildPrimaryDirectionRequestFor } from '../../components/direction/main/pdRequest';
 import { buildPrimaryDirectionFetchFields, normalizePdYears } from '../../components/direction/main/fetchFields';
+import { L } from '../questI18n';
+import { isConverseRow } from '../../components/astro3d/pdSphereMath';
+import { registerSceneText } from '../questCanvasLang';
+import { pdPointEnglish } from '../xr/paneInspect';
 
-const PD_FRAME_LAYERS = [['ecliptic', '黄道'], ['equator', '赤道'], ['grid', '网格'], ['horizon', '地平'], ['meridian', '子午'], ['primeVertical', '卯酉'], ['labels', '标注']];
+// 播放一条方向时天球上方的说明卡:平面版拼的是中文短名(「逆向 Converse 0°47′ · 天右60° → 海」),翻不干净;
+// 这里在它交给引擎的那一刻按这一行的结构化数据登记一份英文对照,画布按当前语言取用(换语言重画也跟着换)
+function arcText(arc){
+	const n = Math.abs(Number(arc));
+	if(!Number.isFinite(n)){ return `${arc || ''}`; }
+	let d = Math.floor(n);
+	let m = Math.round((n - d) * 60);
+	if(m >= 60){ m = 0; d += 1; }
+	return `${d}°${m < 10 ? '0' : ''}${m}′`;
+}
+const proto = AstroPDSphere && AstroPDSphere.prototype;
+if(proto && typeof proto.selectAndPlay === 'function' && !proto.selectAndPlay.questWrapped){
+	const orig = proto.selectAndPlay;
+	const wrapped = function selectAndPlay(idx){
+		const rows = typeof this.shownRows === 'function' ? this.shownRows() : null;
+		const row = rows ? rows[idx] : null;
+		const eng = this.engine;
+		if(!row || !eng || typeof eng.playRow !== 'function'){
+			return orig.call(this, idx);
+		}
+		const own = Object.prototype.hasOwnProperty.call(eng, 'playRow');
+		const play = eng.playRow;
+		eng.playRow = function playRow(i, card, ...rest){
+			registerSceneText(card, `${isConverseRow(row) ? 'Converse' : 'Direct'} ${arcText(row.arc)} · ${pdPointEnglish(row.prom)} → ${pdPointEnglish(row.sig)}`);
+			return play.call(this, i, card, ...rest);
+		};
+		try{
+			return orig.call(this, idx);
+		}finally{
+			if(own){ eng.playRow = play; }else{ delete eng.playRow; }
+		}
+	};
+	wrapped.questWrapped = true;
+	proto.selectAndPlay = wrapped;
+}
+
+const PD_FRAME_LAYERS = [['ecliptic', '黄道', 'Ecliptic'], ['equator', '赤道', 'Equator'], ['grid', '网格', 'Grid'], ['horizon', '地平', 'Horizon'], ['meridian', '子午', 'Meridian'], ['primeVertical', '卯酉', 'Prime vertical'], ['labels', '标注', 'Labels']];
 
 function PdSpherePane({ height, fields, chartObj, onReplaceFields }, ref){
 	const sphereRef = useRef(null);
@@ -25,7 +65,7 @@ function PdSpherePane({ height, fields, chartObj, onReplaceFields }, ref){
 			}
 			return {
 				toggles: {
-					list: ()=>PD_FRAME_LAYERS.map(([k, label])=>({ id: `toggle:${k}`, label, on: ((inst.state && inst.state.frameLayers) || {})[k] !== false })),
+					list: ()=>PD_FRAME_LAYERS.map(([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: ((inst.state && inst.state.frameLayers) || {})[k] !== false })),
 					toggle: (k)=>{
 						const fl = (inst.state && inst.state.frameLayers) || {};
 						const on = fl[k] === false;
@@ -42,11 +82,17 @@ function PdSpherePane({ height, fields, chartObj, onReplaceFields }, ref){
 			}
 			const { enterThreeXR } = await import(/* webpackChunkName: "quest-xr" */ '../xr/threeXR');
 			const { shadowMethods } = await import(/* webpackChunkName: "quest-xr" */ '../xr/xrSupport');
+			const { pdSphereInspect } = await import(/* webpackChunkName: "quest-xr" */ '../xr/paneInspect');
+			const { repaintTextSprites } = await import('../../components/astro3d/labelSprite');
 			return enterThreeXR({
 				renderer: e.renderer, scene: e.scene, camera: e.camera, radius: e.radius, wake: (n)=>e.wake && e.wake(n),
 				// 等授权 / 开场时模块被卸掉或换了实例(渲染器已释放):拿到会话也不往下进
 				alive: ()=>mounted.current && !!e.renderer && !e.disposed && !!(sphereRef.current && sphereRef.current.engine === e),
 				suspend: ()=>shadowMethods(e, { render: ()=>{} }),   // 沉浸时天球自己的窗口循环停画,头显帧循环照画
+				// 指向点看坐标与相关方向、点一条就播放;天球的 1 像素细线在头显里几乎看不见:换粗线、淡线托亮、名牌放大
+				inspect: ()=>pdSphereInspect(sphereRef.current),
+				legible: { widthPx: 3.2, opacityFloor: 0.6, minDeg: 1.0, maxBoost: 2.5 },
+				repaintLabels: ()=>repaintTextSprites(),   // 沉浸里换语言当场重画名牌(同 3D 星盘)
 			}, opts);
 		},
 	}), []);

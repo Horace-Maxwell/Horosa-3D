@@ -8,10 +8,13 @@
 //     play: [{ id, label, active }],
 //     toggles: [{ id, label, on }],
 //     view: [{ id, label, active }],
-//     modules: [{ id, label, active }] }
-// 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / view:<档> / module:<键> / close / exit
+//     modules: [{ id, label, active }],
+//     langs: [{ id, label, active }] }
+// 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / view:<档> / module:<键> / lang:<语言> / close / exit
+// 界面上的字按当前语言取(L);版面每次重排都重新取,换语言后整板重排即可
 
 import { toDisplayScript } from '../../utils/scriptMode';
+import { L } from '../questI18n';
 
 export const PANEL_W = 1600;
 export const PANEL_H = 1000;
@@ -31,14 +34,14 @@ export const HINT_POSE = { dist: 1.2, drop: 0.3 };
 export const EXIT_ARM_SECONDS = 3;
 
 const PAD = 48;
-const ROW_LABEL_W = 150;
+const ROW_LABEL_W = 190;
 const BTN_H = 84;
 const BTN_GAP = 20;
 const ROW_GAP = 26;
 const CLOSE_W = 150;
 const EXIT_GAP = 40;
 const EXIT_W = 220;
-const BTN_MAX_W = 320;    // 单个按钮最宽(四个命盘排得下一行;更长的名字由 fitText 截成省略号),免得长名字把后面的行挤出板外
+const BTN_MAX_W = 312;    // 单个按钮最宽(四个命盘排得下一行;更长的名字由 fitText 截成省略号),免得长名字把后面的行挤出板外
 const FONT = '"PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", -apple-system, sans-serif';
 
 const C = {
@@ -77,17 +80,18 @@ export function layoutPanel(state){
 	const size = 38;
 	const innerRight = PANEL_W - PAD;
 	// 顶行:标题 + 摘要,右端「退出沉浸」「收起」(退出放顶上、离常用按钮远,免得误点)
-	buttons.push({ id: 'close', label: '收起', x: innerRight - CLOSE_W, y: PAD, w: CLOSE_W, h: BTN_H, kind: 'plain' });
+	buttons.push({ id: 'close', label: L('收起', 'Hide'), x: innerRight - CLOSE_W, y: PAD, w: CLOSE_W, h: BTN_H, kind: 'plain' });
 	// 两键之间多留一截(约 26 毫米),免得想收起时手一抖点成退出;退出还要点两下
-	buttons.push({ id: 'exit', label: s.exitArmed ? '再点退出' : '退出沉浸', x: innerRight - CLOSE_W - EXIT_GAP - EXIT_W, y: PAD, w: EXIT_W, h: BTN_H, kind: 'danger', armed: !!s.exitArmed });
+	buttons.push({ id: 'exit', label: s.exitArmed ? L('再点退出', 'Tap again') : L('退出沉浸', 'Exit VR'), x: innerRight - CLOSE_W - EXIT_GAP - EXIT_W, y: PAD, w: EXIT_W, h: BTN_H, kind: 'danger', armed: !!s.exitArmed });
 	let y = PAD + BTN_H + ROW_GAP + 6;
 	const rows = [
-		s.time ? rowOf('时间', [...s.time.steps.slice(0, Math.ceil(s.time.steps.length / 2)), { id: 'now', label: s.time.nowLabel || '此刻' }, ...s.time.steps.slice(Math.ceil(s.time.steps.length / 2))], 'time') : null,
-		rowOf('播放', s.play, 'choice'),
-		rowOf('命盘', s.profiles, 'choice'),
-		rowOf('显示', s.toggles, 'toggle'),
-		rowOf('视角', s.view, 'choice'),
-		rowOf('模块', s.modules, 'choice'),
+		s.time ? rowOf(L('时间', 'Time'), [...s.time.steps.slice(0, Math.ceil(s.time.steps.length / 2)), { id: 'now', label: s.time.nowLabel || L('此刻', 'Now') }, ...s.time.steps.slice(Math.ceil(s.time.steps.length / 2))], 'time') : null,
+		rowOf(L('播放', 'Play'), s.play, 'choice'),
+		rowOf(L('命盘', 'Chart'), s.profiles, 'choice'),
+		rowOf(L('显示', 'Show'), s.toggles, 'toggle'),
+		rowOf(L('视角', 'View'), s.view, 'choice'),
+		rowOf(L('模块', 'Module'), s.modules, 'choice'),
+		rowOf(L('语言', 'Language'), s.langs, 'choice'),
 	].filter(Boolean);
 	rows.forEach((row)=>{
 		labels.push({ text: row.label, x: PAD, y: y + BTN_H / 2 });
@@ -177,7 +181,7 @@ export function drawPanel(g, state, layout, hoverId, pressedId = null){
 	g.font = `36px ${FONT}`;
 	g.fillStyle = C.soft;
 	const sumX = PAD + titleW + 36;
-	g.fillText(fitText(g, `${s.summary || ''}${s.busy ? ' · 正在计算…' : ''}`, PANEL_W - PAD - CLOSE_W - EXIT_GAP - EXIT_W - 24 - sumX), sumX, PAD + BTN_H / 2);
+	g.fillText(fitText(g, `${s.summary || ''}${s.busy ? L(' · 正在计算…', ' · computing…') : ''}`, PANEL_W - PAD - CLOSE_W - EXIT_GAP - EXIT_W - 24 - sumX), sumX, PAD + BTN_H / 2);
 	// 行标签
 	g.font = `34px ${FONT}`;
 	g.fillStyle = C.soft;
@@ -216,34 +220,59 @@ export function drawHandle(g, open, hover){
 	g.font = `600 46px ${FONT}`;
 	g.textAlign = 'center';
 	g.textBaseline = 'middle';
-	g.fillText(toDisplayScript(open ? '收起' : '调整'), HANDLE_W / 2, HANDLE_H / 2 + 1);
+	g.fillText(toDisplayScript(open ? L('收起', 'Hide') : L('调整', 'Menu')), HANDLE_W / 2, HANDLE_H / 2 + 1);
 }
 
 export const HINT_W = 1600;
-export const HINT_H = 128;
-export const HINT_M = { width: 1.2, height: 0.096 };
-export const HINT_TEXT = '扳机点选；B / Y 键打开或收起调整面板；摇杆左右一推转 30°、上下缩放';
-export const HINT_TEXT_FIXED = '扳机点选；B / Y 键打开或收起调整面板';   // 天文馆:天空不随摇杆转
-export const HINT_TEXT_HANDS = '食指与拇指一捏即点选；点视线下方的「调整」打开面板';
+export const HINT_H = 200;
+export const HINT_M = { width: 1.2, height: 0.15 };
 
-// 开场提示随输入方式换:手势(没有按键与摇杆)/ 手柄
-export function hintText({ hands = false, sticks = true } = {}){
+// 开场提示随输入方式与视角换:手势(没有按键与摇杆)/ 手柄;球心 / 捧在面前;天文馆(sticks:false 时摇杆另有用途,见 extra)
+export function hintText({ hands = false, sticks = true, inside = true, extra = '' } = {}){
 	if(hands){
-		return HINT_TEXT_HANDS;
+		return L('指向星体一捏看详情、连捏两下锁定;点视线下方的「调整」打开面板', 'Pinch on a star for details, pinch twice to lock · tap "Menu" below for the panel');
 	}
-	return sticks ? HINT_TEXT : HINT_TEXT_FIXED;
+	const base = L('扳机指向星体看详情 · 连按两下或握把锁定 · B / Y 面板', 'Trigger on a star: details · Double-trigger or grip: lock · B / Y: menu');
+	if(extra){
+		return `${base} · ${extra}`;
+	}
+	if(!sticks){
+		return base;
+	}
+	return inside
+		? `${base} · ${L('摇杆左右转身、上下放大镜 · A / X 捧到面前', 'Stick ←→ turn, ↑↓ magnifier · A / X: globe view')}`
+		: `${base} · ${L('摇杆左右转、上下缩放 · A / X 或走进球里:站到球心', 'Stick ←→ rotate, ↑↓ resize · A / X or walk in: stand inside')}`;
+}
+
+// 按「 · 」分段、按估算字宽排成至多两行
+export function hintLines(text, size, maxW){
+	const parts = `${text || ''}`.split(' · ');
+	const lines = [''];
+	parts.forEach((p)=>{
+		const cur = lines[lines.length - 1];
+		const next = cur ? `${cur} · ${p}` : p;
+		if(!cur || textWidth(next, size) <= maxW || lines.length >= 2){
+			lines[lines.length - 1] = next;
+		}else{
+			lines.push(p);
+		}
+	});
+	return lines;
 }
 
 export function drawHint(g, text){
 	g.clearRect(0, 0, HINT_W, HINT_H);
-	roundRect(g, 4, 4, HINT_W - 8, HINT_H - 8, 28);
+	const lines = hintLines(text || hintText(), 38, HINT_W - 80);
+	const h = lines.length > 1 ? HINT_H : 120;
+	roundRect(g, 4, (HINT_H - h) / 2 + 4, HINT_W - 8, h - 8, 28);
 	g.fillStyle = 'rgba(18, 16, 13, 0.8)';
 	g.fill();
 	g.fillStyle = C.text;
-	g.font = `40px ${FONT}`;
+	g.font = `38px ${FONT}`;
 	g.textAlign = 'center';
 	g.textBaseline = 'middle';
-	g.fillText(fitText(g, text || HINT_TEXT, HINT_W - 64), HINT_W / 2, HINT_H / 2 + 1);
+	const y0 = HINT_H / 2 - (lines.length - 1) * 26;
+	lines.forEach((ln, i)=>g.fillText(fitText(g, ln, HINT_W - 64), HINT_W / 2, y0 + i * 52 + 1));
 }
 
 // 面板状态的指纹:变了才重画(每隔几帧比一次,不必订阅)

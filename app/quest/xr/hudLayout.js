@@ -1,0 +1,52 @@
+// 全息界面在空间里的摆位(纯数据,两种引擎共用):准星、名牌、信息卡、引线都按「从眼睛看过去」的方向摆。
+// 准星不放在星的真实距离上(天文馆的星在几百米外),而放在 HUD 深度:最多 maxDist 米,星更近就略近于星。
+// 角大小固定(离得远就放大),看哪儿都一样大。handed:three.js 是右手系,Babylon 缺省左手系(「右边」的叉乘次序不同)。
+import { v3, add, sub, scale, cross, norm, len } from './vecMath';
+
+const UP = v3(0, 1, 0);
+const DEG = Math.PI / 180;
+
+export function hudFrame(head, target, { maxDist = 2.2, handed = 'right' } = {}){
+	const to = sub(target, head);
+	const dist = len(to);
+	const dir = norm(to);
+	let right = handed === 'left' ? cross(UP, dir) : cross(dir, UP);
+	if(len(right) < 1e-6){
+		right = v3(1, 0, 0);   // 正对天顶 / 天底:随便取一个水平向右
+	}
+	right = norm(right);
+	const up = norm(handed === 'left' ? cross(dir, right) : cross(right, dir));
+	const D = Math.max(0.3, Math.min(maxDist, dist * 0.95));
+	return { head, dir, dist, D, right, up, handed };
+}
+
+// 准星:在 HUD 深度、角直径 deg 度
+export function reticlePose(f, deg = 3.2){
+	return { pos: add(f.head, scale(f.dir, f.D)), size: 2 * f.D * Math.tan(deg / 2 * DEG) };
+}
+
+// 名牌:准星右上方;按深度缩放,保持在头显里约 tagDeg 度宽
+export function tagPose(f, retSize, tagM, tagDeg = 12){
+	const k = (2 * f.D * Math.tan(tagDeg / 2 * DEG)) / tagM.width;
+	const w = tagM.width * k;
+	const h = tagM.height * k;
+	const c = add(add(f.head, scale(f.dir, f.D)), add(scale(f.right, retSize * 0.62 + w / 2), scale(f.up, retSize * 0.35 + h * 0.1)));
+	return { pos: c, k };
+}
+
+// 信息卡:在 cardDist 处、目标方向偏右;卡顶比目标略高。ratio = 卡片有内容那一截占整张画布的比例
+// 返回 { pos(卡心), k(缩放), from(引线起点:目标方向上的点), to(引线终点:卡片左上角附近) }
+// side:1 = 目标右边(缺省),−1 = 左边(指着它的手在右边时放左边,免得射线正好穿过卡片)
+export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = 26, gapDeg = 4, side = 1 } = {}){
+	const d = Math.min(cardDist, f.D);
+	const k = (2 * d * Math.tan(cardDeg / 2 * DEG)) / cardM.width;
+	const w = cardM.width * k;
+	const h = cardM.height * k * ratio;
+	const at = add(f.head, scale(f.dir, d));
+	const gap = d * Math.tan(gapDeg * DEG);
+	const topAbove = d * Math.tan(3 * DEG);
+	const sr = scale(f.right, side < 0 ? -1 : 1);
+	const c = add(at, add(scale(sr, gap + w / 2), scale(f.up, topAbove - h / 2)));
+	const corner = add(at, add(scale(sr, gap), scale(f.up, topAbove - Math.min(h * 0.08, d * 0.04))));
+	return { pos: c, k, w, h, from: add(at, scale(sr, d * Math.tan(1.8 * DEG))), to: corner };
+}

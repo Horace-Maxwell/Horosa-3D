@@ -6,8 +6,9 @@
 > **仓库关系**:头显版是独立仓(本仓);星阙主仓(公开仓,缺省为同级目录 `Horosa-Public`)里零头显专属文件。
 > 构建 / 测试时 `scripts/horosa_src.sh` 把主仓**钉住的提交**(仓根 `HOROSA_REF`)展开到 `build/horosa-src/`,再把本仓的
 > `app/quest/` 叠成 `src/quest/`、`app/.umirc.quest.js` 叠到 astrostudyui 根。下文写 `src/quest/...` 的,在本仓里就是 `app/quest/...`。
-> 改了主仓共享代码(天文馆 / 3D 星盘 / 主限天球 / 本地计算通道)要让头显版吃到:主仓提交后把 `HOROSA_REF` 改成新提交;
-> 联调未提交的主仓改动用 `HOROSA_WORKTREE=<主仓检出目录>`(只供调试,发版只认 `HOROSA_REF`)。
+> **头显版需要的主仓改动不进星阙仓**:写成补丁放 `app/host/horosa-hooks.patch`(现为天文馆 / 3D 星盘 / 主限天球的拾取与详情出口、
+> 天文馆名牌随字加宽),展开源码后由 `horosa_src.sh` 打上;打不上(主仓同一处改过)就当场报错,在新底稿上重做补丁。
+> 挪 `HOROSA_REF` 只为跟进星阙公开版本身的更新;联调用 `HOROSA_WORKTREE=<主仓检出目录>`(只供调试,发版只认 `HOROSA_REF`)。
 
 ## 0. 一句话架构
 

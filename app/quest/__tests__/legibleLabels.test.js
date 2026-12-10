@@ -75,6 +75,6 @@ test('天文馆名牌带字形高度;沉浸帧循环定时重算、退出放回'
 	const stars = fs.readFileSync(path.join(__dirname, '../../components/planetarium/babylon/rendererStars.js'), 'utf8');
 	expect(stars).toMatch(/plane\.labelGlyphHeight = planeH \* \(fontPx \/ baseH\);/);
 	const xr = fs.readFileSync(path.join(__dirname, '../xr/babylonXR.js'), 'utf8');
-	expect(xr).toMatch(/if\(frames % LABEL_FRAMES === 1 && headReady\(\)\)\{\n\t\t\t\tpruneLabelBase\(labelBase\);\n\t\t\t\tlegibleLabels\(scene\.meshes, headPos\(\), labelBase\);/);
+	expect(xr).toMatch(/if\(frames % LABEL_FRAMES === 1 && headReady\(\)\)\{\n\t\t\t\tpruneLabelBase\(labelBase\);\n\t\t\t\tlegibleLabels\(scene\.meshes, eyeWorld\(\), labelBase\);/);
 	expect(xr).toMatch(/restoreLabels\(labelBase\);\n\t\ttry\{ xr\.dispose\(\); \}/);
 });

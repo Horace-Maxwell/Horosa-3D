@@ -49,6 +49,7 @@ html.quest-root body {
 
 .quest-modules {
 	display: flex;
+	flex: none;
 	gap: var(--horosa-space-2);
 	padding: var(--horosa-space-2);
 	border-radius: var(--horosa-radius-lg);
@@ -57,6 +58,8 @@ html.quest-root body {
 .quest-module {
 	display: inline-flex;
 	align-items: center;
+	flex: none;
+	white-space: nowrap;   // 窄窗(头显浏览器默认窗宽)里顶栏挤:模块名不折成两行,让命盘条先缩
 	gap: var(--horosa-space-4);
 	min-height: 52px;
 	padding: 0 var(--horosa-space-7);
@@ -522,6 +525,33 @@ html.quest-root body {
 	min-height: 52px;
 	padding: 0 var(--horosa-space-6);
 	font-size: var(--horosa-fs-body-lg);
+}
+.quest-bar-tail > .xq-button,
+.quest-bar-tail > .ant-btn {
+	flex: none;
+	white-space: nowrap;
+}
+// 窄窗:模块标签与右侧按钮收紧内距;命盘条的摘要先省略(名字始终在)
+@media (max-width: 1440px) {
+	.quest-bar { gap: var(--horosa-space-5); }
+	.quest-module { padding: 0 var(--horosa-space-5); }
+	.quest-bar .xq-button.ant-btn-lg { padding: 0 var(--horosa-space-5); }
+}
+@media (max-width: 1180px) {
+	.quest-profile-chip-summary { display: none; }
+	// 摘要藏了以后命盘条只剩图标 + 名字:名字不许再被挤(挤了会溢出圆角框、压到旁边的按钮)
+	.quest-profile-chip { min-width: max-content; padding: 0 var(--horosa-space-5); }
+	.quest-bar { gap: var(--horosa-space-4); padding-left: var(--horosa-space-5); padding-right: var(--horosa-space-5); }
+	.quest-bar-tail { gap: var(--horosa-space-3); }
+	.quest-module { padding: 0 var(--horosa-space-4); gap: var(--horosa-space-3); }
+	.quest-brand-mark { letter-spacing: 0.04em; }
+}
+// 更窄(把头显浏览器窗口拉窄):品牌字让位,模块与按钮优先
+@media (max-width: 980px) {
+	.quest-brand { display: none; }
+	// 再窄:「界面大小」「关于」只留图标(按钮自带无障碍名)
+	.horosa-workspace-shell .quest-bar .quest-bar-tail .xq-button.ant-btn > .quest-bar-label,
+	.quest-bar .quest-bar-tail .xq-button.ant-btn > .quest-bar-label { display: none; }
 }
 
 @keyframes quest-progress-sweep {
