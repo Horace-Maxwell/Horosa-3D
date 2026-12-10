@@ -762,18 +762,20 @@ describe('天文馆沉浸(Babylon)', ()=>{
 		}
 	});
 
-	test('换模块接力:会话经应用给的 xr 申请(Babylon 的 _xrNavigator);接力来的会话进去后补发一次输入源变化(手柄早连上了)', async ()=>{
+	test('换模块:会话经应用给的 xr(管家)申请(Babylon 的 _xrNavigator);管家交来的会话进去后补发一次输入源变化(手柄早连上了)', async ()=>{
 		installBabylon();
-		const { createSessionRelay } = require('../xr/sessionRelay');
+		const { createSessionKeeper } = require('../xr/sessionKeeper');
 		const src = { handedness: 'right' };
 		const held = { inputSources: [src], addEventListener: jest.fn(), removeEventListener: jest.fn(), dispatchEvent: jest.fn(), end: jest.fn() };
-		const relay = createSessionRelay({ xr: { requestSession: ()=>Promise.resolve(held) }, doc: null, setTimer: ()=>0, clearTimer: ()=>{} });
-		await relay.hold();
+		const keeper = createSessionKeeper({ xr: { requestSession: ()=>Promise.resolve(held) }, doc: null, setTimer: ()=>0, clearTimer: ()=>{} });
+		await keeper.xr.requestSession('immersive-vr', {});   // 上一个模块开的
+		keeper.park();
+		await held.end();                                     // 上一个模块撒手:会话停在管家手里
 		let viaNav = null;
 		const { scene, exp } = fakeScene(()=>exp.sessionManager._xrNavigator.xr.requestSession('immersive-vr', {}).then((s)=>{ viaNav = s; exp.sessionManager.session = s; }));
 		exp.sessionManager._xrNavigator = { xr: { requestSession: ()=>Promise.reject(new Error('不该走真的')) } };
 		const app = { getState: ()=>({ title: '天文馆' }), act: jest.fn(), bindExit: noop };
-		enterBabylonXR(scene, { panel: app, xr: relay.xrFor() });
+		enterBabylonXR(scene, { panel: app, xr: keeper.xr });
 		await new Promise((r)=>setTimeout(r, 0));
 		await new Promise((r)=>setTimeout(r, 0));
 		expect(viaNav).toBe(held);
@@ -1105,16 +1107,18 @@ describe('调整面板(three.js)', ()=>{
 		return { scene, renderer, session, done, onEnd, click, panelMesh, handleMesh, groundOf, c0, c1 };
 	}
 
-	test('换模块接力来的会话:setSession 之后补发一次输入源变化(带上已连着的手柄),自己申请的会话不补', async ()=>{
-		const { createSessionRelay } = require('../xr/sessionRelay');
+	test('换模块管家交来的会话:setSession 之后补发一次输入源变化(带上已连着的手柄),自己申请的会话不补', async ()=>{
+		const { createSessionKeeper } = require('../xr/sessionKeeper');
 		const mk = ()=>{ const s = fakeSession(); s.inputSources = [{ handedness: 'right' }]; s.dispatchEvent = jest.fn(); return s; };
 		const held = mk();
-		const relay = createSessionRelay({ xr: { requestSession: ()=>Promise.resolve(held) }, doc: null, setTimer: ()=>0, clearTimer: ()=>{} });
-		await relay.hold();
+		const keeper = createSessionKeeper({ xr: { requestSession: ()=>Promise.resolve(held) }, doc: null, setTimer: ()=>0, clearTimer: ()=>{} });
+		await keeper.xr.requestSession('immersive-vr', {});
+		keeper.park();
+		await held.end();
 		const renderer = fakeRenderer();
 		let replayedAfterSetSession = null;
 		held.dispatchEvent = jest.fn((e)=>{ if(e.type === 'inputsourceschange'){ replayedAfterSetSession = renderer.xr.setSession.mock.calls.length > 0; } });
-		enterThreeXR({ renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), radius: 400 }, { xr: relay.xrFor(), panel: { getState: ()=>appState, act: jest.fn() } });
+		enterThreeXR({ renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), radius: 400 }, { xr: keeper.xr, panel: { getState: ()=>appState, act: jest.fn() } });
 		await new Promise((r)=>setTimeout(r, 0));
 		expect(replayedAfterSetSession).toBe(true);
 		expect(held.dispatchEvent.mock.calls[0][0].added).toEqual(held.inputSources);

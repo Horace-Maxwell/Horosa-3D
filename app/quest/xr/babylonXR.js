@@ -12,7 +12,8 @@
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
 import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
-import { isRelayedSession, replayInputSources } from './sessionRelay';
+import { isRelayedSession, replayInputSources } from './sessionKeeper';
+import { createCompLayers, compLayersSupported, quadPoseFromMatrix, babylonToRef } from './compLayers';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
@@ -160,9 +161,14 @@ function canvasPlane(B, scene, name, w, h, size, paint){
 		[tex, mat, mesh].forEach((o)=>{ try{ o.dispose(); }catch(e){ /* 已释放 */ } });
 		return null;
 	}
-	const repaint = (...args)=>{ paint(g, ...args); tex.update(); };
+	// 重画:动态贴图重传;交给合成层的(见 compLayers)也标一下,下一帧重传图层贴图
+	const repaint = (...args)=>{
+		paint(g, ...args);
+		tex.update();
+		if(mesh.metadata && mesh.metadata.quad){ mesh.metadata.quad.mark(); }
+	};
+	mesh.metadata = { questXR: true, repaint, canvas: g.canvas || null, geo: { width: size.width, height: size.height }, quad: null };
 	repaint();
-	mesh.metadata = { questXR: true, repaint };
 	return mesh;
 }
 
@@ -301,6 +307,43 @@ export function createFadeMesh(B, scene, camera, alpha = 1){
 	}
 }
 
+// 投影层(WebXR Layers):合成层(见 compLayers)要求会话开着 layers,开了之后浏览器不再接受 baseLayer ——
+// Babylon 默认走 baseLayer,要换成它的 LAYERS 特性(建投影层渲染)。不论这个会话是谁开的都换:
+// 会话管家统一请求 layers(见 KEEP_SESSION_INIT),three 有 XRWebGLBinding 就走投影层,同一个会话两边一致。
+// 末两个参数:能挂就挂、不是必需(不支持的浏览器照旧走 baseLayer)
+function enableProjectionLayers(B, xr){
+	const fm = xr && xr.baseExperience && xr.baseExperience.featuresManager;
+	const name = B && B.WebXRFeatureName && B.WebXRFeatureName.LAYERS;
+	if(!fm || !name || typeof XRWebGLBinding === 'undefined' || !XRWebGLBinding.prototype.createProjectionLayer){
+		return false;
+	}
+	try{
+		fm.enableFeature(name, 'latest', {
+			preferMultiviewOnInit: false,
+			// 按头显屏幕原生分辨率渲染(同 outputCanvasOptions 的取值器:建层那一刻才按会话取)
+			projectionLayerInit: {
+				get scaleFactor(){
+					const sm = xr.baseExperience.sessionManager;
+					return nativeFramebufferScale(sm && sm.session);
+				},
+			},
+		}, true, false);
+		return true;
+	}catch(e){
+		return false;
+	}
+}
+
+// Babylon 建的投影层(没走投影层时为空)
+function projectionLayerOf(B, exp){
+	const fm = exp && exp.featuresManager;
+	const name = B && B.WebXRFeatureName && B.WebXRFeatureName.LAYERS;
+	const f = fm && name ? fm.getEnabledFeature(name) : null;
+	const w = f && f._existingLayers && f._existingLayers[0];
+	const l = w && w.layer;
+	return l && typeof XRProjectionLayer !== 'undefined' && l instanceof XRProjectionLayer ? l : null;
+}
+
 export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null, xr: xrApi = null } = {}){
 	const B = (typeof window !== 'undefined' && window.BABYLON) || null;
 	const RM = B && B.RenderingManager;
@@ -422,21 +465,27 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 手势追踪要在建会话时请求(关了默认按钮时,上面 optionalFeatures 不会转交给会话)。
 		// 渲染目标要传默认体验建好的那个(带上面的 outputCanvasOptions):传 undefined 时 Babylon 按缺省选项另建一个,
 		// 原生分辨率的取值器根本不会被读
-		// 换模块的会话接力(见 sessionRelay.js):应用交来一个「xr」,申请会话时交出旧会话结束那一刻就申请好的那个。
+		// 会话管家(见 sessionKeeper.js):应用交来一个「xr」,换模块时交出停在管家手里的同一个会话。
 		// Babylon 经会话管理器上的 _xrNavigator.xr 申请(7.54.3 构造时取 navigator;升级 Babylon 要复查)
 		if(xrApi && exp.sessionManager && typeof xrApi.requestSession === 'function'){
 			exp.sessionManager._xrNavigator = { xr: xrApi };
 		}
+		enableProjectionLayers(B, xr);
 		await exp.enterXRAsync('immersive-vr', 'local-floor', xr.renderTarget, { optionalFeatures: ['hand-tracking'] });
-		// 换模块接力来的会话:手柄早连上了,Babylon 只认 inputsourceschange —— 补发一次(已认的会跳过)
+		// 换模块交来的会话:手柄早连上了,Babylon 只认 inputsourceschange —— 补发一次(已认的会跳过)
 		if(xrApi && exp.sessionManager && isRelayedSession(exp.sessionManager.session)){ replayInputSources(exp.sessionManager.session); }
 	}catch(e){
 		// 进不去(被拒、不支持 local-floor 等):这一套沉浸体验当场释放,免得每重试一次就多挂一套观察者
 		dispose();
 		throw e;
 	}
-	// 注视点渲染压到轻档(见 XR_FOVEATION):信息卡、星名在视线侧边也清楚;浏览器不支持就照旧
+	// 注视点渲染压到轻档(见 XR_FOVEATION):信息卡、星名在视线侧边也清楚;浏览器不支持就照旧。
+	// 走投影层时会话管理器的设置项只认 baseLayer(此时没有),直接设在投影层上
 	try{ exp.sessionManager.fixedFoveation = XR_FOVEATION; }catch(e){ /* 不支持 */ }
+	try{
+		const proj = projectionLayerOf(B, exp);
+		if(proj && 'fixedFoveation' in proj){ proj.fixedFoveation = XR_FOVEATION; }
+	}catch(e){ /* 不支持 */ }
 	// 会话已建好:调用方此时才换沉浸专用的画法(天文馆的带子连线等),等授权那段平面画面不受影响
 	if(onEntered){
 		try{ onEntered(); }catch(e){ /* 换不上就照旧画 */ }
@@ -1374,7 +1423,80 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			return found;
 		};
 
+		// —— 合成层(见 compLayers):面板、把手、提示、名牌、信息卡交给头显合成器直接采样,字更清楚 ——
+		// 投影层里这几块板改成挖洞:Babylon 没有「颜色 ×(1−α)、α 清零」这一档混合,
+		// 在绑定材质前(混合档已按材质设好)把混合参数改掉,画完把引擎记着的混合档作废(下一块透明件会重新设)
+		const engine = scene.getEngine();
+		const gl = engine && engine._gl;
+		let comp = null;
+		const quadPlanes = [];
+		const holeObs = [];
+		try{
+			const proj = ()=>projectionLayerOf(B, exp);
+			if(gl && engine.alphaState && compLayersSupported(session) && proj() && sm.referenceSpace){
+				comp = createCompLayers({ session, gl, space: sm.referenceSpace, getProjection: proj });
+				[[panelMesh, ()=>bodyRatio], [handleMesh], [hintMesh], [holo.tag], [holo.card, ()=>holo.cardRatio]].forEach(([m, crop])=>{
+					const md = m && m.metadata;
+					if(!md || !md.canvas || !md.geo){
+						return;
+					}
+					md.quad = comp.add(md.canvas);
+					md.hole = false;
+					holeObs.push([m.onBeforeBindObservable, m.onBeforeBindObservable.add(()=>{
+						if(md.hole){
+							engine.alphaState.setAlphaBlendFunctionParameters(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ZERO);
+							engine.alphaState.alphaBlend = true;
+						}
+					})]);
+					holeObs.push([m.onAfterRenderObservable, m.onAfterRenderObservable.add(()=>{
+						if(md.hole){ engine.setAlphaMode(B.Constants.ALPHA_DISABLE, true); }
+					})]);
+					quadPlanes.push({ mesh: m, crop });
+				});
+			}
+		}catch(e){
+			comp = null;   // 建不起来:照旧画
+		}
+		const rigInv = B && B.Matrix ? new B.Matrix() : null;
+		const syncComp = (xrFrame)=>{
+			if(!comp){
+				return;
+			}
+			const live = comp.ok && xrFrame && rigInv;
+			if(live){
+				comp.setSpace(sm.referenceSpace);   // Babylon 挪人时换成偏移参考空间:图层跟着按新空间重建
+				let inv = null;
+				if(exp.camera && exp.camera.parent){
+					exp.camera.parent.computeWorldMatrix(true).invertToRef(rigInv);
+					inv = rigInv.m;
+				}
+				if(ui){ ui.computeWorldMatrix(true); }
+				const k = Number(sm.worldScalingFactor) || 1;
+				quadPlanes.forEach(({ mesh, crop })=>{
+					const md = mesh.metadata;
+					if(!mesh.isEnabled() || !mesh.isVisible){
+						md.quad.hide();
+						return;
+					}
+					const e = babylonToRef(Array.from(mesh.computeWorldMatrix(true).m), inv ? Array.from(inv) : null, k);
+					md.quad.show(quadPoseFromMatrix(e, md.geo.width, md.geo.height, crop ? crop() : 1));
+				});
+				comp.frame(xrFrame);
+			}
+			quadPlanes.forEach(({ mesh })=>{ mesh.metadata.hole = !!(live && comp.ok && mesh.metadata.quad.live); });
+		};
+		// 在场景开画前同步(所有 XR 帧回调之后):后接上的手柄 / 手的指针回调在我们的帧回调之后跑,
+		// 它们改了名牌 / 信息卡,放在帧回调里同步会让洞与图层差一帧
+		const syncObs = comp && scene.onBeforeRenderObservable
+			? scene.onBeforeRenderObservable.add(()=>{ if(sm.inXRFrameLoop && sm.currentFrame){ syncComp(sm.currentFrame); } })
+			: null;
+
 		cleanup = ()=>{
+			// 合成层:只释放图层(换模块时会话管家已换上加载画面的图层)
+			holeObs.forEach(([o, h])=>{ try{ o.remove(h); }catch(e){ /* 已随网格释放 */ } });
+			if(syncObs){ scene.onBeforeRenderObservable.remove(syncObs); }
+			if(comp){ comp.dispose(); comp = null; }
+			quadPlanes.forEach(({ mesh })=>{ if(mesh.metadata){ mesh.metadata.quad = null; mesh.metadata.hole = false; } });
 			setLensRendering(false);
 			if(ins){ ins.dispose(); }
 			if(exp.camera && exp.camera.parent === rig){ exp.camera.parent = null; }
@@ -1389,7 +1511,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		let snapArmed = true;
 		let frames = 0;
 		let lastT = null;
-		return exp.sessionManager.onXRFrameObservable.add(()=>{
+		return exp.sessionManager.onXRFrameObservable.add((xrFrame)=>{
 			frames += 1;
 			if(winFrames){ winFrames.tick(performance.now()); }
 			pruneHovers();

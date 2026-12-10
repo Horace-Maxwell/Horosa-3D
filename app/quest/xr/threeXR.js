@@ -14,7 +14,8 @@
 // 头显里看得清(模块交 target.legible 时):1 像素的细线换成按像素定宽的粗线、淡线托亮、小字放大。
 import * as THREE from 'three';
 import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
-import { isRelayedSession, replayInputSources } from './sessionRelay';
+import { isRelayedSession, replayInputSources } from './sessionKeeper';
+import { createCompLayers, compLayersSupported, quadPoseFromMatrix } from './compLayers';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
@@ -83,10 +84,28 @@ function canvasPlane(w, h, size, paint, anisotropy = 1){
 	tex.anisotropy = anisotropy;   // 板在视线下方、斜着看:各向异性过滤让斜看的字不糊
 	const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size.width, size.height), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false }));
 	mesh.renderOrder = 9999;
-	const repaint = (...args)=>{ paint(g, ...args); tex.needsUpdate = true; };
+	// 重画:投影层里那份贴图要重传;交给合成层的(见 compLayers)也标一下,下一帧重传图层贴图
+	const repaint = (...args)=>{ paint(g, ...args); tex.needsUpdate = true; if(mesh.userData.quad){ mesh.userData.quad.mark(); } };
 	repaint();
 	mesh.userData.repaint = repaint;
 	return mesh;
+}
+
+// 挖洞的画法(见 compLayers):板交给合成层显示时,投影层里这块板的位置按板贴图的 α 挖空 ——
+// 颜色 ×(1−α)、α 清零,合成器叠图层时透出下面的板;颜色本身不写(源因子为 0)
+function holeMaterial(map){
+	return new THREE.MeshBasicMaterial({
+		map,
+		transparent: true,
+		depthTest: false,
+		depthWrite: false,
+		blending: THREE.CustomBlending,
+		blendEquation: THREE.AddEquation,
+		blendSrc: THREE.ZeroFactor,
+		blendDst: THREE.OneMinusSrcAlphaFactor,
+		blendSrcAlpha: THREE.ZeroFactor,
+		blendDstAlpha: THREE.ZeroFactor,
+	});
 }
 
 function disposeMesh(m){
@@ -233,7 +252,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	if(!alive()){
 		throw new Error('模块已关闭');
 	}
-	const session = await xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
+	const session = await xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'] });
 	if(!alive()){
 		// 等授权的时候模块已被卸掉(渲染器释放、上下文丢了):会话关掉,不往一个死渲染器上挂
 		try{ await session.end(); }catch(e){ /* 已结束 */ }
@@ -975,6 +994,8 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 	};
 	let lastInside = null;
+	let comp = null;          // 合成层(会话建好后才建,见下)
+	const quadPlanes = [];    // 交给合成层的板:{ mesh, crop }
 	// 还原只做一次:会话正常结束、开场失败、开场途中被系统结束,三条路都走这里
 	let ended = false;
 	let threw = false;
@@ -1024,6 +1045,14 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		});
 		handGroups.forEach((h)=>{ if(h.parent){ h.parent.remove(h); } });
 		dots.dispose();
+		// 合成层:只释放图层(换模块时会话管家已换上加载画面的图层),板换回原材质,挖洞材质释放
+		if(comp){ comp.dispose(); comp = null; }
+		quadPlanes.forEach(({ mesh })=>{
+			if(mesh.userData.flatMat){ mesh.material = mesh.userData.flatMat; }
+			if(mesh.userData.holeMat){ mesh.userData.holeMat.dispose(); }
+			mesh.userData.quad = null;
+			mesh.userData.holeMat = null;
+		});
 		[panelMesh, handleMesh, hintMesh, holo.tag, holo.card, holo.hoverRet, holo.selRet, holo.leader, lens.disc, lens.rim, fadeMesh].forEach(disposeMesh);
 		fade.cancel();
 		if(lens.rt){ lens.rt.dispose(); lens.rt = null; }
@@ -1076,7 +1105,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(nativeFramebufferScale(session)); }
 		if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(XR_FOVEATION); }
 		await renderer.xr.setSession(session);
-		if(isRelayedSession(session)){ replayInputSources(session); }   // 换模块接力来的会话:手柄早连上了,补发一次让 three 认上
+		if(isRelayedSession(session)){ replayInputSources(session); }   // 换模块交来的会话:手柄早连上了,补发一次让 three 认上
 	}catch(e){
 		// 开场失败(参考空间不支持、显卡上下文切不过去等):场景与渲染器原样还原,会话关掉,错误交给调用方提示
 		threw = true;
@@ -1103,6 +1132,70 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	if(refSpace && refSpace.addEventListener){ refSpace.addEventListener('reset', onRecenter); }
 	place();
 
+	// —— 合成层(见 compLayers):面板、把手、提示、名牌、信息卡交给头显合成器直接采样,字更清楚 ——
+	// 浏览器不支持、会话没开 layers、建层出错:照旧画进投影层(板的网格一直在,射线照旧打在它上面)
+	const projLayer = ()=>{
+		const l = renderer.xr.getBaseLayer ? renderer.xr.getBaseLayer() : null;
+		return l && !(typeof XRWebGLLayer !== 'undefined' && l instanceof XRWebGLLayer) ? l : null;
+	};
+	const useHole = (m, on)=>{
+		const want = on ? m.userData.holeMat : m.userData.flatMat;
+		if(want && m.material !== want){ m.material = want; }
+	};
+	try{
+		if(refSpace && compLayersSupported(session) && projLayer() && typeof renderer.getContext === 'function'){
+			comp = createCompLayers({
+				session,
+				gl: renderer.getContext(),
+				space: refSpace,
+				getProjection: projLayer,
+				onError: ()=>quadPlanes.forEach((q)=>useHole(q.mesh, false)),
+			});
+			[[panelMesh], [handleMesh], [hintMesh], [holo.tag], [holo.card, ()=>holo.cardRatio]].forEach(([m, crop])=>{
+				const map = m && m.material && m.material.map;
+				if(!map || !map.image || !m.geometry || !m.geometry.parameters){
+					return;
+				}
+				m.userData.quad = comp.add(map.image);
+				m.userData.flatMat = m.material;
+				m.userData.holeMat = holeMaterial(map);
+				quadPlanes.push({ mesh: m, crop });
+			});
+		}
+	}catch(e){
+		comp = null;   // 建不起来:照旧画
+	}
+	const quadTmp = comp ? new THREE.Matrix4() : null;
+	const parentInv = comp ? new THREE.Matrix4() : null;
+	// 每帧画之前:板的位姿(参考空间里;相机挂在父节点下时先回到父节点里)交给合成层,live 的板改挖洞
+	function syncComp(xrFrame){
+		if(!comp){
+			return;
+		}
+		if(!comp.ok || !xrFrame){
+			quadPlanes.forEach((q)=>useHole(q.mesh, false));
+			return;
+		}
+		overlay.updateMatrixWorld();
+		const parent = camera.parent || null;
+		if(parent){
+			parent.updateMatrixWorld();
+			parentInv.copy(parent.matrixWorld).invert();
+		}
+		quadPlanes.forEach(({ mesh, crop })=>{
+			const h = mesh.userData.quad;
+			if(!mesh.visible){
+				h.hide();
+				return;
+			}
+			const e = parent ? quadTmp.multiplyMatrices(parentInv, mesh.matrixWorld).elements : mesh.matrixWorld.elements;
+			const g = mesh.geometry.parameters;
+			h.show(quadPoseFromMatrix(e, g.width, g.height, crop ? crop() : 1));
+		});
+		comp.frame(xrFrame);
+		quadPlanes.forEach((q)=>useHole(q.mesh, comp.ok && q.mesh.userData.quad.live));
+	}
+
 	let last = null;   // 第一帧不动:帧时间戳与 performance.now() 未必同一起点,拿它当基准会算出负的时间步
 	let aWas = false;
 	let bWas = false;
@@ -1112,7 +1205,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	let measureFrom = 2;      // 开场头两帧 XR 相机位姿还没更新
 	let alignYaw = true;      // 头位第一次测到时把天球正面转到人面前(开场与重新居中各一次)
 	let poseLive = false;     // 重新居中时位姿早已在更新:新头位多低都照实采信(只有开场那几帧的低值才可能是还没更新)
-	renderer.setAnimationLoop((t)=>{
+	renderer.setAnimationLoop((t, xrFrame)=>{
 		if(ended || ending){
 			return;
 		}
@@ -1312,6 +1405,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			handleMesh.userData.repaint();
 			ctl.dirty.handle = false;
 		}
+		syncComp(xrFrame);
 		renderer.autoClear = true;
 		renderer.render(scene, camera);
 		renderer.autoClear = false;

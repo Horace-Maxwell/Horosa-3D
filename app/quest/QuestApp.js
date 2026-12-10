@@ -28,7 +28,7 @@ import { MODULES } from './questModules';
 import { registerQuestPwa, subscribePwa, applyPwaUpdate, askContentVersion } from './questPwa';
 import AboutPanel from './AboutPanel';
 import { immersiveSupported } from './xr/xrSupport';
-import { createSessionRelay } from './xr/sessionRelay';
+import { createSessionKeeper } from './xr/sessionKeeper';
 import { buildXrPanelState, runXrAction, launchedAsApp } from './questXrBridge';
 import XrEntry from './XrEntry';
 import { L, LANGS, getLang, setLang, onLangChange } from './questI18n';
@@ -134,14 +134,30 @@ export default function QuestApp(){
 	// 应用整个卸载时(关页、热更新)还在沉浸里:把会话关掉,不留一个没人管的头显会话
 	useEffect(()=>()=>{
 		mountedRef.current = false;
+		const k = keeperRef.current;
+		if(k){ k.unpark(); }   // 真退出,不是换模块
 		if(xrExitRef.current){
 			try{ xrExitRef.current(); }catch(e){ /* 已在结束中 */ }
 		}
+		if(k && k.state === 'parked'){ k.endForReal(); }
 	}, []);
 	const xrSwitchRef = useRef(null);
-	// 换模块的会话接力(见 xr/sessionRelay.js):旧会话一结束就申请好新会话拿着,新模块画好了交给它
-	const relayRef = useRef(null);
-	const dropRelay = ()=>{ const r = relayRef.current; relayRef.current = null; if(r){ r.release(); } };
+	// 会话管家(见 xr/sessionKeeper.js):整个应用只开一个沉浸会话。装好的头显应用里会话一结束系统就关掉应用,
+	// 所以换模块时会话不结束,停在管家手里(画加载点),新模块画好了交给它的引擎
+	const keeperRef = useRef(null);
+	const keeper = ()=>{
+		if(!keeperRef.current && typeof navigator !== 'undefined' && navigator.xr){
+			keeperRef.current = createSessionKeeper({
+				// 换模块加载中用户按系统键退出了:不再自动进
+				onLost: ()=>{ xrSwitchRef.current = null; if(mountedRef.current){ setXrWant(null); } },
+				// 新模块迟迟接不上(载入失败等):会话已结束,改弹入口
+				onTimeout: ()=>{ if(mountedRef.current){ setXrWant(null); setEntryOpen(true); } },
+			});
+		}
+		return keeperRef.current;
+	};
+	// 停着的会话没人接了(作废 / 失败 / 卸载):真结束,不把人困在加载画面里
+	const dropParked = ()=>{ const k = keeperRef.current; if(k && k.state === 'parked'){ k.endForReal(); } };
 	const stageRef = useRef(null);
 	// 沉浸期间画面高度定住:进出头显时容器高度可能一闪为 0 或抖动,那会把 3D 画面卸掉 / 改尺寸(沉浸中改渲染尺寸三维库会拒绝)
 	const stageHLive = useStageHeight(stageRef);
@@ -284,9 +300,15 @@ export default function QuestApp(){
 			deviceNowProfile().then(apply).catch(()=>apply(nowProfile()));
 		},
 		switchModule: (key)=>{
-			// 换模块:先渐暗、再退出当前会话,退出回调里换模块并排队自动再进(新会话先黑、稳了再渐亮,见 xr/fade.js)
+			// 换模块:先渐暗、再让当前引擎撒手(会话不结束,停在管家手里画加载点),退出回调里换模块并排队自动再进
+			// (新引擎接手后先黑、稳了再渐亮,见 xr/fade.js)
+			if(!xrExitRef.current){
+				return;
+			}
 			xrSwitchRef.current = key;
-			if(xrExitRef.current){ xrExitRef.current({ fade: true }); }
+			const k = keeper();
+			if(k){ k.park(); }
+			xrExitRef.current({ fade: true });
 		},
 	};
 	const xrPanel = useMemo(()=>{
@@ -310,43 +332,29 @@ export default function QuestApp(){
 			return;
 		}
 		enteringRef.current = true;
-		// 自动再进且手里拿着接力的会话:交给这个模块的引擎;手动进入不用它(拿着的就关掉)
-		const relay = relayRef.current;
-		relayRef.current = null;
-		const relayXr = auto && relay && (relay.state === 'held' || relay.state === 'requesting') ? relay : null;
-		if(relay && !relayXr){ relay.release(); }
+		// 换模块后自动再进:会话停在管家手里,新引擎经管家的「xr」申请时拿到的就是它。手动进入时若还停着(按理不会):先真结束
+		const k = keeper();
+		const parked = !!(k && k.state === 'parked');
+		if(parked && !auto){ k.endForReal(); }
 		setXrOn(true);
 		setNotice(null);
 		setEntryOpen(false);
 		try{
-			if(relayXr){
-				await relayXr.hold();
-				if(relayXr.state === 'lost' || relayXr.state === 'released'){
-					// 加载时用户按系统键退出了(或等太久已关):不再自动进
-					throw Object.assign(new Error('沉浸已退出'), { name: 'AbortError' });
-				}
-			}
 			if(!paneRef.current){
 				throw new Error('模块已关闭');
 			}
 			await paneRef.current.enterXR({
-				...(relayXr && relayXr.state === 'held' ? { xr: relayXr.xrFor() } : {}),
+				...(k ? { xr: k.xr } : {}),
 				panel: xrPanel,
 				onEnd: ()=>{
 					enteringRef.current = false;
 					xrExitRef.current = null;
 					const next = xrSwitchRef.current;
 					xrSwitchRef.current = null;
-					if(next && typeof navigator !== 'undefined' && navigator.xr){
-						// 当场申请(还在扳机的宽限内),拿在手里;用户在加载时按系统键退出 = 不再自动进
-						dropRelay();
-						const r = createSessionRelay({
-							onLost: ()=>{ if(relayRef.current === r){ relayRef.current = null; setXrWant(null); } },
-							// 新模块迟迟画不好(载入失败等):不再干等,改弹入口
-							onTimeout: ()=>{ if(relayRef.current === r){ relayRef.current = null; setXrWant(null); setEntryOpen(true); } },
-						});
-						relayRef.current = r;
-						r.hold();
+					if(!next){
+						// 真退出(不是换模块):万一会话还停在管家手里,结束掉
+						if(k){ k.unpark(); }
+						dropParked();
 					}
 					// 推迟一拍:会话结束的派发里还有引擎自己的收尾(还原画布、恢复渲染循环),
 					// 这时换模块会把旧模块的渲染器先拆掉
@@ -364,7 +372,7 @@ export default function QuestApp(){
 			});
 		}catch(e){
 			enteringRef.current = false;
-			if(relayXr){ relayXr.release(); }   // 接力的会话没交出去(模块进入前就出错):关掉,不把人困在加载画面里
+			if(parked){ dropParked(); }   // 停着的会话没交出去(模块进入前就出错):结束,不把人困在加载画面里
 			xrExitRef.current = null;    // 进不去:面板可能已登记过退出,作废(不然以后换模块会去关一个不存在的会话)
 			xrSwitchRef.current = null;
 			if(!mountedRef.current){
@@ -392,7 +400,7 @@ export default function QuestApp(){
 		const check = ()=>{
 			const ok = !!(paneRef.current && paneRef.current.isReady && paneRef.current.isReady());
 			setPaneReady(ok);
-			// 排着自动进入的模块载入失败(画不出来了):不再等,拿着的接力会话关掉、改弹入口(入口上看得到原因)
+			// 排着自动进入的模块载入失败(画不出来了):不再等,停在管家手里的会话结束、改弹入口(入口上看得到原因)
 			if(!ok && xrWant && paneRef.current && typeof paneRef.current.loadFailed === 'function' && paneRef.current.loadFailed()){
 				setXrWant(null);
 				setEntryOpen(true);
@@ -411,12 +419,12 @@ export default function QuestApp(){
 		}
 	}, [failure, xrWant, xrOn]);
 
-	// 不再排着自动进入(作废 / 改弹入口 / 失败)时,手里接力的会话关掉 —— 不然人停在加载画面里
+	// 不再排着自动进入(作废 / 改弹入口 / 失败)时,停在管家手里的会话结束 —— 不然人停在加载画面里
 	useEffect(()=>{
-		if(!xrWant && !enteringRef.current){ dropRelay(); }
+		if(!xrWant && !enteringRef.current){ dropParked(); }
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [xrWant]);
-	useEffect(()=>()=>{ dropRelay(); }, []);
+	useEffect(()=>()=>{ dropParked(); }, []);
 
 	// 排着的自动进入只对它要的那个模块有效:用户在平面里换了别的模块,就作废(免得以后切回来突然进天球)
 	useEffect(()=>{

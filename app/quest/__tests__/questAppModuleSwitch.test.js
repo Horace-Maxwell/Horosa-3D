@@ -1,6 +1,6 @@
-// 头显里换模块(应用整条链):旧会话渐暗退出 → 当场申请新会话拿着(还在扳机宽限内)→ 换模块 →
-// 新模块画好后把拿着的会话交给它的引擎。原先等新模块画好才去申请,头显里天文馆要加载好几秒,
-// 早过了宽限,被拒 → 人掉回平面页面。
+// 头显里换模块(应用整条链):整个应用只开一个沉浸会话。装好的头显应用里会话一结束系统就把应用关掉
+// (真机日志 cr_XRActivity: terminate!),所以换模块时旧引擎撒手、会话停在管家手里画加载点,
+// 新模块画好后把同一个会话交给它的引擎 —— 会话从头到尾不结束、也不再另外申请。
 import React from 'react';
 import ReactDOM from 'react-dom';
 import { act } from 'react-dom/test-utils';
@@ -95,77 +95,82 @@ async function startIn(module, xr){
 	return mockPanes[module].entered[0];
 }
 
-test('换模块:旧会话结束那一刻就申请新会话(新模块还没画好);画好后交给新模块,不再另外申请', async ()=>{
+// 引擎替身的退出:像真引擎一样调 session.end(),会话结束(或交还)后通知应用
+function bindEngineExit(opts, session){
+	const calls = [];
+	opts.panel.bindExit((o)=>{ calls.push(o); return Promise.resolve(session.end()).then(()=>opts.onEnd()); });
+	return calls;
+}
+
+test('换模块:旧引擎撒手但会话不结束;新模块画好后交给它同一个会话,不再另外申请', async ()=>{
 	const s1 = fakeSession('s1');
-	const s2 = fakeSession('s2');
-	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1).mockResolvedValueOnce(s2), isSessionSupported: ()=>Promise.resolve(true) };
+	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };
 	const opts = await startIn('chart3d', xr);
-	let exitFn = null;
-	opts.panel.bindExit((o)=>{ exitFn = o; });
+	const exits = bindEngineExit(opts, s1);
 	// 面板「更多」页点「天文馆」
 	await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
-	expect(exitFn).toEqual({ fade: true });
-	// 引擎渐暗完、会话结束 → onEnd
-	await act(async ()=>{ opts.onEnd(); await tick(); });
-	expect(xr.requestSession).toHaveBeenCalledTimes(2);       // 当场申请了,天文馆还没画好
-	expect(mockPanes.planetarium.entered).toHaveLength(0);
+	expect(exits).toEqual([{ fade: true }]);
+	expect(s1.ended).toBe(0);                                   // 会话没结束(真机上结束 = 应用被关)
+	expect(mockPanes.planetarium.entered).toHaveLength(0);      // 天文馆还没画好
 	// 天文馆加载了好几秒才画好
 	await act(async ()=>{ mockPanes.planetarium.ready = true; await new Promise((r)=>setTimeout(r, 350)); await tick(); });
 	expect(mockPanes.planetarium.entered).toHaveLength(1);
-	expect(mockPanes.planetarium.entered[0].xr).toBeTruthy();
-	expect(mockPanes.planetarium.sessions[0]).toBe(s2);           // 交出的就是拿着的那个
-	expect(xr.requestSession).toHaveBeenCalledTimes(2);       // 没再另外申请
-	expect(s2.ended).toBe(0);
+	expect(mockPanes.planetarium.sessions[0]).toBe(s1);         // 交出的就是同一个会话
+	expect(xr.requestSession).toHaveBeenCalledTimes(1);         // 从头到尾只申请过一次
+	expect(s1.ended).toBe(0);
+	// 再换回来:照样不结束
+	const exits2 = bindEngineExit(mockPanes.planetarium.entered[0], s1);
+	await act(async ()=>{ mockPanes.planetarium.entered[0].panel.act('module:chart3d'); await tick(); });
+	expect(exits2).toEqual([{ fade: true }]);
+	await act(async ()=>{ await new Promise((r)=>setTimeout(r, 350)); await tick(); });
+	expect(mockPanes.chart3d.entered).toHaveLength(2);
+	expect(mockPanes.chart3d.sessions[1]).toBe(s1);
+	expect(xr.requestSession).toHaveBeenCalledTimes(1);
+	expect(s1.ended).toBe(0);
 });
 
-test('加载途中用户按系统键退出(拿着的会话结束):不再自动进;新会话被拒(过了宽限):照旧弹入口', async ()=>{
+test('加载途中用户按系统键退出(停着的会话被系统结束):不再自动进', async ()=>{
 	const s1 = fakeSession('s1');
-	const s2 = fakeSession('s2');
-	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1).mockResolvedValueOnce(s2), isSessionSupported: ()=>Promise.resolve(true) };
+	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };
 	const opts = await startIn('chart3d', xr);
+	bindEngineExit(opts, s1);
 	await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
-	await act(async ()=>{ opts.onEnd(); await tick(); });
-	await act(async ()=>{ s2.fire('end'); await tick(); });
+	await act(async ()=>{ s1.fire('end'); await tick(); });          // 系统结束会话
 	await act(async ()=>{ mockPanes.planetarium.ready = true; await new Promise((r)=>setTimeout(r, 700)); await tick(); });
 	expect(mockPanes.planetarium.entered).toHaveLength(0);
-	expect(xr.requestSession).toHaveBeenCalledTimes(2);
+	expect(xr.requestSession).toHaveBeenCalledTimes(1);
 });
 
-test('新会话申请被拒:新模块画好后照常自己申请(被拒就弹入口),不卡在加载画面', async ()=>{
+test('新模块载入失败:停着的会话真结束、改弹入口(不在加载画面里干等)', async ()=>{
 	const s1 = fakeSession('s1');
-	const denied = Object.assign(new Error('需要点按'), { name: 'NotAllowedError' });
-	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1).mockRejectedValue(denied), isSessionSupported: ()=>Promise.resolve(true) };
+	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };
 	const opts = await startIn('chart3d', xr);
+	bindEngineExit(opts, s1);
 	await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
-	await act(async ()=>{ opts.onEnd(); await tick(); });
-	await act(async ()=>{ mockPanes.planetarium.ready = true; await new Promise((r)=>setTimeout(r, 350)); await tick(); });
-	expect(mockPanes.planetarium.entered).toHaveLength(1);
-	expect(mockPanes.planetarium.entered[0].xr).toBeUndefined();
-	expect(xr.requestSession).toHaveBeenCalledTimes(3);
-	expect(host.querySelector('[role="dialog"]')).toBeTruthy();   // 被拒:弹入口,扳机一下再进
-});
-
-test('新模块载入失败:拿着的接力会话当场关掉、改弹入口(不在加载画面里干等)', async ()=>{
-	const s1 = fakeSession('s1');
-	const s2 = fakeSession('s2');
-	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1).mockResolvedValueOnce(s2), isSessionSupported: ()=>Promise.resolve(true) };
-	const opts = await startIn('chart3d', xr);
-	await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
-	await act(async ()=>{ opts.onEnd(); await tick(); });
 	expect(host.querySelector('[role="dialog"]')).toBeFalsy();
+	expect(s1.ended).toBe(0);
 	await act(async ()=>{ mockPanes.planetarium.failed = true; await new Promise((r)=>setTimeout(r, 400)); await tick(); });
-	expect(s2.ended).toBe(1);
+	expect(s1.ended).toBe(1);
 	expect(mockPanes.planetarium.entered).toHaveLength(0);
 	expect(host.querySelector('[role="dialog"]')).toBeTruthy();
 });
 
-test('加载途中卸载应用:拿着的会话关掉', async ()=>{
+test('加载途中卸载应用:停着的会话真结束;沉浸中卸载(不是换模块):真结束', async ()=>{
 	const s1 = fakeSession('s1');
-	const s2 = fakeSession('s2');
-	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1).mockResolvedValueOnce(s2), isSessionSupported: ()=>Promise.resolve(true) };
+	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };
 	const opts = await startIn('chart3d', xr);
+	bindEngineExit(opts, s1);
 	await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
-	await act(async ()=>{ opts.onEnd(); await tick(); });
+	expect(s1.ended).toBe(0);
 	act(()=>{ ReactDOM.unmountComponentAtNode(host); });
-	expect(s2.ended).toBe(1);
+	expect(s1.ended).toBe(1);
+});
+
+test('沉浸中直接卸载应用:不当换模块处理,会话真结束', async ()=>{
+	const s1 = fakeSession('s1');
+	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };
+	const opts = await startIn('chart3d', xr);
+	bindEngineExit(opts, s1);
+	await act(async ()=>{ ReactDOM.unmountComponentAtNode(host); await tick(); });
+	expect(s1.ended).toBe(1);
 });

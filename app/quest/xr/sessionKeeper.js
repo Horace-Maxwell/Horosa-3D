@@ -1,0 +1,442 @@
+// 会话管家:整个应用从头到尾只开一个沉浸会话,换模块时交给下一个渲染引擎。
+//
+// 为什么:装好的头显应用(沉浸启动的 PWA)里,沉浸会话一结束系统就把整个应用关掉 —— 浏览器日志
+// 「cr_XRActivity: terminate! … WebXRCustomTabActivity finish!」,在会话进入 EXITING 后几毫秒内发生,
+// 哪怕新会话的申请早已发出。所以换模块不能「结束旧会话 → 开新会话」,只能一直用同一个会话。
+//
+// 怎么做:两个引擎(three、Babylon)退出时最终都调 session.end(),收尾都挂在会话的 end 事件上。管家接管这个会话:
+//   - 引擎在租期内挂的事件监听、申请的逐帧回调都记账;
+//   - 换模块前 park():下一次 end() 不真结束,而是先挂上管家自己的图层画黑底加载点(会话不断帧),
+//     再只把「结束」发给旧引擎登记过的 end 监听(引擎照常收尾、还原画面),然后撤掉它剩下的监听与逐帧回调;
+//   - 新模块的引擎来申请会话时,把同一个会话交给它(新租期),补发一次输入源变化让它认上手柄。
+// 头显实测(Quest 3 浏览器 157):同一会话里投影层 → baseLayer → baseLayer → 投影层逐个换上不断帧;
+// 已换下的图层所在上下文丢掉也不结束会话。
+//
+// createSessionKeeper(opts) →
+//   xr            给引擎用的「xr」:requestSession 停着的会话就交出,否则真申请(功能取并集)
+//   park()        换模块:下一次 end() 改为交还(会话不结束);当前没有会话返回 false
+//   unpark()      取消上面这一步(退出没走成时)
+//   endForReal()  真的结束会话(应用卸载 / 新模块载入失败 / 等太久)
+//   state         'none' | 'live' | 'parked'
+//   session
+// layers:合成层(见 compLayers)要在会话建立时就请求;开了之后两个引擎都走投影层(Babylon 换 LAYERS 特性,见 babylonXR)
+export const KEEP_SESSION_INIT = { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'] };
+export const PARK_TIMEOUT_MS = 45000;      // 新模块这么久还没接手(多半载入失败):真结束,不困在加载画面里
+export const PAINTER_READY_MS = 1000;      // 管家图层换上后最多等这么久的一帧,再让旧引擎收尾
+export const PAINTER_RELEASE_MS = 10000;   // 交给新引擎后,新引擎一直没换上自己的图层,管家最多再画这么久
+
+// 经管家交接过的会话(引擎据此补发一次「输入源变化」,见 replayInputSources)
+const relayed = typeof WeakSet === 'function' ? new WeakSet() : null;
+export function isRelayedSession(session){
+	return !!(relayed && session && typeof session === 'object' && relayed.has(session));
+}
+
+// 交接时补发一次「输入源变化」:three 与 Babylon 都只靠 inputsourceschange 认手柄 / 手,不读会话里已有的输入源;
+// 交来的会话早就连上手柄、事件早发过了 —— 不补,换模块后射线、扳机、捏合全都没反应。
+// 两个引擎对已认过的输入源都会跳过,补发不会重复建手柄。
+export function replayInputSources(session){
+	const srcs = session && session.inputSources ? Array.from(session.inputSources) : [];
+	if(!srcs.length || typeof session.dispatchEvent !== 'function'){
+		return false;
+	}
+	let ev = null;
+	try{
+		ev = new XRInputSourcesChangeEvent('inputsourceschange', { session, added: srcs, removed: [] });
+	}catch(e){
+		ev = new Event('inputsourceschange');
+		Object.defineProperties(ev, { session: { value: session }, added: { value: srcs }, removed: { value: [] } });
+	}
+	session.dispatchEvent(ev);
+	return true;
+}
+
+// 加载点:每只眼视口中央一排三个小方块,按相位依次明暗(只用 scissor + clear,不要着色器)
+export function loadingDots(t, viewport){
+	const s = Math.max(2, Math.round(Math.min(viewport.width, viewport.height) * 0.012));
+	const gap = s * 2;
+	const cx = viewport.x + viewport.width / 2;
+	const cy = viewport.y + viewport.height / 2;
+	return [-1, 0, 1].map((k, i)=>{
+		const phase = (t / 1000) * 2 * Math.PI * 0.8 - i * 0.9;
+		const level = 0.12 + 0.22 * (0.5 + 0.5 * Math.sin(phase));
+		return { x: Math.round(cx + k * gap - s / 2), y: Math.round(cy - s / 2), w: s, h: s, level };
+	});
+}
+
+// 申请参数取并集:先开会话的模块要替后开的模块把功能一起要上(会话一旦开了就加不了功能)
+export function mergeSessionInit(base, extra){
+	const uniq = (a, b)=>Array.from(new Set([...(a || []), ...(b || [])]));
+	const out = { ...(base || {}), ...(extra || {}) };
+	const required = uniq(base && base.requiredFeatures, extra && extra.requiredFeatures);
+	const optional = uniq(base && base.optionalFeatures, extra && extra.optionalFeatures).filter((f)=>required.indexOf(f) < 0);
+	if(required.length){ out.requiredFeatures = required; }else{ delete out.requiredFeatures; }
+	out.optionalFeatures = optional;
+	return out;
+}
+
+function endEventFor(session){
+	try{
+		return new XRSessionEvent('end', { session });
+	}catch(e){
+		const ev = typeof Event === 'function' ? new Event('end') : { type: 'end' };
+		try{ Object.defineProperty(ev, 'session', { value: session }); }catch(err){ /* 只读也无妨 */ }
+		return ev;
+	}
+}
+
+function callListener(l, session, ev){
+	try{
+		if(typeof l.fn === 'function'){
+			l.fn.call(session, ev);
+		}else if(l.fn && typeof l.fn.handleEvent === 'function'){
+			l.fn.handleEvent(ev);
+		}
+	}catch(e){ /* 旧引擎收尾出错不影响交接 */ }
+}
+
+// 管家自己的画法:引擎都撒手的这段时间往会话里画黑底加载点(长时间不出帧,头显可能显示系统等待画面或判应用无响应)。
+// 会话开了 layers 功能(baseLayer 被禁用)就用投影层;否则先试 baseLayer,被拒(InvalidStateError)再改投影层
+function createPainter(session, { doc, Layer, Binding, setTimer }){
+	let gl = null;
+	let rafId = null;
+	let stopped = false;
+	let layer = null;
+	let binding = null;
+	let fb = null;
+	let space = null;
+	let released = false;    // 已交给新引擎:新引擎的图层换上之后自己停
+	const cancel = ()=>{
+		if(rafId !== null){
+			try{ XRSessionProtoCall(session, 'cancelAnimationFrame', rafId); }catch(e){ /* 会话已结束 */ }
+			rafId = null;
+		}
+	};
+	const ready = new Promise((resolve)=>{
+		let settled = false;
+		const done = ()=>{ if(!settled){ settled = true; resolve(); } };
+		setTimer(done, PAINTER_READY_MS);
+		(async ()=>{
+			if(!doc || (!Layer && !Binding) || typeof session.updateRenderState !== 'function'){
+				done();
+				return;
+			}
+			const canvas = doc.createElement('canvas');
+			canvas.width = 2;
+			canvas.height = 2;
+			const opt = { xrCompatible: true, antialias: false, alpha: false, depth: false };
+			gl = canvas.getContext('webgl2', opt) || canvas.getContext('webgl', opt);
+			if(!gl){
+				done();
+				return;
+			}
+			if(typeof gl.makeXRCompatible === 'function'){ await gl.makeXRCompatible(); }
+			if(stopped){
+				done();
+				return;
+			}
+			// 会话开了 layers 就直接走投影层:先交 baseLayer 被拒、再在同一上下文建投影层,头显浏览器会报一串 GL_INVALID_OPERATION(实测)
+			const hasLayers = !!(Binding && session.enabledFeatures && Array.prototype.indexOf.call(session.enabledFeatures, 'layers') >= 0);
+			try{
+				if(!Layer || hasLayers){ throw new Error('no XRWebGLLayer'); }
+				layer = new Layer(session, gl, { antialias: false, depth: false });
+				session.updateRenderState({ baseLayer: layer });
+			}catch(e){
+				layer = null;
+				if(!Binding){ throw e; }
+				binding = new Binding(session, gl);
+				layer = binding.createProjectionLayer({ colorFormat: gl.RGBA8 || 0x8058, scaleFactor: 0.5 });
+				session.updateRenderState({ layers: [layer] });
+				fb = gl.createFramebuffer();
+			}
+			try{ space = await session.requestReferenceSpace('local'); }catch(e){ space = null; }
+			const onScreen = ()=>{
+				const rs = session.renderState;
+				if(!rs){
+					return false;
+				}
+				return binding
+					? !!rs.layers && Array.prototype.indexOf.call(rs.layers, layer) >= 0
+					: rs.baseLayer === layer;
+			};
+			const frame = (t, xrFrame)=>{
+				rafId = null;
+				if(stopped || !gl){
+					return;
+				}
+				// 交接后一直画到新引擎的图层换上为止(新引擎从申请会话到出第一帧要半秒多,停早了中间是黑的)
+				if(released && !onScreen()){
+					api.stop();
+					return;
+				}
+				rafId = XRSessionProtoCall(session, 'requestAnimationFrame', frame);
+				done();
+				const pose = space && xrFrame && typeof xrFrame.getViewerPose === 'function' ? xrFrame.getViewerPose(space) : null;
+				const views = pose && pose.views && pose.views.length ? pose.views : [];
+				const targets = [];
+				// 投影层要等交上去的下一帧才在会话里生效:生效前不画
+				if(binding && onScreen()){
+					views.forEach((v)=>{
+						const sub = binding.getViewSubImage(layer, v);
+						if(sub){ targets.push({ tex: sub.colorTexture, vp: sub.viewport }); }
+					});
+				}else if(session.renderState && session.renderState.baseLayer === layer){
+					const vps = views.length
+						? views.map((v)=>layer.getViewport(v)).filter(Boolean)
+						: [{ x: 0, y: 0, width: layer.framebufferWidth / 2, height: layer.framebufferHeight }, { x: layer.framebufferWidth / 2, y: 0, width: layer.framebufferWidth / 2, height: layer.framebufferHeight }];
+					gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+					gl.disable(gl.SCISSOR_TEST);
+					gl.clearColor(0, 0, 0, 1);
+					gl.clear(gl.COLOR_BUFFER_BIT);
+					vps.forEach((vp)=>targets.push({ tex: null, vp }));
+				}
+				targets.forEach(({ tex, vp })=>{
+					if(tex){
+						gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+						gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+						gl.disable(gl.SCISSOR_TEST);
+						gl.viewport(vp.x, vp.y, vp.width, vp.height);
+						gl.clearColor(0, 0, 0, 1);
+						gl.clear(gl.COLOR_BUFFER_BIT);
+					}
+					gl.enable(gl.SCISSOR_TEST);
+					loadingDots(t, vp).forEach((d)=>{
+						gl.scissor(d.x, d.y, d.w, d.h);
+						gl.clearColor(d.level, d.level, d.level, 1);
+						gl.clear(gl.COLOR_BUFFER_BIT);
+					});
+					gl.disable(gl.SCISSOR_TEST);
+				});
+				if(binding){ gl.bindFramebuffer(gl.FRAMEBUFFER, null); }
+			};
+			rafId = XRSessionProtoCall(session, 'requestAnimationFrame', frame);
+		})().catch(()=>done());
+	});
+	const api = {
+		ready,
+		// 交给新引擎:接着画,等会话里换上了新引擎的图层再自己停;新引擎一直不换(起不来)也最多再画一阵
+		release(){
+			if(released || stopped){
+				return;
+			}
+			released = true;
+			setTimer(()=>api.stop(), PAINTER_RELEASE_MS);
+		},
+		// 停画。上下文晚几秒再丢:新引擎换上自己的图层要到下一帧才生效,这期间会话里挂的仍是管家这一层
+		stop(){
+			if(stopped){
+				return;
+			}
+			stopped = true;
+			cancel();
+			const g = gl;
+			gl = null;
+			if(g){
+				setTimer(()=>{
+					try{
+						const ext = g.getExtension && g.getExtension('WEBGL_lose_context');
+						if(ext){ ext.loseContext(); }
+					}catch(e){ /* 不支持 */ }
+				}, 8000);
+			}
+		},
+	};
+	return api;
+}
+
+// 管家自己调会话方法时绕过记账(用会话原本的方法)
+const ORIGINALS = typeof WeakMap === 'function' ? new WeakMap() : null;
+function XRSessionProtoCall(session, name, ...args){
+	const o = ORIGINALS && ORIGINALS.get(session);
+	const fn = o && o[name] ? o[name] : session[name];
+	return fn.apply(session, args);
+}
+
+export function createSessionKeeper({
+	xr = (typeof navigator !== 'undefined' ? navigator.xr : null),
+	mode = 'immersive-vr',
+	init = KEEP_SESSION_INIT,
+	doc = (typeof document !== 'undefined' ? document : null),
+	Layer = (typeof XRWebGLLayer !== 'undefined' ? XRWebGLLayer : null),
+	Binding = (typeof XRWebGLBinding !== 'undefined' ? XRWebGLBinding : null),
+	timeoutMs = PARK_TIMEOUT_MS,
+	setTimer = (f, ms)=>setTimeout(f, ms),
+	clearTimer = (t)=>clearTimeout(t),
+	onLost = null,       // 停着(换模块加载中)时会话被系统结束了(按系统键退出等)
+	onTimeout = null,    // 停太久没人接手,已真结束
+} = {}){
+	let state = 'none';
+	let session = null;
+	let orig = null;
+	let lease = null;        // { listeners: [{type, fn, capture}], rafs: Set }
+	let parkArmed = false;
+	let painter = null;
+	let timer = null;
+	let requesting = null;
+
+	const clearParkTimer = ()=>{ if(timer !== null){ clearTimer(timer); timer = null; } };
+	const stopPainter = ()=>{ if(painter){ const p = painter; painter = null; p.stop(); } };
+	const releasePainter = ()=>{ if(painter){ const p = painter; painter = null; p.release(); } };
+	const newLease = ()=>({ listeners: [], rafs: new Set() });
+
+	// 撤掉一个租期里旧引擎剩下的监听与逐帧回调
+	const revoke = (L)=>{
+		L.rafs.forEach((id)=>{ try{ orig.cancelAnimationFrame.call(session, id); }catch(e){ /* 已结束 */ } });
+		L.rafs.clear();
+		L.listeners.forEach((l)=>{ try{ orig.removeEventListener.call(session, l.type, l.fn, l.capture); }catch(e){ /* 已结束 */ } });
+		L.listeners = [];
+	};
+
+	const onRealEnd = ()=>{
+		const was = state;
+		state = 'none';
+		parkArmed = false;
+		clearParkTimer();
+		stopPainter();
+		lease = null;
+		session = null;
+		if(was === 'parked' && typeof onLost === 'function'){
+			try{ onLost(); }catch(e){ /* 不影响 */ }
+		}
+	};
+
+	// 换模块的「结束」:管家图层先换上(会话不断帧),再让旧引擎收尾、撤掉它剩下的东西
+	const softEnd = async ()=>{
+		parkArmed = false;
+		state = 'parked';
+		const L = lease;
+		lease = null;
+		const s = session;
+		stopPainter();
+		painter = createPainter(s, { doc, Layer, Binding, setTimer });
+		await painter.ready;
+		if(session !== s){
+			return;   // 等图层的时候会话被系统结束了(真的结束事件已派发给所有监听)
+		}
+		const ev = endEventFor(s);
+		if(L){
+			L.listeners.filter((l)=>l.type === 'end').forEach((l)=>callListener(l, s, ev));
+			revoke(L);
+		}
+		clearParkTimer();
+		timer = setTimer(()=>{
+			timer = null;
+			keeper.endForReal();
+			if(typeof onTimeout === 'function'){ try{ onTimeout(); }catch(e){ /* 不影响 */ } }
+		}, timeoutMs);
+	};
+
+	const install = (s)=>{
+		const o = {
+			addEventListener: s.addEventListener,
+			removeEventListener: s.removeEventListener,
+			requestAnimationFrame: s.requestAnimationFrame,
+			cancelAnimationFrame: s.cancelAnimationFrame,
+			end: s.end,
+		};
+		orig = o;
+		if(ORIGINALS){ ORIGINALS.set(s, o); }
+		s.addEventListener = function(type, fn, opts){
+			if(lease && fn){
+				lease.listeners.push({ type, fn, capture: !!(opts === true || (opts && opts.capture)) });
+			}
+			return o.addEventListener.call(s, type, fn, opts);
+		};
+		s.removeEventListener = function(type, fn, opts){
+			if(lease){
+				const capture = !!(opts === true || (opts && opts.capture));
+				lease.listeners = lease.listeners.filter((l)=>!(l.type === type && l.fn === fn && l.capture === capture));
+			}
+			return o.removeEventListener.call(s, type, fn, opts);
+		};
+		s.requestAnimationFrame = function(cb){
+			const L = lease;
+			let id = null;
+			id = o.requestAnimationFrame.call(s, (t, f)=>{
+				if(L){ L.rafs.delete(id); }
+				cb(t, f);
+			});
+			if(L){ L.rafs.add(id); }
+			return id;
+		};
+		s.cancelAnimationFrame = function(id){
+			if(lease){ lease.rafs.delete(id); }
+			return o.cancelAnimationFrame.call(s, id);
+		};
+		s.end = function(){
+			if(parkArmed && state === 'live' && session === s){
+				return softEnd();
+			}
+			return o.end.call(s);
+		};
+		o.addEventListener.call(s, 'end', onRealEnd, { once: true });
+	};
+
+	const handOver = ()=>{
+		releasePainter();
+		clearParkTimer();
+		lease = newLease();
+		state = 'live';
+		if(relayed){ relayed.add(session); }
+		return session;
+	};
+
+	const keeper = {
+		get state(){ return state; },
+		get session(){ return session; },
+		xr: {
+			isSessionSupported: (...a)=>(xr && typeof xr.isSessionSupported === 'function' ? xr.isSessionSupported(...a) : Promise.resolve(false)),
+			requestSession: (m, opts)=>{
+				if(state === 'parked' && session && m === mode){
+					return Promise.resolve(handOver());
+				}
+				if(state === 'live'){
+					// 会话在别的引擎手里(按理不会发生):照浏览器的规矩拒掉,不另开一个
+					return Promise.reject(Object.assign(new Error('沉浸会话已在使用'), { name: 'InvalidStateError' }));
+				}
+				if(requesting){
+					return Promise.reject(Object.assign(new Error('沉浸会话申请中'), { name: 'InvalidStateError' }));
+				}
+				if(!xr || typeof xr.requestSession !== 'function'){
+					return Promise.reject(Object.assign(new Error('不支持沉浸'), { name: 'NotSupportedError' }));
+				}
+				requesting = xr.requestSession(m, mergeSessionInit(init, opts)).then((s)=>{
+					requesting = null;
+					session = s;
+					install(s);
+					lease = newLease();
+					state = 'live';
+					return s;
+				}, (e)=>{
+					requesting = null;
+					throw e;
+				});
+				return requesting;
+			},
+		},
+		park(){
+			if(state !== 'live' || !session){
+				return false;
+			}
+			parkArmed = true;
+			return true;
+		},
+		unpark(){
+			parkArmed = false;
+		},
+		endForReal(){
+			parkArmed = false;
+			clearParkTimer();
+			const s = session;
+			if(!s){
+				return Promise.resolve();
+			}
+			try{
+				const p = orig ? orig.end.call(s) : s.end();
+				return p && typeof p.catch === 'function' ? p.catch(()=>{}) : Promise.resolve();
+			}catch(e){
+				return Promise.resolve();
+			}
+		},
+	};
+	return keeper;
+}

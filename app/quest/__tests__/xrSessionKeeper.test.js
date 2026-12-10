@@ -1,0 +1,318 @@
+// 会话管家:整个应用只开一个沉浸会话;换模块时会话不结束,停在管家手里画加载点,新引擎接手同一个会话。
+// 真机(Quest 3 浏览器 157)上沉浸启动的应用里,会话一结束系统就把整个应用关掉,所以换模块绝不能真结束会话。
+import { createSessionKeeper, loadingDots, mergeSessionInit, isRelayedSession, replayInputSources, KEEP_SESSION_INIT } from '../xr/sessionKeeper';
+import { releaseWhenDetached, releaseThreeRenderer, releaseBabylonEngine, loseContextOf } from '../xr/releaseGl';
+
+// 像浏览器的会话:监听按类型存;end() 派发结束;逐帧回调排队,tick() 跑一帧
+function fakeSession(){
+	const listeners = {};
+	let rafSeq = 0;
+	const rafs = new Map();
+	const s = {
+		ended: 0,
+		renderState: { baseLayer: null, layers: null },
+		inputSources: [],
+		listeners,
+		rafs,
+		addEventListener(t, f){ (listeners[t] = listeners[t] || []).push(f); },
+		removeEventListener(t, f){ listeners[t] = (listeners[t] || []).filter((x)=>x !== f); },
+		dispatchEvent: jest.fn(),
+		end(){ s.ended += 1; const ev = { type: 'end', session: s }; (listeners.end || []).slice().forEach((f)=>(typeof f === 'function' ? f(ev) : f.handleEvent(ev))); listeners.end = []; return Promise.resolve(); },
+		updateRenderState(st){ Object.assign(s.renderState, st); },
+		requestReferenceSpace: ()=>Promise.resolve({}),
+		requestAnimationFrame(cb){ rafSeq += 1; rafs.set(rafSeq, cb); return rafSeq; },
+		cancelAnimationFrame(id){ rafs.delete(id); },
+		tick(t = 16){ const list = Array.from(rafs.entries()); rafs.clear(); list.forEach(([, cb])=>cb(t, { getViewerPose: ()=>null })); },
+	};
+	return s;
+}
+function timers(){
+	const list = [];
+	return {
+		list,
+		setTimer: (f, ms)=>{ const t = { f, ms }; list.push(t); return t; },
+		clearTimer: (t)=>{ const i = list.indexOf(t); if(i >= 0){ list.splice(i, 1); } },
+		run: ()=>{ const t = list.shift(); if(t){ t.f(); } },
+		runMs: (ms)=>{ const hit = list.filter((t)=>t.ms === ms); hit.forEach((t)=>{ list.splice(list.indexOf(t), 1); t.f(); }); return hit.length; },
+	};
+}
+const flush = ()=>new Promise((r)=>setTimeout(r, 0));
+
+async function liveKeeper(extra = {}){
+	const s = fakeSession();
+	const xr = { requestSession: jest.fn(()=>Promise.resolve(s)), isSessionSupported: ()=>Promise.resolve(true) };
+	const tm = timers();
+	const k = createSessionKeeper({ xr, doc: null, ...tm, ...extra });
+	const got = await k.xr.requestSession('immersive-vr', { optionalFeatures: ['hand-tracking'], requiredFeatures: ['local-floor'] });
+	return { s, xr, tm, k, got };
+}
+
+test('第一次申请走真的 xr,功能取并集(先开的模块替后开的要上);之后会话在用时别人再申请被拒,不另开', async ()=>{
+	const { s, xr, k, got } = await liveKeeper();
+	expect(got).toBe(s);
+	expect(k.state).toBe('live');
+	const init = xr.requestSession.mock.calls[0][1];
+	expect(init.requiredFeatures).toEqual(['local-floor']);
+	expect(init.optionalFeatures).toEqual(expect.arrayContaining(['bounded-floor', 'hand-tracking']));
+	expect(init.optionalFeatures).not.toContain('local-floor');   // 必需里已有的不再重复放可选
+	await expect(k.xr.requestSession('immersive-vr', {})).rejects.toMatchObject({ name: 'InvalidStateError' });
+	expect(xr.requestSession).toHaveBeenCalledTimes(1);
+	expect(mergeSessionInit(KEEP_SESSION_INIT, null).optionalFeatures).toEqual(KEEP_SESSION_INIT.optionalFeatures);
+});
+
+test('没 park 时 end() 照常真结束;真结束后再申请会重新开一个', async ()=>{
+	const { s, xr, k } = await liveKeeper();
+	const engineEnd = jest.fn();
+	s.addEventListener('end', engineEnd);
+	await s.end();
+	expect(s.ended).toBe(1);
+	expect(engineEnd).toHaveBeenCalledTimes(1);
+	expect(k.state).toBe('none');
+	const s2 = fakeSession();
+	xr.requestSession.mockReturnValueOnce(Promise.resolve(s2));
+	expect(await k.xr.requestSession('immersive-vr', {})).toBe(s2);
+});
+
+test('换模块:park 后旧引擎调 end() 不真结束 —— 旧引擎的结束监听照常收到、它剩下的监听与逐帧回调全撤掉;新引擎接手同一个会话', async ()=>{
+	const { s, tm, k } = await liveKeeper();
+	const oldEnd = jest.fn();
+	const oldSelect = jest.fn();
+	const handler = { handleEvent: jest.fn() };
+	s.addEventListener('end', oldEnd, { once: true });
+	s.addEventListener('end', handler);
+	s.addEventListener('select', oldSelect);
+	const frame = jest.fn();
+	s.requestAnimationFrame(frame);
+	expect(k.park()).toBe(true);
+	await s.end();
+	expect(s.ended).toBe(0);                       // 会话没结束
+	expect(k.state).toBe('parked');
+	expect(oldEnd).toHaveBeenCalledTimes(1);
+	expect(oldEnd.mock.calls[0][0].type).toBe('end');
+	expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+	expect((s.listeners.select || []).length).toBe(0);  // 旧引擎的其它监听撤掉了
+	expect((s.listeners.end || []).length).toBe(1);     // 只剩管家自己盯真结束的那个
+	s.tick();
+	expect(frame).not.toHaveBeenCalled();          // 旧引擎排着的逐帧回调撤了
+	expect(tm.list.some((t)=>t.ms === 45000)).toBe(true);
+	// 新引擎接手
+	const got = await k.xr.requestSession('immersive-vr', { optionalFeatures: ['hand-tracking'] });
+	expect(got).toBe(s);
+	expect(k.state).toBe('live');
+	expect(isRelayedSession(s)).toBe(true);
+	expect(tm.list.some((t)=>t.ms === 45000)).toBe(false);   // 等待上限撤了
+	// 新租期:新引擎的监听不受上一轮影响,下次再换模块照样只撤它的
+	const newSelect = jest.fn();
+	s.addEventListener('select', newSelect);
+	expect(k.park()).toBe(true);
+	await s.end();
+	expect(s.ended).toBe(0);
+	expect((s.listeners.select || []).length).toBe(0);
+});
+
+test('停着时用户按系统键退出(会话真结束)→ onLost,不再交出;停太久没人接 → 真结束 + onTimeout', async ()=>{
+	const onLost = jest.fn();
+	const a = await liveKeeper({ onLost });
+	a.k.park();
+	await a.s.end();
+	a.s.end();                                     // 系统结束(管家已撤掉旧引擎的,剩管家自己的)
+	expect(onLost).toHaveBeenCalledTimes(1);
+	expect(a.k.state).toBe('none');
+	const onTimeout = jest.fn();
+	const b = await liveKeeper({ onTimeout });
+	b.k.park();
+	await b.s.end();
+	expect(b.s.ended).toBe(0);
+	b.tm.runMs(45000);
+	expect(b.s.ended).toBe(1);
+	expect(onTimeout).toHaveBeenCalledTimes(1);
+	expect(b.k.state).toBe('none');
+});
+
+test('unpark 撤销换模块:之后的 end() 真结束;endForReal 停着时直接结束', async ()=>{
+	const a = await liveKeeper();
+	a.k.park();
+	a.k.unpark();
+	await a.s.end();
+	expect(a.s.ended).toBe(1);
+	const b = await liveKeeper();
+	b.k.park();
+	await b.s.end();
+	await b.k.endForReal();
+	expect(b.s.ended).toBe(1);
+	expect(b.k.state).toBe('none');
+	const c = createSessionKeeper({ xr: null, doc: null, ...timers() });
+	expect(c.park()).toBe(false);
+	await expect(c.xr.requestSession('immersive-vr', {})).rejects.toMatchObject({ name: 'NotSupportedError' });
+});
+
+test('停着时管家挂自己的图层画黑底 + 加载点(先试 baseLayer,开了 layers 功能被拒就改投影层);新引擎接手时停画,上下文晚几秒才丢', async ()=>{
+	const calls = [];
+	const ext = { loseContext: jest.fn() };
+	const gl = {
+		RGBA8: 0x8058, FRAMEBUFFER: 1, COLOR_BUFFER_BIT: 2, SCISSOR_TEST: 3, COLOR_ATTACHMENT0: 4, TEXTURE_2D: 5,
+		makeXRCompatible: ()=>Promise.resolve(),
+		bindFramebuffer: (...a)=>calls.push(['bind', ...a]),
+		framebufferTexture2D: (...a)=>calls.push(['tex', ...a]),
+		createFramebuffer: ()=>({ fb: 1 }),
+		disable: ()=>{}, enable: ()=>{}, viewport: ()=>{},
+		clearColor: (...a)=>calls.push(['color', ...a]),
+		clear: ()=>calls.push(['clear']),
+		scissor: (...a)=>calls.push(['scissor', ...a]),
+		getExtension: ()=>ext,
+	};
+	const doc = { createElement: ()=>({ getContext: ()=>gl }) };
+	// 1) baseLayer 可用
+	{
+		const Layer = function(session){ this.session = session; this.framebuffer = { fb: 'base' }; this.framebufferWidth = 200; this.framebufferHeight = 100; this.getViewport = ()=>null; };
+		const { s, tm, k } = await liveKeeper({ doc, Layer, Binding: null });
+		k.park();
+		const p = s.end();
+		await flush(); await flush();
+		expect(s.renderState.baseLayer).toBeInstanceOf(Layer);
+		s.tick(500);                               // 第一帧画出来 → 旧引擎才收尾
+		await p;
+		expect(calls.some((c)=>c[0] === 'scissor')).toBe(true);
+		await k.xr.requestSession('immersive-vr', {});
+		// 新引擎接手但还没换上自己的图层:管家接着画(免得中间黑半秒)
+		expect(s.rafs.size).toBe(1);
+		calls.length = 0;
+		s.tick(600);
+		expect(calls.some((c)=>c[0] === 'scissor')).toBe(true);
+		// 新引擎的图层换上了:下一帧管家停画
+		s.updateRenderState({ baseLayer: { engine: 1 } });
+		calls.length = 0;
+		s.tick(616);
+		expect(calls.some((c)=>c[0] === 'scissor')).toBe(false);
+		expect(s.rafs.size).toBe(0);
+		expect(ext.loseContext).not.toHaveBeenCalled();
+		tm.runMs(8000);
+		expect(ext.loseContext).toHaveBeenCalledTimes(1);
+	}
+	// 1b) 新引擎一直没换上图层(起不来):管家最多再画 10 秒
+	{
+		ext.loseContext.mockClear();
+		const Layer = function(){ this.framebuffer = {}; this.framebufferWidth = 200; this.framebufferHeight = 100; this.getViewport = ()=>null; };
+		const { s, tm, k } = await liveKeeper({ doc, Layer, Binding: null });
+		k.park();
+		const p = s.end();
+		await flush(); await flush();
+		s.tick(500);
+		await p;
+		await k.xr.requestSession('immersive-vr', {});
+		s.tick(516);
+		expect(s.rafs.size).toBe(1);
+		expect(tm.runMs(10000)).toBe(1);
+		expect(s.rafs.size).toBe(0);
+		tm.runMs(8000);
+		expect(ext.loseContext).toHaveBeenCalledTimes(1);
+	}
+	// 2) baseLayer 被拒(会话开了 layers)→ 投影层
+	{
+		calls.length = 0;
+		const Layer = function(){ throw Object.assign(new Error('Can\'t use baseLayer with layers feature requested'), { name: 'InvalidStateError' }); };
+		const proj = { proj: 1 };
+		const subs = [];
+		const Binding = function(){ this.createProjectionLayer = ()=>proj; this.getViewSubImage = (l, v)=>{ subs.push(v); return { colorTexture: 't', viewport: { x: 0, y: 0, width: 100, height: 100 } }; }; };
+		const { s, k } = await liveKeeper({ doc, Layer, Binding });
+		// 像浏览器:交上去的图层表下一帧才生效
+		let pending = null;
+		s.updateRenderState = (st)=>{ pending = st; };
+		const applyPending = ()=>{ if(pending){ Object.assign(s.renderState, pending); pending = null; } };
+		const view = { eye: 'left' };
+		const frameWithView = (t)=>{ const list = Array.from(s.rafs.entries()); s.rafs.clear(); list.forEach(([, cb])=>cb(t, { getViewerPose: ()=>({ views: [view] }) })); };
+		k.park();
+		const p = s.end();
+		await flush(); await flush();
+		expect(pending).toEqual({ layers: [proj] });
+		frameWithView(500);                         // 还没生效的这一帧:不碰子图
+		expect(subs).toHaveLength(0);
+		applyPending();
+		expect(s.renderState.layers).toEqual([proj]);
+		frameWithView(516);
+		expect(subs).toEqual([view]);
+		expect(calls.some((c)=>c[0] === 'tex' && c[4] === 't')).toBe(true);
+		await p;
+		expect(k.state).toBe('parked');
+	}
+	// 3) 会话报了 layers 功能:不先试 baseLayer,直接投影层
+	{
+		const Layer = jest.fn();
+		const proj = { proj: 3 };
+		const Binding = function(){ this.createProjectionLayer = ()=>proj; this.getViewSubImage = ()=>null; };
+		const { s, k } = await liveKeeper({ doc, Layer, Binding });
+		s.enabledFeatures = ['local-floor', 'layers'];
+		k.park();
+		const p = s.end();
+		await flush(); await flush();
+		expect(Layer).not.toHaveBeenCalled();
+		expect(s.renderState.layers).toEqual([proj]);
+		s.tick(500);
+		await p;
+	}
+});
+
+test('交接时补发输入源变化:带上会话里已有的全部输入源(没有输入源就不发)', ()=>{
+	const s = fakeSession();
+	s.inputSources = [{ handedness: 'left' }, { handedness: 'right' }];
+	expect(replayInputSources(s)).toBe(true);
+	const ev = s.dispatchEvent.mock.calls[0][0];
+	expect(ev.type).toBe('inputsourceschange');
+	expect(ev.added).toEqual(s.inputSources);
+	expect(ev.removed).toEqual([]);
+	const empty = fakeSession();
+	expect(replayInputSources(empty)).toBe(false);
+	expect(empty.dispatchEvent).not.toHaveBeenCalled();
+});
+
+test('加载点在视口中央一排三个、亮度在暗处起伏(不刺眼)', ()=>{
+	const vp = { x: 0, y: 0, width: 1000, height: 1000 };
+	const dots = loadingDots(0, vp);
+	expect(dots.length).toBe(3);
+	expect(dots[1].x + dots[1].w / 2).toBeCloseTo(500, -1);
+	expect(dots[0].y).toBe(dots[2].y);
+	for(let t = 0; t < 3000; t += 137){
+		loadingDots(t, vp).forEach((d)=>{ expect(d.level).toBeGreaterThanOrEqual(0.1); expect(d.level).toBeLessThanOrEqual(0.36); });
+	}
+});
+
+describe('换模块时交还旧模块的显卡上下文', ()=>{
+	test('画布离开页面才丢;还在页面上就不动(最多等一阵);撤销后不再丢', ()=>{
+		const tm = timers();
+		const canvas = { isConnected: true };
+		const lose = jest.fn();
+		releaseWhenDetached(canvas, lose, tm);
+		tm.run();
+		expect(lose).not.toHaveBeenCalled();
+		canvas.isConnected = false;
+		tm.run();
+		expect(lose).toHaveBeenCalledTimes(1);
+		const tm2 = timers();
+		const lose2 = jest.fn();
+		const c2 = { isConnected: true };
+		releaseWhenDetached(c2, lose2, { ...tm2, maxTries: 3 });
+		for(let i = 0; i < 10; i++){ tm2.run(); }
+		expect(lose2).not.toHaveBeenCalled();
+		expect(tm2.list.length).toBe(0);
+		const tm3 = timers();
+		const lose3 = jest.fn();
+		const undo = releaseWhenDetached({ isConnected: false }, lose3, tm3);
+		undo();
+		tm3.run();
+		expect(lose3).not.toHaveBeenCalled();
+	});
+	test('three 用 forceContextLoss;Babylon 用 WEBGL_lose_context(已丢的不再丢)', ()=>{
+		const tm = timers();
+		const renderer = { domElement: { isConnected: false }, forceContextLoss: jest.fn() };
+		releaseThreeRenderer(renderer, tm);
+		tm.run();
+		expect(renderer.forceContextLoss).toHaveBeenCalledTimes(1);
+		const ext = { loseContext: jest.fn() };
+		const gl = { getExtension: ()=>ext, isContextLost: ()=>false };
+		const engine = { getRenderingCanvas: ()=>({ isConnected: false }), _gl: gl };
+		releaseBabylonEngine(engine, tm);
+		tm.run();
+		expect(ext.loseContext).toHaveBeenCalledTimes(1);
+		expect(loseContextOf({ getExtension: ()=>ext, isContextLost: ()=>true })).toBe(false);
+	});
+});
