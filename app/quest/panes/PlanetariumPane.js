@@ -3,9 +3,11 @@ import { forwardRef, useImperativeHandle, useRef } from 'react';
 import PlanetariumMain from '../../components/planetarium/PlanetariumMain';
 
 import { findPlanetariumScene } from '../xr/babylonXR';
+import { installSkyLines } from '../xr/skyLines';
 import DateTime from '../../components/comp/DateTime';
 import { clockIn } from '../questProfile';
 import { L } from '../questI18n';
+import { skyStepArgs } from '../questXrBridge';
 
 const noopDispatch = ()=>{};
 // 沉浸面板里的播放档与常用图层(与平面画面同名同义;更细的图层仍在平面画面里调)
@@ -75,6 +77,15 @@ export function prepareForXR(inst, scene){
 	};
 }
 
+// 连线 / 网格线换成有宽度的带子、星点放大(头显里细线断成虚线、星点发糊;见 skyLines)。
+// 真进了沉浸才装(enterBabylonXR 的 onEntered):等授权、建会话那几秒平面画面还是原样;返回拆卸函数(装不上返回空操作)
+export function installXrSkyLines(inst, scene){
+	const lines = installSkyLines(typeof window !== 'undefined' ? window.BABYLON : null, scene, {
+		getStarMesh: ()=>(inst && inst.renderer && inst.renderer.starMesh) || null,   // 星表重建会换网格,每帧现取
+	});
+	return lines ? ()=>lines.dispose() : ()=>{};
+}
+
 // 「此刻」:现在这一时刻,按当前观测时区记钟面(观测地点不变;平面上改过观测地点时跟那里的时区)。与另两个模块的「此刻」同义;
 // 平面画面那颗「回到命盘时间」是回到命盘的时刻,不是此刻
 export function observationNow(fields, now = new Date(), zoneNow = null){
@@ -104,7 +115,11 @@ function PlanetariumPane({ height, fields }, ref){
 			return {
 				time: {
 					label: ()=>(inst.state.time && inst.state.time.format ? inst.state.time.format('YYYY-MM-DD HH:mm') : ''),
-					step: (amount, unit)=>inst.stepTime(amount, unit),
+					step: (amount, unit)=>{
+						// 从画面上的那一刻起算(播放中是最后一帧,与宿主 stepTime 同)
+						const args = skyStepArgs(inst.playbackLastFrameTime || inst.state.time, amount, unit);
+						if(args){ inst.stepTime(args[0], args[1]); }
+					},
 					now: ()=>inst.jumpToTime(observationNow(inst.props.fields, new Date(), inst.state.time && inst.state.time.zone)),
 				},
 				play: {
@@ -124,7 +139,12 @@ function PlanetariumPane({ height, fields }, ref){
 			if(!scene){
 				throw new Error('天文馆还没画好');
 			}
-			const undo = prepareForXR(instRef.current, scene);
+			const prepared = prepareForXR(instRef.current, scene);
+			let linesOff = null;
+			const undo = ()=>{
+				if(linesOff){ const off = linesOff; linesOff = null; try{ off(); }catch(e){ /* 已随场景释放 */ } }
+				prepared();
+			};
 			const onEnd = opts && opts.onEnd;
 			try{
 				// 先还原(相机、播放来源)再告诉应用沉浸结束
@@ -137,6 +157,7 @@ function PlanetariumPane({ height, fields }, ref){
 					sceneMode: (mode)=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.setSceneMode === 'function'){ inst.renderer.setSceneMode(mode); } },
 					// 沉浸里换语言:当场重画名牌(经事件的重画靠窗口逐帧回调,沉浸时未必跑)
 					repaintLabels: ()=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.repaintTextLabels === 'function'){ inst.renderer.repaintTextLabels(); } },
+					onEntered: ()=>{ if(!linesOff){ linesOff = installXrSkyLines(inst, scene); } },
 					onEnd: ()=>{ undo(); if(onEnd){ onEnd(); } },
 				});
 			}catch(e){

@@ -1,6 +1,7 @@
 // 「调整」面板的开合 / 悬停 / 点选逻辑(与引擎无关;three.js 与 Babylon 两边的沉浸模式共用)。
 //   app:应用给的 { getState(): 面板状态, act(id): 执行 }(时间、命盘、模块、各模块自己的显示项)
-//   local:引擎这边自己管的 { view(): 视角按钮, toggles(): 本地开关, act(id), exit() }
+//   local:引擎这边自己管的 { view(): 视角按钮, toggles(): 本地开关, lens(): 放大镜大小, owns(id), act(id), exit() }
+// 分页(时间 / 显示 / 视角 / 更多)的当前页由这里记着,点页签只换页、不交给应用
 import { layoutPanel, hitPanel, panelSignature, EXIT_ARM_SECONDS } from './xrPanel';
 import { LANGS, getLang, setLang } from '../questI18n';
 
@@ -15,6 +16,7 @@ export function createPanelController({ app, local = {} }){
 	let pressed = null;    // 刚点中的按钮 id:亮一下(约 0.16 秒)再恢复,点了有回应
 	let pressedLeft = 0;
 	let exitArmedLeft = 0; // 「退出沉浸」点了第一下后的待确认倒计时(秒);0 = 未待确认
+	let tab = 'time';      // 当前页;收起再打开仍停在上次那页
 	const dirty = { panel: true, handle: true };
 	// 应用要能从面板外结束沉浸(面板里点「换模块」:先退出当前会话、换好再进)
 	if(app && typeof app.bindExit === 'function' && local.exit){
@@ -28,6 +30,8 @@ export function createPanelController({ app, local = {} }){
 			...base,
 			toggles: [...(base.toggles || []), ...localToggles],
 			view: local.view ? local.view() : (base.view || []),
+			lens: local.lens ? local.lens() : (base.lens || []),
+			tab,
 			// 语言一行:两种引擎、三个模块都有(换了之后整个头显版的字跟着换)
 			langs: LANGS.map((l)=>({ id: `lang:${l.id}`, label: l.label, active: getLang() === l.id })),
 			exitArmed: exitArmedLeft > 0,
@@ -40,6 +44,7 @@ export function createPanelController({ app, local = {} }){
 		get layout(){ return layout; },
 		get state(){ return state; },
 		get pressed(){ return pressed; },
+		get tab(){ return layout ? layout.tab : tab; },
 		dirty,
 		// 每帧推进按下反馈;dt 秒
 		tick(dt){
@@ -136,6 +141,8 @@ export function createPanelController({ app, local = {} }){
 				}else{
 					exitArmedLeft = EXIT_ARM_SECONDS;
 				}
+			}else if(id.startsWith('tab:')){
+				tab = id.slice('tab:'.length);
 			}else if(id.startsWith('lang:')){
 				setLang(id.slice('lang:'.length));   // 订阅了语言变化的各处(面板 / 名牌 / 信息卡 / 平面画面)自己重画
 			}else if(local.owns && local.owns(id)){

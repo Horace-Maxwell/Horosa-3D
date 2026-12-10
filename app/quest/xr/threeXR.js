@@ -13,7 +13,8 @@
 // 走进捧在面前的球里(头进到球内):自动换成站在球心。
 // 头显里看得清(模块交 target.legible 时):1 像素的细线换成按像素定宽的粗线、淡线托亮、小字放大。
 import * as THREE from 'three';
-import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames } from './xrSupport';
+import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
+import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
 import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody } from './holo';
@@ -34,12 +35,12 @@ const VIEWS = {
 	[VIEW_INSIDE]: { radiusM: 4, scaleMin: 0.5, scaleMax: 2.5, label: ()=>L('站在球心', 'Stand inside') },
 	[VIEW_ORB]: { radiusM: 0.55, scaleMin: 0.35, scaleMax: 3.5, label: ()=>L('捧在面前', 'Globe in front') },
 };
-// 放大镜:眼前 0.8 米一片半径 0.17 米的圆镜(约 24° 视场),镜里是同一方向放大 lens 倍的天空
+// 放大镜:眼前 0.8 米一片半径 0.17 米(「中」档;面板「视角」页可换大小)的圆镜(约 24° 视场),镜里是同一方向放大 lens 倍的天空
 const LENS_DIST = 0.8;
 const LENS_R = 0.17;
-const LENS_FOV = 2 * Math.atan(LENS_R / LENS_DIST) * 180 / Math.PI;
+const lensFov = (factor)=>2 * Math.atan(LENS_R * factor / LENS_DIST) * 180 / Math.PI;   // 镜面视场(度):镜子越大,同一倍率下看到的天区越大
 const LENS_MAX = 8;
-const LENS_RT = 1024;
+const LENS_RT = LENS_RT_BASE;   // 中档;别的档位见 lensRtSize
 const LOCK_TAU = 0.2;        // 锁定时天球转过来的快慢(秒,指数趋近)
 const UNLOCK_TAU = 0.35;     // 解锁后回正
 const WALK_IN = 0.75;        // 头进到球半径的这个比例以内:换成站在球心
@@ -376,6 +377,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	const overlay = new THREE.Scene();
 	const ground = groundDisc();
 	overlay.add(ground);
+	let lensSize = readLensSize();   // 放大镜大小(四档,存本机)
 	const ctl = createPanelController({
 		app,
 		local: {
@@ -384,9 +386,13 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				{ id: 'view:reset', label: L('复位', 'Reset'), active: false },
 			],
 			toggles: ()=>[{ id: 'local:ground', label: L('脚下地面', 'Floor'), on: state.ground }],
-			owns: (id)=>id.startsWith('view:') || id.startsWith('local:'),
+			lens: ()=>lensItems(lensSize),
+			owns: (id)=>id.startsWith('view:') || id.startsWith('local:') || id.startsWith('lens:'),
 			act: (id)=>{
-				if(id === 'view:reset'){
+				if(id.startsWith('lens:')){
+					lensSize = id.slice(5);   // 镜面与镜框的缩放在帧循环里按档套
+					writeLensSize(lensSize);
+				}else if(id === 'view:reset'){
 					resetView();
 				}else if(id.startsWith('view:')){
 					setView(id.slice(5));
@@ -501,7 +507,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 		try{
 			lens.rt = new THREE.WebGLRenderTarget(LENS_RT, LENS_RT);
-			lens.cam = new THREE.PerspectiveCamera(LENS_FOV, 1, XR_NEAR, XR_FAR);
+			lens.cam = new THREE.PerspectiveCamera(lensFov(1), 1, XR_NEAR, XR_FAR);
 			lens.disc = new THREE.Mesh(new THREE.CircleGeometry(LENS_R, 96), new THREE.MeshBasicMaterial({ map: lens.rt.texture, depthTest: false }));
 			lens.disc.renderOrder = 9990;
 			lens.rim = canvasPlane(LENS_PX, LENS_PX, { width: LENS_R / 0.455, height: LENS_R / 0.455 }, (g)=>drawLensRim(g, state.lens, L('放大镜', 'Magnifier')), aniso);
@@ -878,6 +884,9 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		lens.dir = lens.dir ? norm(add(lens.dir, vscale(sub(g, lens.dir), ease(dt, 0.12)))) : g;
 		const h = camV();
 		const c = add(h, vscale(lens.dir, LENS_DIST));
+		const lf = lensFactor(lensSize);
+		lens.disc.scale.set(lf, lf, lf);
+		if(lens.rim){ lens.rim.scale.set(lf, lf, lf); }
 		lens.disc.position.set(c.x, c.y, c.z);
 		lens.disc.lookAt(h.x, h.y, h.z);
 		lens.disc.updateMatrixWorld();
@@ -891,7 +900,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				lens.rim.userData.repaint();
 			}
 		}
-		lens.cam.fov = LENS_FOV / state.lens;
+		lens.cam.fov = lensFov(lensFactor(lensSize)) / state.lens;
 		lens.cam.updateProjectionMatrix();
 		lens.cam.position.set(h.x, h.y, h.z);
 		lens.cam.up.set(0, 1, 0);
@@ -902,7 +911,10 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		const xrOn = renderer.xr.enabled;
 		try{
 			renderer.xr.enabled = false;
-			if(legible){ legible.setResolution(LENS_RT, LENS_RT); }
+			// 镜面大了贴图跟着加大(见 lensRtSize),特大档不发软
+			const px = lensRtSize(lensFactor(lensSize));
+			if(lens.rt.width !== px && typeof lens.rt.setSize === 'function'){ lens.rt.setSize(px, px); }
+			if(legible){ legible.setResolution(px, px); }
 			renderer.setRenderTarget(lens.rt);
 			renderer.autoClear = true;
 			renderer.render(scene, lens.cam);
@@ -1028,6 +1040,9 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	try{
 		renderer.xr.enabled = true;
 		renderer.xr.setReferenceSpaceType('local-floor');
+		// 按头显屏幕原生分辨率渲染、注视点压到轻档(见 xrSupport):要在 setSession 之前设
+		if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(nativeFramebufferScale(session)); }
+		if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(XR_FOVEATION); }
 		await renderer.xr.setSession(session);
 	}catch(e){
 		// 开场失败(参考空间不支持、显卡上下文切不过去等):场景与渲染器原样还原,会话关掉,错误交给调用方提示

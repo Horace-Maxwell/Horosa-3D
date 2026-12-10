@@ -3,7 +3,7 @@
 //   ctx = { profile, profiles, module, computing, surface, applyProfile(p), setNow(), switchModule(key) }
 //   surface = 当前模块给的 { time?: { label(), step(amount, unit), now?() }, play?: { options(), set(v) }, toggles?: { list(), toggle(k) } }
 import { MODULES } from './questModules';
-import { TIME_STEPS, shiftProfileTime, profileSummary, profileDisplayName } from './questProfile';
+import { TIME_STEPS, stepProfileTime, profileSummary, profileDisplayName, normalizeTime, QUEST_YEAR_MIN, QUEST_YEAR_MAX } from './questProfile';
 import { L } from './questI18n';
 
 export const XR_PROFILE_SLOTS = 4;
@@ -27,7 +27,13 @@ export function buildXrPanelState(ctx){
 		title: meta.label,
 		summary: ownTime ? `${name} · ${L('观测', 'Sky at')} ${ownTime}` : `${name} · ${profileSummary(profile)}`,
 		busy: !!computing,
-		time: { steps: TIME_STEPS.map((s)=>({ id: s.id, label: s.label })), nowLabel: L('此刻', 'Now') },
+		time: {
+			// 面板「时间」页顶上显示的当前时刻:天文馆 = 它自己的观测时刻,其余模块 = 命盘时间
+			current: ownTime || (profile ? `${profile.date || ''} ${normalizeTime(profile.time).slice(0, 5)}`.trim() : ''),
+			own: !!ownTime,
+			steps: TIME_STEPS.map((s)=>({ id: s.id, label: s.label })),
+			nowLabel: L('此刻', 'Now'),
+		},
 		profiles: list,
 		play: surface && surface.play ? surface.play.options() : [],
 		toggles: surface && surface.toggles ? surface.toggles.list() : [],
@@ -35,7 +41,34 @@ export function buildXrPanelState(ctx){
 	};
 }
 
-const UNIT = { d: 'd', h: 'h', m: 'm' };
+// 天文馆自己的时刻按它的 DateTime.add 走:'y' 年、'm' 是「月」、'd' 日、'h' 时;分钟没有单位,换成小时的小数
+// 天文馆的单步(宿主 stepTime(数, 单位),单位 y / m(= 月)/ d / h)换成实际要传的参数:
+//   · 月 / 年按日历挪(宿主 DateTime.addCalendar:1 月 31 日 +1 月 = 2 月末、闰日 +1 年 = 2 月 28 日、跳过的 1582 年十天落到 15 日),
+//     换算成整天数走「日」—— 宿主 stepTime 的 add(数, 'm' / 'y') 会把月末溢出到下月 1 日,与另两个模块的月末口径不一;
+//   · 挪出可排年代(QUEST_YEAR_MIN ~ MAX)就不动(返回 null),与另两个模块同。
+//   base = 画面上的当前时刻(宿主 DateTime,有 clone / add / addCalendar / year / ad / jdn)
+export function skyStepArgs(base, amount, unit){
+	if(!base || typeof base.clone !== 'function' || !Number.isFinite(amount)){
+		return [amount, unit];
+	}
+	try{
+		const t = base.clone();
+		const calendar = (unit === 'm' || unit === 'y') && typeof t.addCalendar === 'function';
+		if(calendar){ t.addCalendar(amount, unit); }else{ t.add(amount, unit); }
+		const year = Number(t.year) * (Number(t.ad) === -1 ? -1 : 1);
+		if(Number.isFinite(year) && (year < QUEST_YEAR_MIN || year > QUEST_YEAR_MAX)){
+			return null;
+		}
+		if(calendar){
+			const b = base.clone();
+			const days = Math.round(Number(t.jdn) - Number(b.jdn));
+			return Number.isFinite(days) ? [days, 'd'] : [amount, unit];
+		}
+	}catch(e){ /* 换算不了就照原样交给宿主 */ }
+	return [amount, unit];
+}
+
+const SKY_UNIT = { y: [1, 'y'], mo: [1, 'm'], d: [1, 'd'], h: [1, 'h'], m: [1 / 60, 'h'] };
 
 // 执行面板按钮;返回是否认得这个 id
 export function runXrAction(id, ctx){
@@ -49,13 +82,15 @@ export function runXrAction(id, ctx){
 		}
 		if(surface && surface.time){
 			// 天文馆:挪它自己的观测时刻(与平面画面里「−1日 / +1时」同一个方法)
-			const m = /^time:([+-]\d+)([dhm])$/.exec(sid);
-			if(!m || !UNIT[m[2]]){
+			const m = /^time:([+-]\d+)(y|mo|d|h|m)$/.exec(sid);
+			if(!m || !SKY_UNIT[m[2]]){
 				return false;   // 以后加了别的步长单位而这里没跟上:不动,也不抛错
 			}
-			surface.time.step(Number(m[1]), UNIT[m[2]]);
+			const [k, unit] = SKY_UNIT[m[2]];
+			surface.time.step(Number(m[1]) * k, unit);
 		}else if(c.profile && c.applyProfile){
-			c.applyProfile(shiftProfileTime(c.profile, step.ms));
+			const next = stepProfileTime(c.profile, step);
+			if(next !== c.profile){ c.applyProfile(next); }
 		}
 		return true;
 	}

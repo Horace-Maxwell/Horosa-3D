@@ -25,14 +25,15 @@ const fullState = (surface)=>({
 });
 
 describe('版面', ()=>{
-	test('最满的一版(天文馆:时间 / 播放 / 命盘 / 十个图层 / 视角 / 模块)全在板内、互不重叠', ()=>{
-		const lay = layoutPanel(fullState(planetSurface([])));
-		expect(lay.overflow).toBe(false);
+	const lensRow = [{ id: 'lens:s', label: '小' }, { id: 'lens:m', label: '中', active: true }, { id: 'lens:l', label: '大' }, { id: 'lens:xl', label: '特大' }];
+	const langRow = [{ id: 'lang:en', label: 'English' }, { id: 'lang:zh', label: '中文', active: true }];
+	const fullest = (tab)=>({ ...fullState(planetSurface([])), lens: lensRow, langs: langRow, tab });
+	const insideAndApart = (lay)=>{
 		lay.buttons.forEach((b)=>{
 			expect(b.x).toBeGreaterThanOrEqual(0);
 			expect(b.y).toBeGreaterThanOrEqual(0);
 			expect(b.x + b.w).toBeLessThanOrEqual(PANEL_W);
-			expect(b.y + b.h).toBeLessThanOrEqual(PANEL_H);
+			expect(b.y + b.h).toBeLessThanOrEqual(lay.height);
 		});
 		for(let i = 0; i < lay.buttons.length; i++){
 			for(let j = i + 1; j < lay.buttons.length; j++){
@@ -42,10 +43,50 @@ describe('版面', ()=>{
 				expect(overlap ? `${a.id} × ${b.id}` : null).toBeNull();
 			}
 		}
-		// 「此刻」夹在往前与往后之间
-		const ids = lay.buttons.map((b)=>b.id);
-		expect(ids.indexOf('now')).toBeGreaterThan(ids.indexOf('time:-10m'));
-		expect(ids.indexOf('now')).toBeLessThan(ids.indexOf('time:+10m'));
+	};
+	test('最满的一版(天文馆)分四页:每页全在板内、互不重叠;各页板高一样(切页不跳);中英文都不越界', ()=>{
+		['zh', 'en'].forEach((lang)=>{
+			setLang(lang);
+			const heights = new Set();
+			['time', 'show', 'view', 'more'].forEach((tab)=>{
+				const lay = layoutPanel(fullest(tab));
+				expect(lay.tab).toBe(tab);
+				expect(lay.tabs).toEqual(['time', 'show', 'view', 'more']);
+				expect(lay.overflow).toBe(false);
+				insideAndApart(lay);
+				heights.add(lay.height);
+			});
+			expect(heights.size).toBe(1);
+		});
+		setLang('zh');
+	});
+	test('每页只出自己的行:时间页有当前时刻与「此刻」,往前 / 往后两行按单位上下对齐;模块与语言在「更多」', ()=>{
+		const t = layoutPanel(fullest('time'));
+		const ids = t.buttons.map((b)=>b.id);
+		expect(ids).toEqual(expect.arrayContaining(['now', 'time:-1y', 'time:+10m', 'play:0', 'profile:a', 'tab:show']));
+		expect(ids.some((id)=>id.startsWith('toggle:') || id.startsWith('module:') || id.startsWith('lang:'))).toBe(false);
+		expect(t.labels.find((l)=>l.big).text).toBe('2026-12-09 21:00');
+		const at = (id)=>t.buttons.find((b)=>b.id === id);
+		[['time:-1y', 'time:+1y'], ['time:-1mo', 'time:+1mo'], ['time:-1d', 'time:+1d'], ['time:-1h', 'time:+1h'], ['time:-10m', 'time:+10m']].forEach(([a, b])=>{
+			expect(at(a).x).toBe(at(b).x);
+			expect(at(b).y).toBeGreaterThan(at(a).y);
+		});
+		expect(at('now').y).toBeLessThan(at('time:-1y').y);
+		const more = layoutPanel(fullest('more')).buttons.map((b)=>b.id);
+		expect(more).toEqual(expect.arrayContaining(['module:planetarium', 'module:pdsphere', 'lang:en']));
+		const view = layoutPanel(fullest('view')).buttons.map((b)=>b.id);
+		expect(view).toEqual(expect.arrayContaining(['view:inside', 'lens:xl']));
+		// 长英文模块名整名放得下(不截成「Primary direc…」)
+		setLang('en');
+		const pd = layoutPanel({ ...fullest('more'), modules: [{ id: 'module:pdsphere', label: 'Primary directions' }] }).buttons.find((b)=>b.id === 'module:pdsphere');
+		expect(pd.w - 24).toBeGreaterThanOrEqual(require('../xr/xrPanel').textWidth('Primary directions', 38));
+		setLang('zh');
+	});
+	test('没内容的页不出;只有一页时不画页签', ()=>{
+		const lay = layoutPanel({ title: 't', modules: [{ id: 'module:x', label: 'x' }] });
+		expect(lay.tabs).toEqual(['more']);
+		expect(lay.buttons.some((b)=>b.id.startsWith('tab:'))).toBe(false);
+		expect(lay.buttons.find((b)=>b.id === 'module:x')).toBeTruthy();
 	});
 	test('uv 命中:按钮中心点得中,板边空白点不中;uv 原点在左下', ()=>{
 		const lay = layoutPanel(fullState(planetSurface([])));
@@ -81,8 +122,9 @@ describe('面板状态 / 动作(questXrBridge)', ()=>{
 		const surface = planetSurface(log);
 		const applyProfile = jest.fn();
 		const ctx = { profile: profiles[0], profiles, module: 'planetarium', surface, applyProfile };
-		['time:-1d', 'time:+1h', 'time:-10m', 'play:60', 'toggle:su28'].forEach((id)=>expect(runXrAction(id, ctx)).toBe(true));
-		expect(log).toEqual([['step', -1, 'd'], ['step', 1, 'h'], ['step', -10, 'm'], ['speed', 60], ['toggle', 'su28']]);
+		['time:-1d', 'time:+1h', 'time:-10m', 'time:+1mo', 'time:-1y', 'play:60', 'toggle:su28'].forEach((id)=>expect(runXrAction(id, ctx)).toBe(true));
+		// 天文馆 DateTime.add 的 'm' 是「月」:分钟换成小时的小数,不能落成 'm'(以前 −10 分会挪 10 个月)
+		expect(log).toEqual([['step', -1, 'd'], ['step', 1, 'h'], ['step', -10 / 60, 'h'], ['step', 1, 'm'], ['step', -1, 'y'], ['speed', 60], ['toggle', 'su28']]);
 		expect(applyProfile).not.toHaveBeenCalled();
 	});
 	test('天文馆的「此刻」:只把观测时刻拨回此刻(天文馆自己的方法),不换掉当前命盘', ()=>{
@@ -100,10 +142,15 @@ describe('面板状态 / 动作(questXrBridge)', ()=>{
 		const ctx = { profile: profiles[1], profiles, module: 'chart3d', surface: null, applyProfile, setNow, switchModule };
 		runXrAction('time:+1h', ctx);
 		expect(applyProfile.mock.calls[0][0]).toMatchObject({ id: 'b', date: '1985-01-02', time: '13:00:00' });
+		// 年 / 月按日历挪(钟面时刻不动)
+		runXrAction('time:-1y', ctx);
+		expect(applyProfile.mock.calls[1][0]).toMatchObject({ id: 'b', date: '1984-01-02', time: '12:00:00' });
+		runXrAction('time:+1mo', ctx);
+		expect(applyProfile.mock.calls[2][0]).toMatchObject({ id: 'b', date: '1985-02-02', time: '12:00:00' });
 		runXrAction('profile:a', ctx);
-		expect(applyProfile.mock.calls[1][0].id).toBe('a');
+		expect(applyProfile.mock.calls[3][0].id).toBe('a');
 		runXrAction('profile:b', ctx);   // 点当前的:不动
-		expect(applyProfile).toHaveBeenCalledTimes(2);
+		expect(applyProfile).toHaveBeenCalledTimes(4);
 		runXrAction('now', ctx);
 		expect(setNow).toHaveBeenCalledTimes(1);
 		runXrAction('module:chart3d', ctx);   // 同一个模块:不换
@@ -135,11 +182,18 @@ describe('面板控制器', ()=>{
 			const b = ctl.layout.buttons.find((x)=>x.id === id);
 			return { u: (b.x + b.w / 2) / PANEL_W, v: 1 - (b.y + b.h / 2) / PANEL_H };
 		};
+		// 没有时间页:开在第一页(视角);点页签换页,页签不交给应用、也不交给本地
+		expect(ctl.tab).toBe('view');
+		expect(ctl.layout.buttons.find((x)=>x.id === 'module:x')).toBeUndefined();
+		ctl.click('panel', at('tab:more'));
+		expect(ctl.tab).toBe('more');
 		expect(ctl.hoverAt('panel', at('module:x'))).toBe('module:x');
 		ctl.click('panel', at('module:x'));
 		expect(app.act).toHaveBeenCalledWith('module:x');
+		ctl.click('panel', at('tab:view'));
 		ctl.click('panel', at('view:inside'));
 		expect(local.act).toHaveBeenCalledWith('view:inside');
+		expect(local.act).toHaveBeenCalledTimes(1);
 		expect(app.act).toHaveBeenCalledTimes(1);
 		// 「退出沉浸」点两下才退:第一下变成「再点退出」(同一位置),第二下才退
 		ctl.click('panel', at('exit'));
@@ -239,8 +293,8 @@ describe('面板文字与提示', ()=>{
 		const ps = lay.buttons.filter((b)=>b.id.startsWith('profile:'));
 		expect(new Set(ps.map((b)=>b.y)).size).toBe(1);
 		ps.forEach((b)=>expect(b.w).toBeLessThanOrEqual(320));
-		const mod = lay.buttons.find((b)=>b.id === 'module:pdsphere');
-		expect(mod.y + mod.h).toBeLessThanOrEqual(PANEL_H);
+		const mod = layoutPanel({ ...st, tab: 'more' }).buttons.find((b)=>b.id === 'module:pdsphere');
+		expect(mod.y + mod.h).toBeLessThanOrEqual(lay.height);
 	});
 	test('命盘名放不下时省略号放中间、首尾都留(同一前缀的几个名字分得出来);其余按钮截尾', ()=>{
 		const { fitText } = require('../xr/xrPanel');

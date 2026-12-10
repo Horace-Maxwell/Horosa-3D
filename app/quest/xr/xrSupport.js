@@ -146,3 +146,18 @@ export function pumpWindowFrames(win = (typeof window !== 'undefined' ? window :
 		},
 	};
 }
+
+// 渲染清晰度:沉浸画面按头显屏幕的原生分辨率渲染(WebXR 缺省的「推荐」分辨率比屏幕低一截,
+// 再经镜片畸变重采样,细线断成虚线、小字发糊),上限 1.5 倍防止个别设备报出离谱的值。
+// 注视点渲染:three.js 缺省 1.0(最强一档,视野边缘降到很低分辨率 —— 信息卡就摆在视线右侧那一圈);
+// 这里压到轻档,边缘的卡片与星名也清楚。取不到原生比例(旧浏览器、测试替身)= 1,不改。
+export const XR_FB_SCALE_MAX = 1.5;
+export const XR_FOVEATION = 0.25;
+export function nativeFramebufferScale(session, Layer = (typeof XRWebGLLayer !== 'undefined' ? XRWebGLLayer : null)){
+	try{
+		const n = Layer && typeof Layer.getNativeFramebufferScaleFactor === 'function' ? Number(Layer.getNativeFramebufferScaleFactor(session)) : NaN;
+		return Number.isFinite(n) && n > 1 ? Math.min(XR_FB_SCALE_MAX, n) : 1;
+	}catch(e){
+		return 1;
+	}
+}

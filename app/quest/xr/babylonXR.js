@@ -11,7 +11,8 @@
 // 天文馆的公告板名牌 / 星点按相机矩阵朝向,会跟着放大上千倍、糊满视野。面板等挂在 rig 下的 ui 节点(带同样的缩放),照旧按米摆
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
-import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames } from './xrSupport';
+import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
+import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
@@ -48,11 +49,11 @@ const WALK_IN = 0.8;             // 头进到球半径的这个比例以内:回�
 const SNAP = Math.PI / 6;
 const SNAP_ON = 0.6;
 const SNAP_OFF = 0.3;
-const LENS_DIST = 0.8;           // 放大镜:眼前 0.8 米、半径 0.17 米的圆镜
+const LENS_DIST = 0.8;           // 放大镜:眼前 0.8 米、半径 0.17 米(「中」档;面板「视角」页可换大小)的圆镜
 const LENS_R = 0.17;
-const LENS_FOV = 2 * Math.atan(LENS_R / LENS_DIST);
+const lensFov = (factor)=>2 * Math.atan(LENS_R * factor / LENS_DIST);   // 镜面视场:镜子越大,同一倍率下看到的天区越大
 const LENS_MAX = 30;
-const LENS_RT = 1024;
+const LENS_RT = LENS_RT_BASE;   // 中档;别的档位见 lensRtSize
 const LOCK_TAU = 0.25;
 const UNLOCK_TAU = 0.4;
 
@@ -243,7 +244,7 @@ export function xrPressTracker(scene){
 // opts.inspect():天文馆交来的「指向与查看」接口(见 planetariumInspect);opts.sceneMode(mode):切天文馆的地表 / 外观场景(不动相机)
 const NEAR_M = 0.05;   // 近裁剪面(米)
 
-export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null } = {}){
+export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null } = {}){
 	const B = (typeof window !== 'undefined' && window.BABYLON) || null;
 	const RM = B && B.RenderingManager;
 	const groupsWas = RM ? RM.MAX_RENDERINGGROUPS : null;
@@ -266,8 +267,22 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 		}
 	};
 	let xr = null;
+	// 按头显屏幕原生分辨率渲染(见 nativeFramebufferScale):比例要等会话建好才取得到,
+	// 而 Babylon 建层时才读这一项 —— 用取值器,到建层那一刻再按会话取
+	const OutOpts = B && B.WebXRManagedOutputCanvasOptions;
+	const outputCanvasOptions = OutOpts && typeof OutOpts.GetDefaults === 'function' ? OutOpts.GetDefaults(scene.getEngine()) : null;
+	if(outputCanvasOptions && outputCanvasOptions.canvasOptions){
+		outputCanvasOptions.canvasOptions = {
+			...outputCanvasOptions.canvasOptions,
+			get framebufferScaleFactor(){
+				const sm = xr && xr.baseExperience && xr.baseExperience.sessionManager;
+				return nativeFramebufferScale(sm && sm.session);
+			},
+		};
+	}
 	try{
 		xr = await scene.createDefaultXRExperienceAsync({
+		...(outputCanvasOptions ? { outputCanvasOptions } : {}),
 		disableDefaultUI: true,
 		disableTeleportation: true,
 		disableNearInteraction: true,
@@ -346,12 +361,20 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 		if(joints){ extras.push(...joints); }
 	}
 	try{
-		// 手势追踪要在建会话时请求(关了默认按钮时,上面 optionalFeatures 不会转交给会话)
-		await exp.enterXRAsync('immersive-vr', 'local-floor', undefined, { optionalFeatures: ['hand-tracking'] });
+		// 手势追踪要在建会话时请求(关了默认按钮时,上面 optionalFeatures 不会转交给会话)。
+		// 渲染目标要传默认体验建好的那个(带上面的 outputCanvasOptions):传 undefined 时 Babylon 按缺省选项另建一个,
+		// 原生分辨率的取值器根本不会被读
+		await exp.enterXRAsync('immersive-vr', 'local-floor', xr.renderTarget, { optionalFeatures: ['hand-tracking'] });
 	}catch(e){
 		// 进不去(被拒、不支持 local-floor 等):这一套沉浸体验当场释放,免得每重试一次就多挂一套观察者
 		dispose();
 		throw e;
+	}
+	// 注视点渲染压到轻档(见 XR_FOVEATION):信息卡、星名在视线侧边也清楚;浏览器不支持就照旧
+	try{ exp.sessionManager.fixedFoveation = XR_FOVEATION; }catch(e){ /* 不支持 */ }
+	// 会话已建好:调用方此时才换沉浸专用的画法(天文馆的带子连线等),等授权那段平面画面不受影响
+	if(onEntered){
+		try{ onEntered(); }catch(e){ /* 换不上就照旧画 */ }
 	}
 	// 退出。Babylon 的 exitXRAsync 只在「已在沉浸」(状态 2)时才关会话,而状态要等第一帧到了才从「进入中」变成 2:
 	// 第一帧之前(搭面板出错、应用在会话建好前就卸载)直接让会话管理器结束会话,不然会话根本不关
@@ -512,6 +535,14 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 		const toWorld = (l)=>add(vscale(qrot(rs.q, vscale(rs.P, rs.S)), -1), qrot(rs.q, vscale(l, rs.S)));
 		const dirToLocal = (d)=>norm(qrot(qconj(rs.q), d));
 
+		// 放大镜大小(四档,存本机):镜面与镜框按比例缩放,镜头视场跟着变
+		let lensSize = readLensSize();
+		let applyLensSize = ()=>{};   // 放大镜建好后换成真的(见 ensureLens)
+		const setLensSize = (key)=>{
+			lensSize = key;
+			writeLensSize(key);
+			applyLensSize();
+		};
 		const ctlLocal = {
 			exit,
 			view: ()=>[
@@ -519,9 +550,12 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 				{ id: `view:${VIEW_OUTSIDE}`, label: L('从外面看', 'From outside'), active: rs.view === VIEW_OUTSIDE },
 				{ id: 'view:reset', label: L('复位', 'Reset'), active: false },
 			],
-			owns: (id)=>id.startsWith('view:'),
+			lens: ()=>lensItems(lensSize),
+			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:'),
 			act: (id)=>{
-				if(id === 'view:reset'){
+				if(id.startsWith('lens:')){
+					setLensSize(id.slice(5));
+				}else if(id === 'view:reset'){
 					resetView();
 				}else{
 					setView(id.slice(5));
@@ -626,7 +660,10 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 				lens.cam.maxZ = 1e6;
 				lens.rtt = new B.RenderTargetTexture('quest-xr-lens-rtt', LENS_RT, scene, false);
 				lens.rtt.activeCamera = lens.cam;
-				lens.rtt.renderListPredicate = (m)=>!(m.metadata && m.metadata.questXR) && m.renderingGroupId < UI_GROUP;
+				// layerMask 为 0 的(沉浸里换成带子后藏起来的细线)镜子里也不画:有筛选列表时 Babylon 默认不查 layerMask,
+				// 所以既在筛选里排除、又打开 forceLayerMaskCheck
+				lens.rtt.renderListPredicate = (m)=>!(m.metadata && m.metadata.questXR) && m.renderingGroupId < UI_GROUP && m.layerMask !== 0;
+				lens.rtt.forceLayerMaskCheck = true;
 				lens.disc = B.MeshBuilder.CreateDisc('quest-xr-lens', { radius: LENS_R, tessellation: 96, sideOrientation: B.Mesh.DOUBLESIDE }, scene);
 				const mat = new B.StandardMaterial('quest-xr-lens-mat', scene);
 				mat.emissiveTexture = lens.rtt;
@@ -645,6 +682,17 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 					meshes.push(lens.rim);
 				}
 				extras.push(lens.rtt, lens.cam);
+				applyLensSize = ()=>{
+					const f = lensFactor(lensSize);
+					[lens.disc, lens.rim].forEach((m)=>{ if(m && m.scaling){ m.scaling.set(f, f, f); } });
+					// 镜面大了贴图跟着加大(见 lensRtSize),特大档不发软
+					const px = lensRtSize(f);
+					try{
+						const cur = lens.rtt.getSize ? lens.rtt.getSize().width : px;
+						if(cur !== px && typeof lens.rtt.resize === 'function'){ lens.rtt.resize(px); }
+					}catch(err){ /* 换不了就照旧 */ }
+				};
+				applyLensSize();
 			}catch(e){
 				lens.ok = false;
 				return false;
@@ -1011,7 +1059,7 @@ export async function enterBabylonXR(scene, { onEnd, panel: app = null, inspect 
 			const sp = ins && ins.locked ? ins.selectedPosition() : null;
 			const aim = sp || toWorld(add(h, vscale(lens.dir, 100)));
 			lens.cam.position.set(hw.x, hw.y, hw.z);
-			lens.cam.fov = LENS_FOV / rs.lens;
+			lens.cam.fov = lensFov(lensFactor(lensSize)) / rs.lens;
 			lens.cam.setTarget(new B.Vector3(aim.x, aim.y, aim.z));
 		};
 

@@ -5,7 +5,7 @@ import { XQButton, XQPopconfirm } from '../components/xq-ui';
 import XQIcon from '../components/xq-icons';
 import {
 	QUEST_YEAR_MIN, QUEST_YEAR_MAX, validateProfile, normalizeTime, deviceNowProfile,
-	searchPlaces, zoneForPlace, profileSummary,
+	searchPlaces, zoneForPlace, profileSummary, placeName,
 } from './questProfile';
 import { newProfileId } from './questStore';
 import { L } from './questI18n';
@@ -161,7 +161,7 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 							<span className="quest-field-label">{L('地点', 'Place')}</span>
 							<div className="quest-place-current">
 								<XQIcon name="globe" />
-								<span className="quest-place-name">{draft.place ? (draft.place.name || L('自选坐标', 'Custom coordinates')) : L('未选', 'Not set')}</span>
+								<span className="quest-place-name">{draft.place ? (placeName(draft.place) || L('自选坐标', 'Custom coordinates')) : L('未选', 'Not set')}</span>
 								{draft.place ? <span className="quest-place-coord">{draft.place.lat} {draft.place.lon}</span> : null}
 							</div>
 							<input

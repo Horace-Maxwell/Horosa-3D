@@ -6,6 +6,8 @@ import { resolvePlaceOffline } from '../utils/aiTools/normalize/place';
 import { geoPairToRecordFields } from '../utils/aiTools/normalize/geoCompass';
 import { resolveZone } from '../utils/aiTools/normalize/zone';
 import { parseDateParts, formatSignedDate, civilDateStrOfMs, civilShiftDateTimeStr } from '../utils/dateStrSafe';
+import { civilYmdExists } from '../utils/civilCalendar';
+import CITIES from '../data/cities.json';   // 内置小城市库(地名解析本就静态引入它):给旧存档补英文地名
 import { L } from './questI18n';
 
 // 头显版星历覆盖的年代(引擎包只带这段;见头显版仓库 config/quest_release.json)
@@ -18,7 +20,7 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
 const pad = (n, w = 2)=>`${Math.abs(n)}`.padStart(w, '0');
 
 // 首次打开的缺省:此刻、本机时区、北京
-export const DEFAULT_PLACE = { name: '北京', region: '中国', gpsLat: 39.9042, gpsLon: 116.4074 };
+export const DEFAULT_PLACE = { name: '北京', en: 'Beijing', region: '中国', gpsLat: 39.9042, gpsLon: 116.4074 };
 
 export function zoneOfDate(date){
 	const off = -date.getTimezoneOffset();
@@ -30,7 +32,28 @@ export function placeRecord(place){
 	if(!geo){
 		return null;
 	}
-	return { name: place.name || '', region: place.region || '', ...geo };
+	const rec = { name: place.name || '', region: place.region || '', ...geo };
+	if(place.en && place.en !== rec.name){ rec.en = `${place.en}`; }   // 城市库的英文名:英文界面显示它(见 placeName)
+	return rec;
+}
+
+// 地点的显示名:英文界面有英文名就用英文名(城市库里有),否则原名(用户自己写的地名照原样)。
+// 存英文名之前存下的地点没有 en:按名字 + 坐标(0.3° 以内)在内置小城市库里认一次,认得出就用库里的英文名
+export function placeName(place){
+	if(!place){
+		return '';
+	}
+	return L(place.name || '', place.en || cityEnglishName(place) || place.name || '');
+}
+
+function cityEnglishName(place){
+	const la = Number(place.gpsLat);
+	const lo = Number(place.gpsLon);
+	if(!place.name || !Number.isFinite(la) || !Number.isFinite(lo) || !Array.isArray(CITIES)){
+		return '';
+	}
+	const c = CITIES.find((x)=>x && x.name === place.name && Math.abs(Number(x.lat) - la) <= 0.3 && Math.abs(Number(x.lng) - lo) <= 0.3);
+	return (c && c.en) || '';
 }
 
 function zoneMinutes(zone){
@@ -168,14 +191,17 @@ export function profileFromFields(fields, base){
 		p.zone = v('zone');
 	}
 	if(Number.isFinite(Number(v('gpsLat'))) && Number.isFinite(Number(v('gpsLon')))){
+		const name = v('pos') || (p.place && p.place.name) || '';
+		const prev = p.place || {};
 		p.place = {
-			...(p.place || {}),
-			name: v('pos') || (p.place && p.place.name) || '',
+			...prev,
+			name,
 			lat: v('lat'),
 			lon: v('lon'),
 			gpsLat: Number(v('gpsLat')),
 			gpsLon: Number(v('gpsLon')),
 		};
+		if(prev.name !== name){ delete p.place.en; }   // 换了地名:原来那座城的英文名不再对应
 	}
 	return p;
 }
@@ -216,7 +242,7 @@ export function profileSummary(p){
 		return '';
 	}
 	const t = `${p.time || ''}`.slice(0, 5);
-	const place = p.place && p.place.name ? ` · ${p.place.name}` : '';
+	const place = p.place && p.place.name ? ` · ${placeName(p.place)}` : '';
 	return `${p.date || ''} ${t}${place}`.trim();
 }
 
@@ -261,17 +287,61 @@ export function patchFields(fields, values){
 	return flds;
 }
 
-// 沉浸面板里的「−1日 / +1时 / −10分 …」:命盘钟面时间前后挪(墙钟挪,跨夏令时也保持钟面时刻);
+// 沉浸面板里的「−1年 / −1月 / −1日 / +1时 / −10分 …」:命盘钟面时间前后挪(墙钟挪,跨夏令时也保持钟面时刻);
+// 年 / 月按日历挪(1 月 31 日 +1 月 = 2 月末日,不溢到 3 月),日 / 时 / 分按毫秒挪。
 // 时区按地点自动时跟着新日期重推(夏令时随日期变)。挪出头显版可排年代就原样不动。
-// label 是取值器:按当前界面语言给
+// label 是取值器:按当前界面语言给;back / fwd 两组按同一单位上下对齐(面板「往前」「往后」两行)
 export const TIME_STEPS = [
+	{ id: 'time:-1y', get label(){ return L('−1年', '−1 yr'); }, months: -12 },
+	{ id: 'time:-1mo', get label(){ return L('−1月', '−1 mo'); }, months: -1 },
 	{ id: 'time:-1d', get label(){ return L('−1日', '−1 d'); }, ms: -86400000 },
 	{ id: 'time:-1h', get label(){ return L('−1时', '−1 h'); }, ms: -3600000 },
 	{ id: 'time:-10m', get label(){ return L('−10分', '−10 min'); }, ms: -600000 },
-	{ id: 'time:+10m', get label(){ return L('+10分', '+10 min'); }, ms: 600000 },
-	{ id: 'time:+1h', get label(){ return L('+1时', '+1 h'); }, ms: 3600000 },
+	{ id: 'time:+1y', get label(){ return L('+1年', '+1 yr'); }, months: 12 },
+	{ id: 'time:+1mo', get label(){ return L('+1月', '+1 mo'); }, months: 1 },
 	{ id: 'time:+1d', get label(){ return L('+1日', '+1 d'); }, ms: 86400000 },
+	{ id: 'time:+1h', get label(){ return L('+1时', '+1 h'); }, ms: 3600000 },
+	{ id: 'time:+10m', get label(){ return L('+10分', '+10 min'); }, ms: 600000 },
 ];
+
+// 按一步挪命盘时间(年 / 月走日历,其余走毫秒)
+export function stepProfileTime(p, step){
+	if(!step){
+		return p;
+	}
+	return Number.isFinite(step.months) ? shiftProfileMonths(p, step.months) : shiftProfileTime(p, step.ms);
+}
+
+function withAutoZone(p, next){
+	if(p.zoneAuto !== false && p.place){
+		const z = zoneForPlace(p.place, next.date);
+		if(z){ next.zone = z; }
+	}
+	return next;
+}
+
+// 命盘日期按日历挪 n 个月(钟面时刻不动);目标月没有这一天就取该月末日
+export function shiftProfileMonths(p, n){
+	const d = p && Number.isFinite(n) ? parseDateParts(p.date) : null;
+	if(!d){
+		return p;
+	}
+	const idx = d.year * 12 + (d.month - 1) + Math.trunc(n);
+	const year = Math.floor(idx / 12);
+	const month = idx - year * 12 + 1;
+	if(year < QUEST_YEAR_MIN || year > QUEST_YEAR_MAX){
+		return p;
+	}
+	let day = d.day;
+	while(day > 28 && !civilYmdExists(year, month, day)){
+		day -= 1;   // 月末:1 月 31 日 +1 月 = 2 月末
+	}
+	// 儒略 → 格里改历跳过的 1582-10-05 ~ 14:落到 15 日(与平面画面 DateTime.addCalendar 同口径)
+	while(day < 31 && !civilYmdExists(year, month, day)){
+		day += 1;
+	}
+	return withAutoZone(p, { ...p, date: formatSignedDate(year, month, day), time: normalizeTime(p.time) });
+}
 
 export function shiftProfileTime(p, ms){
 	if(!p || !Number.isFinite(ms)){
@@ -286,10 +356,5 @@ export function shiftProfileTime(p, ms){
 	if(!d || d.year < QUEST_YEAR_MIN || d.year > QUEST_YEAR_MAX){
 		return p;
 	}
-	const next = { ...p, date, time };
-	if(p.zoneAuto !== false && p.place){
-		const z = zoneForPlace(p.place, date);
-		if(z){ next.zone = z; }
-	}
-	return next;
+	return withAutoZone(p, { ...p, date, time });
 }

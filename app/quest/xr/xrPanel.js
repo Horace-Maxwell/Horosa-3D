@@ -2,15 +2,19 @@
 // 本文件只管版面 / 绘制 / 命中(与 three.js / Babylon 无关),两种引擎各自把画布贴到板上、把射线落点换成 uv 交过来。
 //
 // 面板状态(由应用拼好交过来):
-//   { title, summary, busy,
-//     time: { label, steps: [{ id, label }], nowLabel } | null,
+//   { title, summary, busy, tab,
+//     time: { current, own, steps: [{ id, label }], nowLabel } | null,
 //     profiles: [{ id, label, active }],
 //     play: [{ id, label, active }],
 //     toggles: [{ id, label, on }],
 //     view: [{ id, label, active }],
+//     lens: [{ id, label, active }],
 //     modules: [{ id, label, active }],
 //     langs: [{ id, label, active }] }
-// 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / view:<档> / module:<键> / lang:<语言> / close / exit
+// 分页:顶上标题行(「退出沉浸」「收起」),下面一排页签 —— 时间(当前时刻 / 往前 / 往后 / 播放 / 命盘)、显示(各图层)、
+//   视角(视角 / 放大镜大小)、更多(模块 / 语言);没内容的页不出。板高取各页里最高的那页,切页时板不跳
+// 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / view:<档> / lens:<档> /
+//   module:<键> / lang:<语言> / tab:<页> / close / exit
 // 界面上的字按当前语言取(L);版面每次重排都重新取,换语言后整板重排即可
 
 import { toDisplayScript } from '../../utils/scriptMode';
@@ -41,7 +45,10 @@ const ROW_GAP = 26;
 const CLOSE_W = 150;
 const EXIT_GAP = 40;
 const EXIT_W = 220;
-const BTN_MAX_W = 312;    // 单个按钮最宽(四个命盘排得下一行;更长的名字由 fitText 截成省略号),免得长名字把后面的行挤出板外
+const TAB_H = 76;
+const PROFILE_MAX_W = 312; // 命盘按钮最宽(四个命盘排得下一行;更长的名字由 fitText 截成省略号),免得长名字把后面的行挤出板外
+const BTN_MAX_W = 480;    // 其余按钮最宽(「Primary directions」这类英文模块名整名放得下)
+const STEP_MAX_W = 300;   // 「往前」「往后」两行的步长按钮:等宽、按单位上下对齐
 const FONT = '"PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", -apple-system, sans-serif';
 
 const C = {
@@ -68,47 +75,137 @@ export function textWidth(s, size){
 	return w;
 }
 
-function rowOf(label, items, kind){
-	return items && items.length ? { label, items: items.map((it)=>({ ...it, kind })) } : null;
+function rowOf(label, items, kind, extra){
+	return items && items.length ? { label, items: items.map((it)=>({ ...it, kind })), ...(extra || {}) } : null;
 }
 
-// 版面:返回 { buttons: [{ id, label, x, y, w, h, active, on, kind }], labels: [{ text, x, y }], header }
+const isBack = (st)=>/^time:-/.test(st.id);
+const isFwd = (st)=>/^time:\+/.test(st.id);
+
+// 各页的行;页里一行都没有 = 这页不出
+export const PANEL_TABS = [
+	{
+		key: 'time',
+		label: ()=>L('时间', 'Time'),
+		rows: (s)=>[
+			s.time ? { label: s.time.own ? L('观测', 'Sky time') : L('时间', 'Time'), display: s.time.current || '', items: [{ id: 'now', label: s.time.nowLabel || L('此刻', 'Now'), kind: 'time' }], alignRight: true } : null,
+			s.time ? rowOf(L('往前', 'Back'), s.time.steps.filter(isBack), 'time', { equal: true }) : null,
+			s.time ? rowOf(L('往后', 'Forward'), s.time.steps.filter(isFwd), 'time', { equal: true }) : null,
+			rowOf(L('播放', 'Play'), s.play, 'choice'),
+			rowOf(L('命盘', 'Chart'), s.profiles, 'choice'),
+		],
+	},
+	{ key: 'show', label: ()=>L('显示', 'Show'), rows: (s)=>[rowOf(L('显示', 'Show'), s.toggles, 'toggle')] },
+	{
+		key: 'view',
+		label: ()=>L('视角', 'View'),
+		rows: (s)=>[rowOf(L('视角', 'View'), s.view, 'choice'), rowOf(L('放大镜', 'Magnifier'), s.lens, 'choice')],
+	},
+	{
+		key: 'more',
+		label: ()=>L('更多', 'More'),
+		rows: (s)=>[rowOf(L('模块', 'Module'), s.modules, 'choice'), rowOf(L('语言', 'Language'), s.langs, 'choice')],
+	},
+];
+
+// 有内容的页(按 PANEL_TABS 的次序)与当前页(没给 / 给的页不在 = 第一页)
+export function panelTabs(state){
+	const s = state || {};
+	const tabs = PANEL_TABS.map((t)=>({ key: t.key, label: t.label(), rows: t.rows(s).filter(Boolean) })).filter((t)=>t.rows.length);
+	const cur = tabs.find((t)=>t.key === s.tab) || tabs[0] || null;
+	return { tabs, current: cur ? cur.key : null };
+}
+
+const BTN_TEXT = 38;   // 按钮字号(与 drawPanel 一致)
+const btnW = (it)=>Math.min(String(it.id).startsWith('profile:') ? PROFILE_MAX_W : BTN_MAX_W, Math.max(116, Math.ceil(textWidth(it.label, BTN_TEXT)) + 56));
+
+// 一页的行排到 y0 往下;返回 { buttons, labels, bottom }
+function layoutRows(rows, y0){
+	const buttons = [];
+	const labels = [];
+	const innerRight = PANEL_W - PAD;
+	const left = PAD + ROW_LABEL_W;
+	let y = y0;
+	rows.forEach((row)=>{
+		labels.push({ text: row.label, x: PAD, y: y + BTN_H / 2 });
+		if(row.display !== undefined){
+			labels.push({ text: row.display, x: left, y: y + BTN_H / 2, big: true });
+		}
+		if(row.alignRight){
+			// 靠右一排(「此刻」):左边留给当前时刻
+			let x = innerRight;
+			row.items.slice().reverse().forEach((it)=>{
+				const w = btnW(it);
+				x -= w;
+				buttons.push({ id: it.id, label: it.label, x, y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
+				x -= BTN_GAP;
+			});
+		}else if(row.equal){
+			const n = row.items.length;
+			const w = Math.min(STEP_MAX_W, Math.floor((innerRight - left - BTN_GAP * (n - 1)) / n));
+			row.items.forEach((it, i)=>{
+				buttons.push({ id: it.id, label: it.label, x: left + i * (w + BTN_GAP), y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
+			});
+		}else{
+			let x = left;
+			row.items.forEach((it)=>{
+				const w = btnW(it);
+				if(x + w > innerRight && x > left){
+					x = left;
+					y += BTN_H + BTN_GAP;
+				}
+				buttons.push({ id: it.id, label: it.label, x, y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
+				x += w + BTN_GAP;
+			});
+		}
+		y += BTN_H + ROW_GAP;
+	});
+	return { buttons, labels, bottom: y - ROW_GAP + PAD };
+}
+
+// 版面:返回 { buttons: [{ id, label, x, y, w, h, active, on, kind }], labels: [{ text, x, y, big? }], tab, tabs, divider, height, overflow }
 export function layoutPanel(state){
 	const s = state || {};
 	const buttons = [];
-	const labels = [];
-	const size = 38;
 	const innerRight = PANEL_W - PAD;
 	// 顶行:标题 + 摘要,右端「退出沉浸」「收起」(退出放顶上、离常用按钮远,免得误点)
 	buttons.push({ id: 'close', label: L('收起', 'Hide'), x: innerRight - CLOSE_W, y: PAD, w: CLOSE_W, h: BTN_H, kind: 'plain' });
 	// 两键之间多留一截(约 26 毫米),免得想收起时手一抖点成退出;退出还要点两下
 	buttons.push({ id: 'exit', label: s.exitArmed ? L('再点退出', 'Tap again') : L('退出沉浸', 'Exit VR'), x: innerRight - CLOSE_W - EXIT_GAP - EXIT_W, y: PAD, w: EXIT_W, h: BTN_H, kind: 'danger', armed: !!s.exitArmed });
-	let y = PAD + BTN_H + ROW_GAP + 6;
-	const rows = [
-		s.time ? rowOf(L('时间', 'Time'), [...s.time.steps.slice(0, Math.ceil(s.time.steps.length / 2)), { id: 'now', label: s.time.nowLabel || L('此刻', 'Now') }, ...s.time.steps.slice(Math.ceil(s.time.steps.length / 2))], 'time') : null,
-		rowOf(L('播放', 'Play'), s.play, 'choice'),
-		rowOf(L('命盘', 'Chart'), s.profiles, 'choice'),
-		rowOf(L('显示', 'Show'), s.toggles, 'toggle'),
-		rowOf(L('视角', 'View'), s.view, 'choice'),
-		rowOf(L('模块', 'Module'), s.modules, 'choice'),
-		rowOf(L('语言', 'Language'), s.langs, 'choice'),
-	].filter(Boolean);
-	rows.forEach((row)=>{
-		labels.push({ text: row.label, x: PAD, y: y + BTN_H / 2 });
-		let x = PAD + ROW_LABEL_W;
-		row.items.forEach((it)=>{
-			const w = Math.min(BTN_MAX_W, Math.max(116, Math.ceil(textWidth(it.label, size)) + 56));
-			if(x + w > innerRight && x > PAD + ROW_LABEL_W){
-				x = PAD + ROW_LABEL_W;
-				y += BTN_H + BTN_GAP;
-			}
-			buttons.push({ id: it.id, label: it.label, x, y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
-			x += w + BTN_GAP;
+	const { tabs, current } = panelTabs(s);
+	// 页签一排,等宽铺满
+	const tabY = PAD + BTN_H + ROW_GAP;
+	if(tabs.length > 1){
+		const n = tabs.length;
+		const w = Math.floor((innerRight - PAD - BTN_GAP * (n - 1)) / n);
+		tabs.forEach((t, i)=>{
+			buttons.push({ id: `tab:${t.key}`, label: t.label, x: PAD + i * (w + BTN_GAP), y: tabY, w, h: TAB_H, active: t.key === current, kind: 'tab' });
 		});
-		y += BTN_H + ROW_GAP;
+	}
+	const divider = tabs.length > 1 ? tabY + TAB_H + ROW_GAP / 2 : null;
+	const y0 = tabs.length > 1 ? tabY + TAB_H + ROW_GAP + 6 : tabY + 6;
+	// 每页都排一遍:板高取最高的那页(切页时板不跳),按钮 / 行标签只出当前页的
+	let height = 0;
+	let body = { buttons: [], labels: [] };
+	tabs.forEach((t)=>{
+		const lay = layoutRows(t.rows, y0);
+		height = Math.max(height, lay.bottom);
+		if(t.key === current){
+			body = lay;
+		}
 	});
-	const bottom = y - ROW_GAP + PAD;   // 板只画到内容底下(下面留透明,不白占视野)
-	return { buttons, labels, height: Math.min(PANEL_H, bottom), overflow: bottom > PANEL_H };
+	if(!tabs.length){
+		height = PAD + BTN_H + PAD;
+	}
+	return {
+		buttons: [...buttons, ...body.buttons],
+		labels: body.labels,
+		tab: current,
+		tabs: tabs.map((t)=>t.key),
+		divider,
+		height: Math.min(PANEL_H, height),
+		overflow: height > PANEL_H,
+	};
 }
 
 // uv(0–1,原点在左下,与 three / Babylon 贴图坐标同向)→ 点中的按钮
@@ -182,10 +279,21 @@ export function drawPanel(g, state, layout, hoverId, pressedId = null){
 	g.fillStyle = C.soft;
 	const sumX = PAD + titleW + 36;
 	g.fillText(fitText(g, `${s.summary || ''}${s.busy ? L(' · 正在计算…', ' · computing…') : ''}`, PANEL_W - PAD - CLOSE_W - EXIT_GAP - EXIT_W - 24 - sumX), sumX, PAD + BTN_H / 2);
-	// 行标签
-	g.font = `34px ${FONT}`;
-	g.fillStyle = C.soft;
-	layout.labels.forEach((l)=>g.fillText(toDisplayScript(l.text), l.x, l.y));
+	// 页签下的分隔线
+	if(layout.divider){
+		g.strokeStyle = C.btnBorder;
+		g.lineWidth = 2;
+		g.beginPath();
+		g.moveTo(PAD, layout.divider);
+		g.lineTo(PANEL_W - PAD, layout.divider);
+		g.stroke();
+	}
+	// 行标签;big = 当前时刻(大字、亮色)
+	layout.labels.forEach((l)=>{
+		g.font = l.big ? `600 46px ${FONT}` : `34px ${FONT}`;
+		g.fillStyle = l.big ? C.text : C.soft;
+		g.fillText(toDisplayScript(l.text), l.x, l.y);
+	});
 	// 按钮
 	layout.buttons.forEach((b)=>{
 		// 待确认的「再点退出」整块填成警示色、字反白,与普通按钮一眼分开
