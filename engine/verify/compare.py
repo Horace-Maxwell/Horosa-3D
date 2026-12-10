@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""头显版「数值等价」验收:原生(桌面版运行时)对照 Pyodide(头显版引擎包)。
+
+逐字节相同当然最好;不同的部分按下面的合同判定,任何一条越线即判红(退出码 1)。
+  · 结构:键集合、数组长度、类型必须一致;两边要么都成功、要么都报同样的错。
+  · 数值:|差| ≤ max(ABS_TOL, REL_TOL·|值|)。
+      ABS_TOL = 1e-5(度量单位多为度:1e-5° = 0.036 角秒,肉眼与任何显示精度都分辨不出)。
+      第 0 阶段实测最大差 2.7e-6°(拓扑法位置圈,swisseph 自身病态)。
+  · 时刻文本(YYYY-MM-DD / YYYY/MM/DD hh:mm:ss):允许相差 ±1 秒(主限应期四舍五入到秒,末位舍入会跨秒)。
+  · 并列行:数组里的对象若只是先后不同(值相等的并列项),整体排序后再比。
+  · 角度回绕:0 与 360 视同(差值按 360 取模后再判)。
+  · 对冲点平手:MC/IC、Asc/Desc、北交/南交 两两正对(相距恰 180°),到二者的容许度数学上完全相等;
+    「最近相位」在两者间取哪个由 1e-14 级浮点噪声决定 —— 记为「对冲平手」,不算越线(两边都对)。
+  · 零弧边界:主限表里弧度数学上恰为 0 的退化行(如南交→北交,同一轴线)在「弧 > 0」筛选的边界上,
+    取舍由浮点噪声决定 —— 两边多出 / 少掉的仅限 |arc| ≤ ABS_TOL 的行,记为「零弧边界」不算越线。
+  · 计时字段(timingMs 等)是运行耗时,不比;主限表行的 i 只是行序号,不比。
+根因与依据见 docs/QUEST_PLAYBOOK.md「数值等价」。
+
+用法:python3 compare.py <cases.json> <native.ndjson> <pyodide.ndjson>
+"""
+import datetime
+import json
+import re
+import statistics
+import sys
+
+ABS_TOL = 1e-5
+REL_TOL = 1e-12
+DT_RE = re.compile(r'^(-?\d{1,4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})$')
+
+
+def load(path):
+    rows = [json.loads(line) for line in open(path, encoding='utf-8')]
+    return rows[0], {r['id']: r for r in rows[1:]}
+
+
+def dt_close(a, b):
+    ma, mb = DT_RE.match(a), DT_RE.match(b)
+    if not (ma and mb):
+        return False
+    try:
+        # 年只用来对齐(公元前取绝对值、0 年记 1);时分秒照原值
+        ga = [int(x) for x in ma.groups()]
+        gb = [int(x) for x in mb.groups()]
+        if ga[0] != gb[0]:
+            return False
+        ta = datetime.datetime(abs(ga[0]) or 1, *ga[1:])
+        tb = datetime.datetime(abs(gb[0]) or 1, *gb[1:])
+    except ValueError:
+        return False
+    return abs((ta - tb).total_seconds()) <= 1
+
+
+def canon(x):
+    return json.dumps(x, sort_keys=True, default=str)
+
+
+def round_floats(x):
+    if isinstance(x, float):
+        return round(x, 4)
+    if isinstance(x, dict):
+        return {k: round_floats(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [round_floats(v) for v in x]
+    return x
+
+
+OPPOSITE = {frozenset(p) for p in (('MC', 'IC'), ('Asc', 'Desc'), ('North Node', 'South Node'),
+                                    ('Dark Moon', 'Purple Clouds'))}
+SKIP_KEYS = {'timingMs', 'elapsedMs', 'computeMs'}
+
+
+def opposite_tie(a, b):
+    ia, ib = a.get('id'), b.get('id')
+    if ia == ib or frozenset((ia, ib)) not in OPPOSITE:
+        return False
+    xa, xb = a.get('asp'), b.get('asp')
+    return isinstance(xa, (int, float)) and isinstance(xb, (int, float)) and abs(xa + xb - 180) < 1e-9
+
+
+class Acc(object):
+    def __init__(self):
+        self.violations = []
+        self.num_diff = 0
+        self.max_num = (0.0, None)
+        self.dt_1s = 0
+        self.reordered = 0
+        self.ties = 0
+        self.zero_arc = 0
+
+
+WINDOW = 4
+
+
+def merge(acc, sub):
+    acc.violations += sub.violations
+    acc.num_diff += sub.num_diff
+    acc.dt_1s += sub.dt_1s
+    acc.reordered += sub.reordered
+    acc.ties += sub.ties
+    acc.zero_arc += sub.zero_arc
+    if sub.max_num[0] > acc.max_num[0]:
+        acc.max_num = sub.max_num
+
+
+def walk(a, b, p, acc):
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            acc.violations.append((p, 'keys', sorted(set(a) ^ set(b))[:5]))
+        skip = set(SKIP_KEYS)
+        if opposite_tie(a, b):
+            acc.ties += 1
+            skip |= {'id', 'asp'}
+        for k in a:
+            if k in b and k not in skip:
+                walk(a[k], b[k], '%s.%s' % (p, k), acc)
+        return
+    if isinstance(a, list) and isinstance(b, list):
+        if a and b and all(isinstance(v, dict) and 'arc' in v for v in a + b):
+            # 主限表行:i 只是行序号,换序 / 零弧边界行增减都会让它整体错位,不比
+            a = [{k: v for k, v in r.items() if k != 'i'} for r in a]
+            b = [{k: v for k, v in r.items() if k != 'i'} for r in b]
+            za = [v for v in a if isinstance(v['arc'], (int, float)) and abs(v['arc']) <= ABS_TOL]
+            zb = [v for v in b if isinstance(v['arc'], (int, float)) and abs(v['arc']) <= ABS_TOL]
+            if len(za) != len(zb):
+                acc.zero_arc += abs(len(za) - len(zb))
+                a = [v for v in a if v not in za]
+                b = [v for v in b if v not in zb]
+        if len(a) != len(b):
+            acc.violations.append((p, 'len', (len(a), len(b))))
+            return
+        sub = Acc()
+        for i, (x, y) in enumerate(zip(a, b)):
+            walk(x, y, '%s[%d]' % (p, i), sub)
+        if sub.violations and a and all(isinstance(v, dict) for v in a + b):
+            # 并列项只是先后不同:逐行在前后 WINDOW 行内找一个逐项等价的对应行
+            sub2 = Acc()
+            used = set()
+            for i, x in enumerate(a):
+                hit = None
+                for j in sorted(range(max(0, i - WINDOW), min(len(b), i + WINDOW + 1)), key=lambda j: abs(j - i)):
+                    if j in used:
+                        continue
+                    probe = Acc()
+                    walk(x, b[j], '%s[%d~%d]' % (p, i, j), probe)
+                    if not probe.violations:
+                        hit = (j, probe)
+                        break
+                if hit is None:
+                    sub2.violations.append(('%s[%d]' % (p, i), 'unmatched', None))
+                    break
+                used.add(hit[0])
+                merge(sub2, hit[1])
+            if not sub2.violations:
+                sub2.reordered += 1
+                sub = sub2
+        merge(acc, sub)
+        return
+    if isinstance(a, bool) or isinstance(b, bool):
+        if a != b:
+            acc.violations.append((p, 'bool', (a, b)))
+        return
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        d = abs(float(a) - float(b))
+        if d == 0:
+            return
+        if abs(d - 360.0) <= ABS_TOL:
+            d = abs(d - 360.0)
+        acc.num_diff += 1
+        if d > acc.max_num[0]:
+            acc.max_num = (d, p)
+        if d > max(ABS_TOL, REL_TOL * abs(float(a))):
+            acc.violations.append((p, 'num', (a, b)))
+        return
+    if isinstance(a, str) and isinstance(b, str):
+        if a == b:
+            return
+        if dt_close(a, b):
+            acc.dt_1s += 1
+            return
+        acc.violations.append((p, 'text', (a[:60], b[:60])))
+        return
+    if a != b:
+        acc.violations.append((p, 'type', (type(a).__name__, type(b).__name__)))
+
+
+def main(cases_path, native_path, pyo_path):
+    cases = {c['id']: c for c in json.load(open(cases_path, encoding='utf-8'))}
+    nmeta, nat = load(native_path)
+    pmeta, pyo = load(pyo_path)
+    stats = {}
+    bad = []
+    max_num = (0.0, None, None)
+    for cid in sorted(cases):
+        path = cases[cid]['path']
+        s = stats.setdefault(path, {'n': 0, 'byte': 0, 'equiv': 0, 'bad': 0, 'dt': 0, 'reorder': 0, 'ties': 0, 'zero': 0,
+                                    'nat': [], 'pyo': []})
+        s['n'] += 1
+        a, b = nat.get(cid), pyo.get(cid)
+        if a is None or b is None:
+            s['bad'] += 1
+            bad.append((cid, path, 'missing row'))
+            continue
+        s['nat'].append(a['ms'])
+        s['pyo'].append(b['ms'])
+        if a['err'] or b['err']:
+            if (a['err'] or '').split(':')[0] == (b['err'] or '').split(':')[0] and a['err'] and b['err']:
+                s['equiv'] += 1
+            else:
+                s['bad'] += 1
+                bad.append((cid, path, 'error', a['err'], b['err']))
+            continue
+        if a['out'] == b['out']:
+            s['byte'] += 1
+            continue
+        acc = Acc()
+        walk(json.loads(a['out']), json.loads(b['out']), '', acc)
+        if acc.violations:
+            s['bad'] += 1
+            bad.append((cid, path, acc.violations[:4]))
+        else:
+            s['equiv'] += 1
+            s['dt'] += acc.dt_1s
+            s['reorder'] += acc.reordered
+            s['ties'] += acc.ties
+            s['zero'] += acc.zero_arc
+        if acc.max_num[0] > max_num[0]:
+            max_num = (acc.max_num[0], cid, acc.max_num[1])
+    print('import:原生 %.0f ms / Pyodide %.0f ms' % (nmeta['import_ms'], pmeta['import_ms']))
+    for path, s in stats.items():
+        print('%-20s %3d 例 | 逐字节 %3d | 数值等价 %3d | 越线 %d | 时刻差1秒 %d 处 | 并列换序 %d 组 | 对冲平手 %d 处 | 零弧边界 %d 行 | 中位 原生 %.0f ms / Pyodide %.0f ms' % (
+            path, s['n'], s['byte'], s['equiv'], s['bad'], s['dt'], s['reorder'], s['ties'], s['zero'],
+            statistics.median(s['nat'] or [0]), statistics.median(s['pyo'] or [0])))
+    print('最大数值差 %.3g(例 %s %s)' % max_num)
+    for b in bad[:40]:
+        print('  越线', b)
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(*sys.argv[1:4]))

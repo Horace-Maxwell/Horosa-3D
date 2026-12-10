@@ -1,0 +1,5 @@
+# 构建产物(scripts/build_quest.sh 生成;可随时重建)
+/build/
+# 构建时叠层生成的发行配置副本(单一出处是 config/quest_release.json)
+/app/quest/quest_release.json
+/app/dist-quest/

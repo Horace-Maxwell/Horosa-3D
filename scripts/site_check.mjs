@@ -1,0 +1,98 @@
+// 站点无头验收(不开任何可见窗口):首载 → 引擎就绪 → 三个模块逐个点开、等画布出图 → 命盘面板查地名并排盘 →
+// 断网重载仍能打开并排盘。每步截图到输出目录,控制台错误全部收集,任何一步失败 exit 1。
+// 用法:node site_check.mjs <playwright-core 目录> <chrome-headless-shell> <URL> <截图目录> [宽 高]
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [pwDir, exe, url, outDir, w = '2000', h = '1070'] = process.argv.slice(2);
+fs.mkdirSync(outDir, { recursive: true });
+const { chromium } = await import(pathToFileURL(path.join(pwDir, 'node_modules/playwright-core/index.mjs')).href);
+const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const context = await browser.newContext({ viewport: { width: Number(w), height: Number(h) } });
+const page = await context.newPage();
+const errors = [];
+page.on('console', (m)=>{ if(m.type() === 'error'){ errors.push(m.text().slice(0, 300)); } });
+page.on('pageerror', (e)=>errors.push(`pageerror: ${e.message.slice(0, 300)}`));
+const report = { steps: [] };
+const t0 = Date.now();
+const step = async (name, fn)=>{
+  const s = Date.now();
+  try{
+    const extra = await fn();
+    report.steps.push({ name, ok: true, ms: Date.now() - s, ...(extra || {}) });
+  }catch(e){
+    report.steps.push({ name, ok: false, ms: Date.now() - s, error: e.message.slice(0, 400) });
+    await page.screenshot({ path: path.join(outDir, `FAIL-${name}.png`) }).catch(()=>{});
+    throw e;
+  }
+  await page.screenshot({ path: path.join(outDir, `${String(report.steps.length).padStart(2, '0')}-${name}.png`) });
+};
+const canvasPainted = async ()=>page.waitForFunction(()=>{
+  const c = [...document.querySelectorAll('.quest-stage canvas')].find((x)=>x.width > 200 && x.height > 200);
+  return !!c;
+}, null, { timeout: 120000 });
+const openModule = async (label)=>{
+  await page.getByRole('button', { name: label, exact: false }).first().click();
+  await canvasPainted();
+  await page.waitForTimeout(2500);
+};
+
+let failed = false;
+try{
+  await step('boot', async ()=>{
+    await page.goto(url);
+    await page.waitForSelector('.quest-bar', { timeout: 60000 });
+    await page.waitForFunction(()=>!document.querySelector('.quest-boot'), null, { timeout: 240000 });
+    return { bootMs: Date.now() - t0 };
+  });
+  await step('planetarium', ()=>openModule('天文馆'));
+  await step('chart3d', ()=>openModule('3D 星盘'));
+  await step('pdsphere', ()=>openModule('主限法天球'));
+  await step('profile-search', async ()=>{
+    await page.locator('.quest-profile-chip').click();
+    await page.waitForSelector('.quest-sheet');
+    await page.getByPlaceholder('例如 本人 / 客户甲').fill('验收甲');
+    await page.locator('input[type=date]').fill('1990-06-15');
+    await page.locator('input[type=time]').fill('08:30:00');
+    await page.getByLabel('查找地点').fill('上海');
+    await page.waitForSelector('.quest-place-option', { timeout: 15000 });
+    const zone = await page.locator('.quest-place-option-zone').first().innerText();
+    await page.locator('.quest-place-option').first().click();
+    return { firstZone: zone };
+  });
+  await step('profile-apply', async ()=>{
+    await page.getByRole('button', { name: '排盘' }).click();
+    await page.waitForSelector('.quest-sheet', { state: 'detached' });
+    await page.waitForFunction(()=>document.querySelector('.quest-profile-chip-name')?.textContent === '验收甲');
+    await canvasPainted();
+    await page.waitForTimeout(3000);
+    return { chip: await page.locator('.quest-profile-chip').innerText() };
+  });
+  await step('sw-ready', async ()=>{
+    await page.waitForFunction(()=>navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 180000 }).catch(async ()=>{
+      // 首次安装时页面不受控;等 SW 激活后刷新一次即受控
+      await page.waitForFunction(async ()=>!!(await navigator.serviceWorker.getRegistration())?.active, null, { timeout: 180000 });
+      await page.reload();
+      await page.waitForFunction(()=>navigator.serviceWorker.controller, null, { timeout: 60000 });
+    });
+  });
+  await step('offline-reload', async ()=>{
+    await context.setOffline(true);
+    const s = Date.now();
+    await page.reload();
+    await page.waitForSelector('.quest-bar', { timeout: 60000 });
+    await page.waitForFunction(()=>!document.querySelector('.quest-boot'), null, { timeout: 240000 });
+    await canvasPainted();
+    await page.waitForTimeout(2500);
+    return { offlineBootMs: Date.now() - s };
+  });
+}catch(e){
+  failed = true;
+}
+report.errors = errors;
+report.totalMs = Date.now() - t0;
+fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 1));
+console.log(JSON.stringify(report, null, 1));
+await browser.close();
+process.exit(failed ? 1 : 0);

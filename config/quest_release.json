@@ -1,0 +1,57 @@
+{
+  "appName": "星阙 3D",
+  "appNameEn": "Horosa 3D",
+  "version": "0.1.0",
+  "pyodide": "314.0.8",
+  "wheels": [
+    "pyswisseph",
+    "jsonpickle",
+    "pyyaml",
+    "six",
+    "python_dateutil"
+  ],
+  "ephemerisFiles": [
+    "sepl_12.se1",
+    "sepl_18.se1",
+    "sepl_24.se1",
+    "semo_12.se1",
+    "semo_18.se1",
+    "semo_24.se1",
+    "seas_12.se1",
+    "seas_18.se1",
+    "seas_24.se1",
+    "sefstars.txt",
+    "fixstars.cat"
+  ],
+  "ephemerisYears": [
+    1200,
+    3000
+  ],
+  "sourceDirs": [
+    "astropy/astrostudy",
+    "astropy/websrv",
+    "flatlib-ctrad2/flatlib"
+  ],
+  "dataFiles": [
+    "astropy/resources/bsc5-horosa.json",
+    "astropy/resources/bsc5-LICENSE.txt"
+  ],
+  "dataExcludeDirs": [
+    "astropy/astrostudy/xuanshi",
+    "astropy/astrostudy/dianji",
+    "astropy/astrostudy/geomancy",
+    "flatlib-ctrad2/flatlib/resources/swefiles"
+  ],
+  "dataExcludeSuffixes": [
+    ".sqlite",
+    ".pyc",
+    ".md"
+  ],
+  "packageName": "com.horosa.astro3d",
+  "themeColor": "#0f0e0c",
+  "descriptionZh": "星阙的天文馆、3D 星盘与主限法天球。全部计算在头显本机完成,不联网、不上传数据。",
+  "descriptionEn": "Planetarium, 3D chart and primary-direction sphere from Horosa. All computation runs on the headset; no network, no data upload.",
+  "signingSha256": [],
+  "sourceUrl": "https://github.com/Horace-Maxwell/Horosa-3D",
+  "supportEmail": ""
+}

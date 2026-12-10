@@ -1,0 +1,699 @@
+// 头显版应用壳样式。颜色 / 字号 / 层级 / 圆角一律走全站令牌(暗色主题由 applyAppearanceToDocument 切入)。
+// 头显里用射线或手势点:可点目标不小于 48 布局像素(界面整体再放大 1.2–1.6 倍)。
+// 本文件以副作用方式引入(不进 CSS Modules),类名与动画名都原样生效,不需要再包一层全局作用域。
+html.quest-root,
+html.quest-root body {
+	height: 100%;
+	margin: 0;
+	overflow: hidden;
+	background: var(--horosa-bg);
+	color: var(--horosa-text);
+}
+
+.quest-app {
+	display: flex;
+	flex-direction: column;
+	height: calc(100 * var(--horosa-lvh, 1vh));
+	background: var(--horosa-bg);
+}
+
+// ── 顶栏 ──
+.quest-bar {
+	display: flex;
+	align-items: center;
+	gap: var(--horosa-space-7);
+	min-height: 64px;
+	padding: var(--horosa-space-4) var(--horosa-space-7);
+	background: var(--horosa-surface-solid);
+	border-bottom: 1px solid var(--horosa-border);
+	flex: none;
+}
+
+.quest-brand {
+	display: flex;
+	align-items: baseline;
+	gap: var(--horosa-space-3);
+	flex: none;
+}
+.quest-brand-mark {
+	font-size: var(--horosa-fs-display);
+	font-weight: 600;
+	letter-spacing: 0.12em;
+	color: var(--horosa-text);
+}
+.quest-brand-sub {
+	font-size: var(--horosa-fs-subtitle);
+	font-weight: 600;
+	color: var(--horosa-accent);
+}
+
+.quest-modules {
+	display: flex;
+	gap: var(--horosa-space-2);
+	padding: var(--horosa-space-2);
+	border-radius: var(--horosa-radius-lg);
+	background: var(--horosa-surface-sunken);
+}
+.quest-module {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--horosa-space-4);
+	min-height: 52px;
+	padding: 0 var(--horosa-space-7);
+	border: 1px solid transparent;
+	border-radius: var(--horosa-radius-md);
+	background: transparent;
+	color: var(--horosa-text-soft);
+	font-size: var(--horosa-fs-title-sm);
+	font-weight: 500;
+	cursor: pointer;
+	transition: background-color 0.15s, color 0.15s;
+
+	&:hover {
+		color: var(--horosa-text);
+		background: var(--horosa-accent-soft);
+	}
+	&:focus-visible {
+		outline: var(--horosa-focus-outline);
+		outline-offset: 2px;
+	}
+	&.is-active {
+		color: var(--horosa-text);
+		background: var(--horosa-surface-raised);
+		border-color: var(--horosa-border-strong);
+		font-weight: 600;
+	}
+	// 在天球里时不能换(换模块在沉浸面板里换):看得出是停用的,悬停不再亮
+	&:disabled {
+		cursor: default;
+		opacity: 0.5;
+		&:hover { color: var(--horosa-text-soft); background: transparent; }
+		&.is-active:hover { color: var(--horosa-text); background: var(--horosa-surface-raised); }
+	}
+	.xq-icon, svg {
+		width: 22px;
+		height: 22px;
+	}
+}
+
+.quest-bar-tail {
+	display: flex;
+	align-items: center;
+	gap: var(--horosa-space-5);
+	margin-left: auto;
+	min-width: 0;
+}
+
+.quest-profile-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--horosa-space-4);
+	min-height: 52px;
+	max-width: 520px;
+	padding: 0 var(--horosa-space-6);
+	border: 1px solid var(--horosa-border-strong);
+	border-radius: var(--horosa-radius-pill);
+	background: var(--horosa-surface-raised);
+	color: var(--horosa-text);
+	font-size: var(--horosa-fs-body-lg);
+	cursor: pointer;
+	min-width: 0;
+
+	&:hover { background: var(--horosa-accent-soft); }
+	&:focus-visible { outline: var(--horosa-focus-outline); outline-offset: 2px; }
+	&:disabled {
+		cursor: default;
+		opacity: 0.5;
+		&:hover { background: var(--horosa-surface-raised); }
+	}
+}
+.quest-profile-chip-name {
+	font-weight: 600;
+	white-space: nowrap;
+}
+.quest-profile-chip-summary {
+	color: var(--horosa-text-soft);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+
+// 计算中:顶栏下一条细线(不遮内容、不抢焦点)
+.quest-progress {
+	height: 2px;
+	flex: none;
+	background: transparent;
+	&.is-on {
+		background: linear-gradient(90deg, transparent, var(--horosa-accent), transparent);
+		background-size: 40% 100%;
+		background-repeat: no-repeat;
+		animation: quest-progress-sweep 1.1s linear infinite;
+	}
+}
+
+.quest-stage {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+.quest-pane {
+	width: 100%;
+	overflow: hidden;
+}
+.quest-placeholder {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	color: var(--horosa-text-soft);
+	font-size: var(--horosa-fs-title-sm);
+}
+.quest-banner {
+	position: absolute;
+	top: var(--horosa-space-6);
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: var(--horosa-z-floating-toolbar);
+	display: flex;
+	align-items: center;
+	gap: var(--horosa-space-6);
+	max-width: 80%;
+	padding: var(--horosa-space-5) var(--horosa-space-6);
+	border: 1px solid var(--horosa-border-strong);
+	border-radius: var(--horosa-radius-md);
+	background: var(--horosa-surface-raised);
+	color: var(--horosa-text);
+	font-size: var(--horosa-fs-body-lg);
+}
+
+// ── 启动屏 ──
+.quest-boot {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 64px;
+	height: 100%;
+	padding: var(--horosa-space-7);
+}
+.quest-boot-orbit {
+	width: 260px;
+	height: 260px;
+	flex: none;
+}
+.quest-boot-orbit-track {
+	fill: none;
+	stroke: var(--horosa-border);
+	stroke-width: 2;
+}
+.quest-boot-orbit-arc {
+	fill: none;
+	stroke: var(--horosa-accent);
+	stroke-width: 3;
+	stroke-linecap: round;
+	transition: stroke-dasharray 0.6s ease-out;
+}
+.quest-boot-orbit-sun {
+	fill: var(--horosa-accent);
+}
+.quest-boot-copy {
+	display: flex;
+	flex-direction: column;
+	gap: var(--horosa-space-7);
+	max-width: 520px;
+}
+.quest-boot-title {
+	font-size: var(--horosa-fs-display);
+	font-weight: 600;
+	letter-spacing: 0.12em;
+}
+.quest-boot-steps {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--horosa-space-5);
+}
+.quest-boot-step {
+	display: flex;
+	align-items: center;
+	gap: var(--horosa-space-5);
+	font-size: var(--horosa-fs-title-sm);
+	color: var(--horosa-muted);
+
+	&.is-active { color: var(--horosa-text); }
+	&.is-done { color: var(--horosa-text-soft); }
+}
+.quest-boot-step-mark {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	border: 2px solid currentColor;
+	flex: none;
+	.is-done > & { background: var(--horosa-accent); border-color: var(--horosa-accent); }
+	.is-active > & { border-color: var(--horosa-accent); animation: quest-pulse 1.2s ease-in-out infinite; }
+}
+.quest-boot-step-ms {
+	margin-left: auto;
+	font-size: var(--horosa-fs-body);
+	color: var(--horosa-muted);
+	font-variant-numeric: tabular-nums;
+}
+.quest-boot-note {
+	font-size: var(--horosa-fs-body-lg);
+	color: var(--horosa-text-soft);
+	line-height: 1.6;
+}
+.quest-boot-error {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--horosa-space-5);
+}
+.quest-boot-error-head {
+	font-size: var(--horosa-fs-title);
+	font-weight: 600;
+}
+.quest-boot-error-detail {
+	font-size: var(--horosa-fs-body);
+	color: var(--horosa-text-soft);
+	overflow-wrap: anywhere;
+}
+@supports not (overflow-wrap: anywhere) {
+	.quest-boot-error-detail { word-break: break-word; }
+}
+.quest-boot-error-hint {
+	font-size: var(--horosa-fs-body-lg);
+	line-height: 1.6;
+}
+
+// ── 命盘面板(右侧抽屉) ──
+.quest-sheet-layer {
+	position: fixed;
+	inset: 0;
+	z-index: var(--horosa-z-floating-panel);
+	display: flex;
+	justify-content: flex-end;
+}
+// 抽屉底下的遮罩(头显版只有暗色)
+:root {
+	--horosa-quest-scrim: rgba(0, 0, 0, 0.45);
+}
+.quest-sheet-scrim {
+	position: absolute;
+	inset: 0;
+	border: 0;
+	padding: 0;
+	background: var(--horosa-quest-scrim);
+	cursor: default;
+}
+.quest-sheet {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 640px;
+	max-width: 92%;
+	height: 100%;
+	background: var(--horosa-surface-solid);
+	border-left: 1px solid var(--horosa-border-strong);
+}
+.quest-sheet-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: var(--horosa-space-6) var(--horosa-space-7);
+	border-bottom: 1px solid var(--horosa-border);
+}
+.quest-sheet-title {
+	margin: 0;
+	font-size: var(--horosa-fs-title-lg);
+	font-weight: 600;
+	color: var(--horosa-text);
+}
+.quest-sheet-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: var(--horosa-space-6) var(--horosa-space-7) 48px;
+	display: flex;
+	flex-direction: column;
+	gap: 40px;
+}
+.quest-sheet-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--horosa-space-6);
+}
+.quest-sheet-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+.quest-sheet-subtitle {
+	margin: 0;
+	font-size: var(--horosa-fs-title);
+	font-weight: 600;
+	color: var(--horosa-text);
+}
+.quest-field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--horosa-space-3);
+	flex: 1 1 0;
+	min-width: 0;
+}
+.quest-field-row {
+	display: flex;
+	gap: var(--horosa-space-6);
+}
+.quest-field-label {
+	font-size: var(--horosa-fs-body-lg);
+	color: var(--horosa-text-soft);
+}
+.quest-field-hint {
+	font-size: var(--horosa-fs-body);
+	color: var(--horosa-muted);
+}
+.quest-field-error {
+	font-size: var(--horosa-fs-body);
+	color: var(--horosa-danger, var(--horosa-accent-strong));
+}
+.quest-input {
+	min-height: 52px;
+	padding: 0 var(--horosa-space-6);
+	border: 1px solid var(--horosa-border-strong);
+	border-radius: var(--horosa-radius-md);
+	background: var(--horosa-surface-sunken);
+	color: var(--horosa-text);
+	font-size: var(--horosa-fs-title-sm);
+	font-variant-numeric: tabular-nums;
+	color-scheme: dark;
+
+	&:focus { outline: var(--horosa-focus-outline); outline-offset: 1px; }
+	&:disabled { color: var(--horosa-text-soft); opacity: 0.8; }
+	&::placeholder { color: var(--horosa-placeholder, var(--horosa-muted)); }
+}
+.quest-zone-row {
+	display: flex;
+	gap: var(--horosa-space-5);
+}
+.quest-input-zone {
+	width: 160px;
+	flex: none;
+}
+.quest-place-current {
+	display: flex;
+	align-items: center;
+	gap: var(--horosa-space-4);
+	min-height: 40px;
+	font-size: var(--horosa-fs-title-sm);
+}
+.quest-place-name { font-weight: 600; }
+.quest-place-coord {
+	color: var(--horosa-text-soft);
+	font-variant-numeric: tabular-nums;
+}
+.quest-place-results {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--horosa-border);
+	border-radius: var(--horosa-radius-md);
+	overflow: hidden;
+}
+.quest-place-option {
+	display: grid;
+	grid-template-columns: auto 1fr auto;
+	align-items: baseline;
+	gap: var(--horosa-space-5);
+	width: 100%;
+	min-height: 56px;
+	padding: 0 var(--horosa-space-6);
+	border: 0;
+	border-bottom: 1px solid var(--horosa-border-soft);
+	background: transparent;
+	color: var(--horosa-text);
+	text-align: left;
+	font-size: var(--horosa-fs-title-sm);
+	cursor: pointer;
+
+	&:hover { background: var(--horosa-accent-soft); }
+	&:focus-visible { outline: var(--horosa-focus-outline); outline-offset: -2px; }
+}
+.quest-place-option-region {
+	color: var(--horosa-text-soft);
+	font-size: var(--horosa-fs-body);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.quest-place-option-zone {
+	color: var(--horosa-muted);
+	font-size: var(--horosa-fs-body);
+	font-variant-numeric: tabular-nums;
+}
+.quest-place-empty {
+	padding: var(--horosa-space-6);
+	color: var(--horosa-text-soft);
+	font-size: var(--horosa-fs-body-lg);
+}
+.quest-sheet-actions {
+	display: flex;
+	gap: var(--horosa-space-5);
+	padding-top: var(--horosa-space-4);
+}
+.quest-empty {
+	color: var(--horosa-text-soft);
+	font-size: var(--horosa-fs-body-lg);
+}
+.quest-profile-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--horosa-space-4);
+}
+.quest-profile-item {
+	display: flex;
+	align-items: stretch;
+	gap: var(--horosa-space-4);
+
+	&.is-current .quest-profile-open {
+		border-color: var(--horosa-accent);
+		background: var(--horosa-accent-soft);
+	}
+}
+.quest-profile-open {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	gap: var(--horosa-space-2);
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 64px;
+	padding: var(--horosa-space-4) var(--horosa-space-6);
+	border: 1px solid var(--horosa-border);
+	border-radius: var(--horosa-radius-md);
+	background: var(--horosa-surface-raised);
+	color: var(--horosa-text);
+	text-align: left;
+	cursor: pointer;
+
+	&:hover { border-color: var(--horosa-border-strong); }
+	&:focus-visible { outline: var(--horosa-focus-outline); outline-offset: 2px; }
+}
+.quest-profile-name {
+	font-size: var(--horosa-fs-title-sm);
+	font-weight: 600;
+}
+.quest-profile-summary {
+	font-size: var(--horosa-fs-body);
+	color: var(--horosa-text-soft);
+	font-variant-numeric: tabular-nums;
+}
+.quest-sheet .xq-button.ant-btn-lg,
+.quest-bar .xq-button.ant-btn-lg {
+	min-height: 52px;
+	padding: 0 var(--horosa-space-6);
+	font-size: var(--horosa-fs-body-lg);
+}
+
+@keyframes quest-progress-sweep {
+	from { background-position: -40% 0; }
+	to { background-position: 140% 0; }
+}
+@keyframes quest-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.quest-progress.is-on,
+	.quest-boot-step.is-active .quest-boot-step-mark {
+		animation: none;
+	}
+	.quest-boot-orbit-arc {
+		transition: none;
+	}
+}
+
+// 3D 星盘自带的「三维天球 / 3D 星盘」标题与顶栏模块名重复:头显版只留右侧的全屏按钮
+.quest-pane-chart3d .horosa-3d-stage-title > div:first-child {
+	visibility: hidden;
+}
+
+// 天文馆的开发者读数(FPS / 网格 / 接口耗时…)与「性能日志」是桌面版调试用的,头显版不显示;
+// 左下角的 JD / 恒星时 / 黄赤交角是天文读数,保留
+.quest-pane-planetarium .planetarium-scene-readout-tr,
+.quest-pane-planetarium .planetarium-section-perf {
+	display: none;
+}
+
+// 主按钮两种长相照桌面版(layouts/app/22b-tail-fixes.less):抽屉里的确认钮 = 实底金;页面上的行动钮 = 金淡底 + 金边 + 金字。
+// 桌面版靠内容区 id 压过壳里的中性按钮皮,头显版没有那个 id,在这里按同样的口径写(禁用 / 危险钮不动)
+.horosa-workspace-shell .quest-sheet .xq-button-primary.ant-btn:not([disabled]):not(.ant-btn-dangerous) {
+	border-color: var(--horosa-accent);
+	background: var(--horosa-accent);
+	color: var(--horosa-on-accent, #fff);
+	font-weight: 650;
+}
+.horosa-workspace-shell .quest-bar .xq-button-primary.ant-btn:not([disabled]):not(.ant-btn-dangerous) {
+	border-color: var(--horosa-border-strong);
+	background: var(--horosa-accent-soft);
+	color: var(--horosa-accent-strong);
+	font-weight: 600;
+}
+
+// 关于与许可
+.quest-about-line {
+	margin: 0 0 var(--horosa-space-3);
+	font-size: var(--horosa-fs-body);
+	line-height: 1.7;
+	color: var(--horosa-text-soft);
+	max-width: 46em;
+}
+.quest-about-link {
+	display: inline-flex;
+	align-items: center;
+	min-height: 48px;
+	margin-right: var(--horosa-space-6);
+	color: var(--horosa-accent-strong);
+	text-decoration: underline;
+	text-underline-offset: 0.2em;
+}
+.quest-about-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	li {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--horosa-space-4);
+		padding: var(--horosa-space-3) 0;
+		border-bottom: 1px solid var(--horosa-border);
+		font-size: var(--horosa-fs-body);
+		color: var(--horosa-text);
+	}
+}
+.quest-about-meta {
+	color: var(--horosa-text-soft);
+	text-align: right;
+}
+
+// 「进入天球」入口:盖在平面画面上、居中一张卡;三个模块并排,底下一个大的「进入天球」
+.quest-entry {
+	position: fixed;
+	inset: 0;
+	z-index: var(--horosa-z-floating-panel);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--horosa-space-7);
+	background: var(--horosa-quest-scrim);
+}
+.quest-entry-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--horosa-space-6);
+	width: 1080px;
+	max-width: 100%;
+	padding: var(--horosa-space-7) calc(var(--horosa-space-7) * 1.5);
+	border: 1px solid var(--horosa-border-strong);
+	border-radius: var(--horosa-radius-lg);
+	background: var(--horosa-surface-raised);
+	box-shadow: var(--horosa-shadow);
+}
+.quest-entry-title {
+	margin: 0;
+	font-size: calc(var(--horosa-fs-display) * 1.4);
+	font-weight: 650;
+	color: var(--horosa-text);
+}
+.quest-entry-lead {
+	margin: 0;
+	font-size: var(--horosa-fs-body-lg);
+	line-height: 1.65;
+	color: var(--horosa-text-soft);
+}
+.quest-entry-modules {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--horosa-space-5);
+}
+.quest-entry-module {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--horosa-space-3);
+	min-height: 168px;
+	padding: var(--horosa-space-6);
+	border: 1px solid var(--horosa-border);
+	border-radius: var(--horosa-radius-lg);
+	background: transparent;
+	color: var(--horosa-text);
+	text-align: left;
+	cursor: pointer;
+	.xq-icon { font-size: var(--horosa-fs-display); color: var(--horosa-text-soft); }
+	&:hover { border-color: var(--horosa-border-strong); background: var(--horosa-accent-soft); }
+	&:focus-visible { outline: var(--horosa-focus-outline); outline-offset: 2px; }
+	&.is-active {
+		border-color: var(--horosa-accent);
+		background: var(--horosa-accent-soft);
+		.xq-icon { color: var(--horosa-accent); }
+	}
+}
+.quest-entry-module-name {
+	font-size: var(--horosa-fs-title);
+	font-weight: 600;
+}
+.quest-entry-module-blurb {
+	font-size: var(--horosa-fs-body);
+	line-height: 1.55;
+	color: var(--horosa-text-soft);
+}
+.quest-entry-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--horosa-space-5);
+}
+.horosa-workspace-shell .quest-entry .quest-entry-go.xq-button-primary.ant-btn:not([disabled]) {
+	min-width: 260px;
+	height: 64px;
+	font-size: var(--horosa-fs-title);
+	border-color: var(--horosa-accent);
+	background: var(--horosa-accent);
+	color: var(--horosa-on-accent, #fff);
+	font-weight: 650;
+}
+.quest-entry-status {
+	min-height: 1.5em;
+	margin: 0;
+	font-size: var(--horosa-fs-body);
+	color: var(--horosa-text-soft);
+}

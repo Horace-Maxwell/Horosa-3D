@@ -1,0 +1,22 @@
+// 头显版构建配置:UMI_ENV=quest 时由 umi 与 .umirc.js 深合并(数组拼接、函数替换)。
+// 只改「产物去哪 / 入口是谁 / 入口前先跑什么」,分包 / 主题 / antd 等全沿用桌面版同一份配置。
+// 本文件在头显版仓库里(app/.umirc.quest.js),构建时由 scripts/horosa_src.sh 叠进主仓源码树;
+// 构建入口:scripts/build_quest.sh(须同时带 BUILD_FOR_FILE=1,走相对路径 + hash 路由)。
+import path from 'path';
+import base from './.umirc';
+
+export default {
+	// 产物落到头显版仓库自己的 build/app(由构建脚本经 HOROSA_QUEST_APP_OUT 传入)
+	outputPath: process.env.HOROSA_QUEST_APP_OUT || path.join(__dirname, 'dist-quest'),
+	title: '星阙 3D',
+	routes: [
+		{ path: '/', component: '@/quest/QuestApp' },
+	],
+	// 函数在合并时是整个替换:先照跑桌面版的分包配置,再把头显版启动模块排到入口最前
+	chainWebpack(config, opts) {
+		if (typeof base.chainWebpack === 'function') {
+			base.chainWebpack(config, opts);
+		}
+		config.entry('umi').prepend(path.join(__dirname, 'src/quest/questBoot.js'));
+	},
+};
