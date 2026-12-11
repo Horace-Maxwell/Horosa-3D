@@ -242,3 +242,33 @@ export function pdSphereInspect(inst){
 		},
 	};
 }
+
+// 指向的结果按射线留着用:天文馆每帧对整张星表(星等放到 6.5 是八千多颗)比夹角,头显实测占一帧的一成。
+// 手柄拿稳时射线几乎不动 —— 方向偏不到 deg、起点挪不到 dist(米)、离上次算不到 maxAge 秒,就用上次的结果。
+// 手不动而天在动(播放、外视角转球、换时刻 / 开关图层):maxAge 一到照样重算(0.1 秒;悬停名牌最多晚这么一下,
+// 扣扳机那一下另外照实算,选中不受影响)。key 区分两只手(各留各的)
+export function cachedPick(pick, { deg = 0.1, dist = 0.002, maxAge = 0.1, clock = null } = {}){
+	const now = clock || (()=>(typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000);
+	const cosMax = Math.cos(deg * DEG);
+	const memo = new Map();
+	const fn = (ray, key = '')=>{
+		if(!ray || !ray.origin || !ray.direction){
+			return pick(ray);
+		}
+		const t = now();
+		const o = ray.origin;
+		const d = ray.direction;
+		const dl = Math.hypot(d.x, d.y, d.z);
+		const m = memo.get(key);
+		if(m && t - m.t < maxAge && dl > 0
+			&& Math.hypot(o.x - m.o.x, o.y - m.o.y, o.z - m.o.z) < dist
+			&& (d.x * m.d.x + d.y * m.d.y + d.z * m.d.z) / dl >= cosMax){
+			return m.res;
+		}
+		const res = pick(ray);
+		memo.set(key, { t, res, o: { x: o.x, y: o.y, z: o.z }, d: dl > 0 ? { x: d.x / dl, y: d.y / dl, z: d.z / dl } : { x: 0, y: 0, z: 0 } });
+		return res;
+	};
+	fn.forget = ()=>memo.clear();
+	return fn;
+}

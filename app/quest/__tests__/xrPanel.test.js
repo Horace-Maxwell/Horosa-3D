@@ -19,6 +19,18 @@ const planetSurface = (log)=>({
 	play: { options: ()=>[{ id: 'play:0', label: '暂停', active: true }, { id: 'play:60', label: '60 倍', active: false }], set: (v)=>log.push(['speed', v]) },
 	toggles: { list: ()=>[['stars', '恒星'], ['constellationLines', '星座连线'], ['starNames', '星名'], ['milkyWay', '银河'], ['ground', '地面'], ['atmosphere', '大气'], ['horizon', '地平'], ['ecliptic', '黄道'], ['equator', '赤道'], ['su28', '二十八宿']].map(([k, l])=>({ id: `toggle:${k}`, label: l, on: true })), toggle: (k)=>log.push(['toggle', k]) },
 });
+// 天文馆的全部图层(按组、分三页)+ 星等 + 预设:面板最满的一版
+const { XR_LAYER_GROUPS, XR_MAG_STEPS } = require('../panes/PlanetariumPane');   // eslint-disable-line global-require
+const { L } = require('../questI18n');   // eslint-disable-line global-require
+const fullSurface = (log)=>({
+	...planetSurface(log),
+	toggles: {
+		...planetSurface(log).toggles,
+		groups: ()=>XR_LAYER_GROUPS.map((g)=>({ page: g.page, label: L(g.label[0], g.label[1]), items: g.chips.map(([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: k.length % 2 === 0 })) })),
+	},
+	mag: { options: ()=>XR_MAG_STEPS.map((v)=>({ id: `mag:${v}`, label: v >= 6.5 ? L('全部', 'All') : L(`${v} 等`, `≤ ${v}`), active: v === 4 })), set: (v)=>log.push(['mag', v]) },
+	presets: { options: ()=>[{ id: 'preset:pro', label: L('对标专业星图', 'Pro chart') }, { id: 'preset:reset', label: L('重置图层', 'Reset layers') }], apply: (k)=>log.push(['preset', k]) },
+});
 const fullState = (surface)=>({
 	...buildXrPanelState({ profile: profiles[0], profiles, module: 'planetarium', computing: false, surface }),
 	view: [{ id: 'view:inside', label: '站在球心', active: true }, { id: 'view:orb', label: '捧在面前' }],
@@ -27,7 +39,8 @@ const fullState = (surface)=>({
 describe('版面', ()=>{
 	const lensRow = [{ id: 'lens:s', label: '小' }, { id: 'lens:m', label: '中', active: true }, { id: 'lens:l', label: '大' }, { id: 'lens:xl', label: '特大' }];
 	const langRow = [{ id: 'lang:en', label: 'English' }, { id: 'lang:zh', label: '中文', active: true }];
-	const fullest = (tab)=>({ ...fullState(planetSurface([])), lens: lensRow, langs: langRow, tab });
+	const labelRow = [{ id: 'label:m', label: '标准' }, { id: 'label:l', label: '大', active: true }, { id: 'label:xl', label: '特大' }, { id: 'label:xxl', label: '超大' }];
+	const fullest = (tab)=>({ ...fullState(fullSurface([])), lens: lensRow, labels: labelRow, langs: langRow, tab });
 	const insideAndApart = (lay)=>{
 		lay.buttons.forEach((b)=>{
 			expect(b.x).toBeGreaterThanOrEqual(0);
@@ -44,19 +57,25 @@ describe('版面', ()=>{
 			}
 		}
 	};
-	test('最满的一版(天文馆)分四页:每页全在板内、互不重叠;各页板高一样(切页不跳);中英文都不越界', ()=>{
+	test('最满的一版(天文馆:全部图层按组分三页 + 星等 + 预设 + 名牌大小)分六页:每页全在板内、互不重叠;各页板高一样(切页不跳);中英文都不越界', ()=>{
+		const TABS = ['time', 'show', 'circles', 'marks', 'view', 'more'];
 		['zh', 'en'].forEach((lang)=>{
 			setLang(lang);
 			const heights = new Set();
-			['time', 'show', 'view', 'more'].forEach((tab)=>{
+			const seen = new Set();
+			TABS.forEach((tab)=>{
 				const lay = layoutPanel(fullest(tab));
+				lay.buttons.forEach((b)=>seen.add(b.id));
 				expect(lay.tab).toBe(tab);
-				expect(lay.tabs).toEqual(['time', 'show', 'view', 'more']);
+				expect(lay.tabs).toEqual(TABS);
 				expect(lay.overflow).toBe(false);
 				insideAndApart(lay);
 				heights.add(lay.height);
 			});
 			expect(heights.size).toBe(1);
+			// 每个图层开关都在某一页上(一个不落)
+			XR_LAYER_GROUPS.forEach((g)=>g.chips.forEach(([k])=>expect(seen.has(`toggle:${k}`)).toBe(true)));
+			['mag:4', 'mag:6.5', 'preset:pro', 'preset:reset', 'label:xxl'].forEach((id)=>expect(seen.has(id)).toBe(true));
 		});
 		setLang('zh');
 	});

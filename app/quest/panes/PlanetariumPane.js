@@ -11,12 +11,76 @@ import { L } from '../questI18n';
 import { skyStepArgs } from '../questXrBridge';
 
 const noopDispatch = ()=>{};
+// 名牌纹理按 4 倍画(补丁里的 HOROSA_LABEL_SUPERSAMPLE):头显浏览器报 dpr = 1,天文馆按 2 倍画字;
+// 沉浸里名牌按视角放大好几倍(见 labelPref),2 倍画的字放大着看发糊。名牌只在建时画,所以在本模块载入时
+// (天文馆渲染核心按需载入之前)就设好。不能在这里静态引天文馆的渲染模块:它载入时就要 window.BABYLON
+export const LABEL_SUPERSAMPLE = 4;
+if(typeof window !== 'undefined'){
+	window.HOROSA_LABEL_SUPERSAMPLE = LABEL_SUPERSAMPLE;
+}
 // 沉浸面板里的播放档与常用图层(与平面画面同名同义;更细的图层仍在平面画面里调)
 const PLAY_SPEEDS = [[0, '暂停', 'Pause'], [1, '实时', 'Real time'], [60, '60 倍', '60×'], [3600, '3600 倍', '3600×']];
-const XR_LAYERS = [
-	['stars', '恒星', 'Stars'], ['constellationLines', '星座连线', 'Constellations'], ['starNames', '星名', 'Star names'], ['milkyWay', '银河', 'Milky Way'],
-	['ground', '地面', 'Ground'], ['atmosphere', '大气', 'Atmosphere'], ['horizon', '地平', 'Horizon'], ['ecliptic', '黄道', 'Ecliptic'], ['equator', '赤道', 'Equator'], ['su28', '二十八宿', 'Lunar mansions'],
+// 沉浸面板里的图层:天文馆平面画面「图层」一栏的全部开关,分组、键与中文名同它(constants.js 的 LAYER_GROUPS,
+// 测试逐项对照;这里不能直接引那个文件:它载入时就要 window.BABYLON),英文名头显版自己给。分到面板三页:
+// 显示(场景、天体)/ 参考圈(参考圈、网格)/ 刻度(刻度标注、极点与高阶)
+export const XR_LAYER_GROUPS = [
+	{ id: 'scene', page: 'show', label: ['场景', 'Scene'], chips: [['atmosphere', '大气层', 'Atmosphere'], ['ground', '地面', 'Ground']] },
+	{ id: 'objects', page: 'show', label: ['天体', 'Objects'], chips: [
+		['stars', '恒星', 'Stars'], ['bodies', '星体', 'Planets'], ['starNames', '星名', 'Star names'], ['su28', '二十八宿', 'Lunar mansions'],
+		['su28Sectors', '宿区间', 'Mansion sectors'], ['threeEnclosures', '三垣', 'Three Enclosures'], ['beidou', '北斗', 'Big Dipper'], ['xingguan', '星官', 'Asterisms'],
+	] },
+	{ id: 'circles', page: 'circles', label: ['参考圈', 'Circles'], chips: [
+		['horizon', '地平/子午', 'Horizon'], ['equator', '天赤道', 'Equator'], ['ecliptic', '黄道', 'Ecliptic'], ['zodiacSectors', '星座区间', 'Zodiac sectors'],
+		['houses', '宫位', 'Houses'], ['galacticEquator', '银道', 'Galactic eq.'], ['constellationLines', '星座连线', 'Constellations'], ['constellationBounds', '星座边界', 'Boundaries'],
+	] },
+	{ id: 'grids', page: 'circles', label: ['网格', 'Grids'], chips: [['horizontalGrid', '地平网格', 'Alt-az'], ['equatorialGrid', '赤道网格', 'Equatorial'], ['eclipticGrid', '黄道网格', 'Ecliptic'], ['su28Grid', '宿度网格', 'Mansions']] },
+	{ id: 'scales', page: 'marks', label: ['刻度', 'Scales'], chips: [
+		['coordLabels', '坐标数字', 'Coordinates'], ['raHourScale', '赤经时标', 'RA hours'], ['eclipticDegreeScale', '黄道度标', 'Ecliptic deg.'],
+		['azimuthScale', '方位刻度', 'Azimuth'], ['altitudeScale', '高度刻度', 'Altitude'],
+	] },
+	{ id: 'poles', page: 'marks', label: ['高阶', 'More'], chips: [
+		['celestialPoles', '天极', 'Celestial poles'], ['eclipticPoles', '黄极', 'Ecliptic poles'], ['galacticPoles', '银极', 'Galactic poles'], ['milkyWay', '银河', 'Milky Way'],
+		['precessionCircle', '岁差圈', 'Precession'], ['analemma', '日行迹', 'Analemma'], ['planetTrails', '行星轨迹', 'Planet trails'],
+	] },
 ];
+// 星等上限(只管恒星层):平面画面是 1.0–6.5 的滑块,面板给几档常用的;6.5 = 全部
+export const XR_MAG_STEPS = [2, 3, 4, 5, 6, 6.5];
+
+// 沉浸里播放的逐帧来源(见 prepareForXR ②):天文馆播放的那一下要把每条线、每个名牌按新时刻重投影,
+// 图层开满(专业星图 + 星官)时一下十几毫秒,每帧都跑头显就掉到二十几帧(头显实测 3600 倍 24 帧)。
+// 按它实际花的时间隔帧跑:花得越多隔得越开(最多每 PLAY_MAX_EVERY 帧一次,90 帧的头显上每秒仍走 30 次),
+// 每帧摊到 PLAY_BUDGET_MS 上下。头显照样每帧按头的姿态画;播放时刻按墙钟算,隔帧不会让天球走慢
+// (隔几帧也远不到天文馆判「卡顿」的 100 毫秒)。图层少、一下只花一两毫秒时照旧每帧跑。
+export const PLAY_BUDGET_MS = 3;
+export const PLAY_MAX_EVERY = 3;
+export function playbackPump({ budgetMs = PLAY_BUDGET_MS, maxEvery = PLAY_MAX_EVERY, clock = null } = {}){
+	const now = clock || (()=>(typeof performance !== 'undefined' ? performance.now() : Date.now()));
+	let pending = null;
+	let cost = 0;     // 播放那一下花的毫秒(平滑过)
+	let wait = 0;     // 还要空过几帧
+	return {
+		request: (cb)=>{ pending = cb; return cb; },
+		cancel: (id)=>{ if(pending === id){ pending = null; } },
+		get every(){ return Math.min(maxEvery, Math.max(1, Math.ceil(cost / budgetMs))); },
+		tick(){
+			if(!pending){
+				return false;
+			}
+			if(wait > 0){
+				wait -= 1;
+				return false;
+			}
+			const cb = pending;
+			pending = null;
+			const t0 = now();
+			cb();
+			const dt = Math.max(0, now() - t0);
+			cost = cost > 0 ? cost * 0.7 + dt * 0.3 : dt;
+			wait = Math.min(maxEvery, Math.max(1, Math.ceil(cost / budgetMs))) - 1;
+			return true;
+		},
+	};
+}
 
 // 进沉浸前的两处准备,返回还原函数(可重复调用,只还原一次):
 // ① 平面画面停在「天球外观」:先无动画切回地表观测。沉浸是站在地面上看(地面、大气、折射都按地表口径);
@@ -51,16 +115,9 @@ export function prepareForXR(inst, scene){
 		});
 	}
 	if(inst && typeof inst.setPlaybackFrameSource === 'function' && scene && scene.onBeforeRenderObservable){
-		let pending = null;
-		const obs = scene.onBeforeRenderObservable.add(()=>{
-			const cb = pending;
-			pending = null;
-			if(cb){ cb(); }
-		});
-		inst.setPlaybackFrameSource({
-			request: (cb)=>{ pending = cb; return cb; },
-			cancel: (id)=>{ if(pending === id){ pending = null; } },
-		});
+		const pump = playbackPump();
+		const obs = scene.onBeforeRenderObservable.add(()=>pump.tick());
+		inst.setPlaybackFrameSource({ request: pump.request, cancel: pump.cancel });
 		undo.push(()=>{
 			scene.onBeforeRenderObservable.remove(obs);
 			if(!inst._isUnmounted){
@@ -124,6 +181,7 @@ function PlanetariumPane({ height, fields }, ref){
 			if(!inst){
 				return null;
 			}
+			const layerItem = ([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: !!(inst.state.layers && inst.state.layers[k]) });
 			return {
 				time: {
 					label: ()=>(inst.state.time && inst.state.time.format ? inst.state.time.format('YYYY-MM-DD HH:mm') : ''),
@@ -139,8 +197,21 @@ function PlanetariumPane({ height, fields }, ref){
 					set: (v)=>inst.changeSpeed(v),
 				},
 				toggles: {
-					list: ()=>XR_LAYERS.map(([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: !!(inst.state.layers && inst.state.layers[k]) })),
+					list: ()=>XR_LAYER_GROUPS.flatMap((g)=>g.chips).map(layerItem),
+					groups: ()=>XR_LAYER_GROUPS.map((g)=>({ page: g.page, label: L(g.label[0], g.label[1]), items: g.chips.map(layerItem) })),
 					toggle: (k)=>inst.toggleLayer(k),
+				},
+				mag: {
+					options: ()=>XR_MAG_STEPS.map((v)=>({
+						id: `mag:${v}`,
+						label: v >= 6.5 ? L('全部', 'All') : L(`${v} 等`, `≤ ${v}`),
+						active: Math.abs(Number(inst.state.magLimit) - v) < 0.05,
+					})),
+					set: (v)=>inst.changeMagLimit(v),
+				},
+				presets: {
+					options: ()=>[{ id: 'preset:pro', label: L('对标专业星图', 'Pro chart') }, { id: 'preset:reset', label: L('重置图层', 'Reset layers') }],
+					apply: (k)=>{ if(k === 'pro'){ inst.applyPreset(); }else if(k === 'reset'){ inst.resetLayers(); } },
 				},
 			};
 		},

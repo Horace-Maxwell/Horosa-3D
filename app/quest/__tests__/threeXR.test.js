@@ -56,6 +56,7 @@ import { readSticks, dz } from '../xr/xrSupport';
 import { layoutPanel, PANEL_W, PANEL_H } from '../xr/xrPanel';
 
 const noop = ()=>{};
+const XR_FRAME = {};   // 头显帧(内容测试里用不到,只要不是空)
 // jsdom 没有 2D 画布:给一份够画板用的假上下文(没列出的绘图方法一律空跑;渐变返回能 addColorStop 的对象)
 const fakeCtx = ()=>new Proxy({ measureText: (t)=>({ width: `${t}`.length * 30 }) }, {
 	get: (o, k)=>(k in o ? o[k] : ()=>({ addColorStop: noop })),
@@ -98,7 +99,8 @@ function fakeRenderer(){
 			getController(i){ if(!this.controllers[i]){ this.controllers[i] = new THREE.Group(); } return this.controllers[i]; },
 			getReferenceSpace: ()=>refSpace,
 		},
-		setAnimationLoop(fn){ this.loop = fn; },
+		// 头显的帧带 XRFrame(three 的 XR 循环交第二个参数);测试里默认交一个空帧,raw 是原样的回调
+		setAnimationLoop(fn){ this.raw = fn; this.loop = fn ? (t, f = XR_FRAME)=>fn(t, f) : null; },
 		render(){ this.renders += 1; },
 	};
 }
@@ -514,9 +516,11 @@ describe('天文馆沉浸(Babylon)', ()=>{
 	// 控制器拼出来的面板状态:应用给的 + 本地视角三键(站在地面 / 从外面看 / 复位)+ 语言一行
 	const { L, LANGS, getLang } = require('../questI18n');
 	const { lensItems } = require('../xr/lensPref');
+	const { labelItems, readLabelSize } = require('../xr/labelPref');   // eslint-disable-line global-require
 	const withLocal = (st)=>({
 		toggles: [],
 		lens: lensItems('m'),
+		labels: labelItems(readLabelSize()),   // 天文馆多一行名牌大小
 		...st,
 		view: [{ id: 'view:ground', label: L('站在地面', 'On the ground'), active: true }, { id: 'view:outside', label: L('从外面看', 'From outside'), active: false }, { id: 'view:reset', label: L('复位', 'Reset'), active: false }],
 		langs: LANGS.map((l)=>({ id: `lang:${l.id}`, label: l.label, active: getLang() === l.id })),
@@ -1332,4 +1336,28 @@ test('触觉:有震动器才震;手势(没有 gamepad)静默', ()=>{
 	expect(pulse({ hand: {} })).toBe(false);
 	expect(pulse(null)).toBe(false);
 	expect(pulse({ gamepad: { hapticActuators: [{ pulse: ()=>{ throw new Error('busy'); } }] } })).toBe(false);
+});
+
+test('只跑头显的帧:没带 XRFrame 的调用(three 挂在窗口上的那份循环,被代为推进的窗口逐帧回调带起来)什么都不做', async ()=>{
+	const scene = new THREE.Scene();
+	const camera = new THREE.PerspectiveCamera();
+	const renderer = fakeRenderer();
+	const session = fakeSession();
+	const xr = { requestSession: jest.fn(()=>Promise.resolve(session)) };
+	enterThreeXR({ renderer, scene, camera, radius: 400 }, { xr });
+	await new Promise((r)=>setTimeout(r, 0));
+	session.inputSources = [];
+	renderer.loop(1000);
+	const n = renderer.renders;
+	expect(n).toBeGreaterThan(0);
+	renderer.raw(1016);              // 窗口那份:不画、不推进
+	renderer.raw(1016, undefined);
+	expect(renderer.renders).toBe(n);
+	renderer.loop(1032);
+	expect(renderer.renders).toBeGreaterThan(n);
+	// 窗口逐帧回调照样由头显帧推进(模块的补间靠它)
+	const cb = jest.fn();
+	window.requestAnimationFrame(cb);
+	renderer.loop(1048);
+	expect(cb).toHaveBeenCalled();
 });

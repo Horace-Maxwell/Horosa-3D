@@ -15,6 +15,9 @@ import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames, nativeFramebuf
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
 import { createCompLayers, compLayersSupported, quadPoseFromMatrix, babylonToRef } from './compLayers';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
+import { readLabelSize, writeLabelSize, labelDeg, labelItems } from './labelPref';
+import { installEnabledCandidates } from './meshCandidates';
+import { cachedPick } from './paneInspect';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
@@ -63,11 +66,11 @@ const UNLOCK_TAU = 0.4;
 
 // 头显里不能像平面画面那样缩放视野拉近看字:天文馆里星名、二十八宿区间、网格度数这些小字
 // 在头显的像素密度下只有零点几度高、糊成一团。沉浸期间按名牌自带的字形高度(labelGlyphHeight)
-// 与离眼睛的距离算出视角,小于 LABEL_MIN_DEG 的放大到这么大(最多 LABEL_MAX_BOOST 倍,免得挤成一片);
-// 原来的缩放记在 base 里,退出时放回。本来就够大的不动
-export const LABEL_MIN_DEG = 0.6;
-export const LABEL_MAX_BOOST = 2;
-export function legibleLabels(meshes, eye, base){
+// 与离眼睛的距离算出视角,小于 minDeg(面板「名牌」一行选,见 labelPref;缺省 LABEL_MIN_DEG)的放大到这么大
+// (最多 LABEL_MAX_BOOST 倍:最小的刻度字也放得到「超大」档);原来的缩放记在 base 里,退出时放回。本来就够大的不动
+export const LABEL_MIN_DEG = 1.5;
+export const LABEL_MAX_BOOST = 12;
+export function legibleLabels(meshes, eye, base, minDeg = LABEL_MIN_DEG){
 	if(!eye){
 		return 0;
 	}
@@ -90,7 +93,7 @@ export function legibleLabels(meshes, eye, base){
 		}
 		const b = base.get(m);
 		const deg = Math.atan2(h * Math.abs(b.y), d) * 180 / Math.PI;
-		const k = deg > 0 && deg < LABEL_MIN_DEG ? Math.min(LABEL_MAX_BOOST, LABEL_MIN_DEG / deg) : 1;
+		const k = deg > 0 && deg < minDeg ? Math.min(LABEL_MAX_BOOST, minDeg / deg) : 1;
 		if(Math.abs(m.scaling.y - b.y * k) > 1e-9){
 			m.scaling.x = b.x * k;
 			m.scaling.y = b.y * k;
@@ -113,6 +116,23 @@ export function restoreLabels(base){
 		}catch(e){ /* 已随场景释放 */ }
 	});
 	base.clear();
+}
+
+// 放大镜的镜头按方形算投影:镜面贴图是方的,而 Babylon 的相机按「当时绑着的画面」取宽高比 ——
+// 头显实测取到的是平面画布的 708×508(1.39),镜里的天空左右被压扁约 28%。按镜头当前视场算好方形投影钉住
+export function lensSquare(B, scene, lens){
+	const cam = lens && lens.cam;
+	if(!cam || typeof cam.freezeProjectionMatrix !== 'function' || !B || !B.Matrix){
+		return false;
+	}
+	if(!lens.proj){ lens.proj = new B.Matrix(); }
+	const engine = scene && typeof scene.getEngine === 'function' ? scene.getEngine() : null;
+	const half = !!(engine && engine.isNDCHalfZRange);
+	const rh = !!(scene && scene.useRightHandedSystem);
+	const make = rh ? B.Matrix.PerspectiveFovRHToRef : B.Matrix.PerspectiveFovLHToRef;
+	make(cam.fov, 1, cam.minZ, cam.maxZ, lens.proj, true, half);
+	cam.freezeProjectionMatrix(lens.proj);
+	return true;
 }
 
 export function findPlanetariumScene(win = typeof window !== 'undefined' ? window : null){
@@ -657,9 +677,20 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			writeLensSize(key);
 			applyLensSize();
 		};
+		// 名牌大小(四档,存本机):换了当拍重算一遍,不等下一轮
+		let labelSize = readLabelSize();
+		let relabel = false;
+		const setLabelSize = (key)=>{
+			labelSize = key;
+			writeLabelSize(key);
+			relabel = true;
+		};
 		// 渐暗 / 渐亮(见 fade.js):挂在头显相机下的黑色小球,画在最上面;换模块时先渐暗再退出
 		const fade = createFade();
 		extras.push({ dispose: ()=>fade.cancel() });   // 会话被系统结束时撤掉渐暗的兜底定时器
+		// 每帧只过开着的网格(见 meshCandidates):天文馆关着的图层不再每帧每只眼过一遍
+		const candidates = installEnabledCandidates(scene);
+		if(candidates){ extras.push(candidates); }
 		const fadeMesh = createFadeMesh(B, scene, exp.camera, fade.alpha);
 		if(fadeMesh){ meshes.push(fadeMesh); }
 		const stepFade = (dt)=>{
@@ -685,10 +716,13 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				{ id: 'view:reset', label: L('复位', 'Reset'), active: false },
 			],
 			lens: ()=>lensItems(lensSize),
-			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:'),
+			labels: ()=>labelItems(labelSize),
+			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:') || id.startsWith('label:'),
 			act: (id)=>{
 				if(id.startsWith('lens:')){
 					setLensSize(id.slice(5));
+				}else if(id.startsWith('label:')){
+					setLabelSize(id.slice(6));
 				}else if(id === 'view:reset'){
 					resetView();
 				}else{
@@ -1196,6 +1230,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const aim = sp || toWorld(add(h, vscale(lens.dir, 100)));
 			lens.cam.position.set(hw.x, hw.y, hw.z);
 			lens.cam.fov = lensFov(lensFactor(lensSize)) / rs.lens;
+			lensSquare(B, scene, lens);
 			lens.cam.setTarget(new B.Vector3(aim.x, aim.y, aim.z));
 		};
 
@@ -1249,12 +1284,15 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const d = tmpRay.direction;
 			return { origin: v3(o.x, o.y, o.z), direction: norm(v3(d.x, d.y, d.z)) };
 		};
-		const aimOf = (ray)=>{
+		// 每帧瞄准走缓存(见 cachedPick;key = 哪只手),扣扳机那一下照实算
+		const pickNow = (ray)=>adapter.pick(ray) || null;
+		const pickAim = cachedPick(pickNow);
+		const aimOf = (ray, key)=>{
 			if(!ins || !ray){
 				return null;
 			}
 			try{
-				return adapter.pick(ray) || null;
+				return key === undefined ? pickNow(ray) : pickAim(ray, key);
 			}catch(e){
 				return null;
 			}
@@ -1413,7 +1451,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					return;
 				}
 				const ray = rayOf(c);
-				const t = aimOf(ray);
+				const t = aimOf(ray, c.uniqueId);
 				if(t && (!found || c === act)){
 					found = t;
 					aimedBy = c;
@@ -1603,9 +1641,10 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			}
 			updateLens(dt);
 			// 名牌放大:每隔一阵按眼睛位置重算(换时间 / 开图层后新建的名牌、人走动后距离变了都跟上)
-			if(frames % LABEL_FRAMES === 1 && headReady()){
+			if((relabel || frames % LABEL_FRAMES === 1) && headReady()){
+				relabel = false;
 				pruneLabelBase(labelBase);
-				legibleLabels(scene.meshes, eyeWorld(), labelBase);
+				legibleLabels(scene.meshes, eyeWorld(), labelBase, labelDeg(labelSize));
 			}
 			if(ctl.open && frames % REFRESH_FRAMES === 0){
 				ctl.refresh();

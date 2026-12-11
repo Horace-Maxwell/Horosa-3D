@@ -89,3 +89,45 @@ test('「此刻」:现在这一时刻,按命盘时区记钟面(不是回到命�
 	const ld = observationNow({ zone: { value: '+08:00' } }, now, '+00:00');
 	expect(ld.format('YYYY-MM-DD HH:mm:ss')).toBe('2026-12-09 04:05:06');
 });
+
+describe('沉浸里播放按花费隔帧跑(图层开满时一下十几毫秒)', ()=>{
+	// eslint-disable-next-line global-require
+	const { playbackPump, PLAY_BUDGET_MS, PLAY_MAX_EVERY } = require('../panes/PlanetariumPane');
+	const rig = (costMs)=>{
+		let t = 0;
+		const pump = playbackPump({ clock: ()=>t });
+		let runs = 0;
+		const step = ()=>{ runs += 1; t += costMs; pump.request(step); };   // 天文馆的播放:跑完排下一帧
+		pump.request(step);
+		return { pump, runs: ()=>runs };
+	};
+	test('便宜的照旧每帧跑;贵的隔帧跑,最多每 PLAY_MAX_EVERY 帧一次', ()=>{
+		const cheap = rig(1);
+		for(let i = 0; i < 30; i += 1){ cheap.pump.tick(); }
+		expect(cheap.runs()).toBe(30);
+		const mid = rig(PLAY_BUDGET_MS * 2);
+		for(let i = 0; i < 30; i += 1){ mid.pump.tick(); }
+		expect(mid.pump.every).toBe(2);
+		expect(mid.runs()).toBeGreaterThanOrEqual(15);
+		expect(mid.runs()).toBeLessThanOrEqual(16);
+		const heavy = rig(40);
+		for(let i = 0; i < 30; i += 1){ heavy.pump.tick(); }
+		expect(heavy.pump.every).toBe(PLAY_MAX_EVERY);
+		expect(heavy.runs()).toBeGreaterThanOrEqual(30 / PLAY_MAX_EVERY);
+		expect(heavy.runs()).toBeLessThanOrEqual(30 / PLAY_MAX_EVERY + 1);
+		expect(PLAY_MAX_EVERY).toBeLessThanOrEqual(3);   // 90 帧的头显上每秒至少 30 次(远不到天文馆判卡顿的 100 毫秒)
+	});
+	test('暂停(没排下一帧)/ 取消:不跑;取消别人的不碍事', ()=>{
+		const pump = playbackPump({ clock: ()=>0 });
+		const cb = jest.fn();
+		expect(pump.tick()).toBe(false);
+		const id = pump.request(cb);
+		pump.cancel(()=>{});
+		pump.cancel(id);
+		expect(pump.tick()).toBe(false);
+		expect(cb).not.toHaveBeenCalled();
+		pump.request(cb);
+		expect(pump.tick()).toBe(true);
+		expect(cb).toHaveBeenCalledTimes(1);
+	});
+});

@@ -1,16 +1,20 @@
 // 头显第二轮反馈:清晰度(原生分辨率 + 轻档注视点)、放大镜大小可调(存本机)、命盘时间按年 / 月挪(日历口径)。
-import { nativeFramebufferScale, XR_FB_SCALE_MAX, XR_FOVEATION } from '../xr/xrSupport';
+import { nativeFramebufferScale, XR_FB_SCALE_MAX, XR_RENDER_SCALE, XR_FOVEATION } from '../xr/xrSupport';
 import { LENS_SIZES, LENS_SIZE_KEY, readLensSize, writeLensSize, lensFactor, lensItems } from '../xr/lensPref';
 import { shiftProfileMonths, stepProfileTime, TIME_STEPS } from '../questProfile';
 import { STORAGE_KEY_REGISTRY } from '../../utils/storageKeyRegistry';
 import { setLang } from '../questI18n';
 
 describe('渲染清晰度', ()=>{
-	test('按头显原生分辨率渲染:取浏览器报的原生比例,封顶;取不到 / 不大于 1 / 抛错 = 1(不改)', ()=>{
+	test('超采样渲染:至少 XR_RENDER_SCALE(原生比例更高取原生),封顶;取不到 / 抛错 = 1(不改)', ()=>{
 		const L = (n)=>({ getNativeFramebufferScaleFactor: ()=>n });
-		expect(nativeFramebufferScale({}, L(1.23))).toBeCloseTo(1.23, 9);
+		expect(XR_RENDER_SCALE).toBeGreaterThan(1.2);   // 超采样:原生比例报 1(Quest 浏览器)也按这个渲染
+		expect(nativeFramebufferScale({}, L(1))).toBe(XR_RENDER_SCALE);
+		expect(nativeFramebufferScale({}, L(1.23))).toBe(XR_RENDER_SCALE);
+		expect(nativeFramebufferScale({}, L(1.8))).toBeCloseTo(1.8, 9);
 		expect(nativeFramebufferScale({}, L(4))).toBe(XR_FB_SCALE_MAX);
-		expect(nativeFramebufferScale({}, L(0.8))).toBe(1);
+		expect(nativeFramebufferScale({}, L(0.8))).toBe(XR_RENDER_SCALE);
+		expect(nativeFramebufferScale({}, L(0))).toBe(1);
 		expect(nativeFramebufferScale({}, L(NaN))).toBe(1);
 		expect(nativeFramebufferScale({}, null)).toBe(1);
 		expect(nativeFramebufferScale({}, { getNativeFramebufferScaleFactor: ()=>{ throw new Error('x'); } })).toBe(1);

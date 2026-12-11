@@ -1,7 +1,9 @@
 // 沉浸面板 ↔ 应用:面板要显示什么(时间、命盘、本模块的播放与显示项、模块)、点了按钮应用做什么。
 // 纯函数,应用把当下的状态与动作交进来(ctx),便于测试。
 //   ctx = { profile, profiles, module, computing, surface, applyProfile(p), setNow(), switchModule(key) }
-//   surface = 当前模块给的 { time?: { label(), step(amount, unit), now?() }, play?: { options(), set(v) }, toggles?: { list(), toggle(k) } }
+//   surface = 当前模块给的 { time?: { label(), step(amount, unit), now?() }, play?: { options(), set(v) },
+//     toggles?: { list(), groups?(): [{ page, label, items }], toggle(k) }, mag?: { options(), set(v) }, presets?: { options(), apply(k) } }
+//   给了 groups 的(天文馆:图层多,按组分行、分页)面板按组排,不再出一整排平铺的开关
 import { MODULES } from './questModules';
 import { TIME_STEPS, stepProfileTime, profileSummary, profileDisplayName, normalizeTime, QUEST_YEAR_MIN, QUEST_YEAR_MAX } from './questProfile';
 import { L } from './questI18n';
@@ -13,6 +15,7 @@ export function buildXrPanelState(ctx){
 	const meta = MODULES.find((m)=>m.key === module) || MODULES[0];
 	const name = profileDisplayName(profile);
 	const ownTime = surface && surface.time ? surface.time.label() : '';
+	const groups = surface && surface.toggles && typeof surface.toggles.groups === 'function' ? surface.toggles.groups() : null;
 	// 当前命盘排第一,其余按存的顺序(最近改的在前)补满
 	const list = [];
 	if(profile){
@@ -36,7 +39,10 @@ export function buildXrPanelState(ctx){
 		},
 		profiles: list,
 		play: surface && surface.play ? surface.play.options() : [],
-		toggles: surface && surface.toggles ? surface.toggles.list() : [],
+		toggleGroups: groups,
+		toggles: surface && surface.toggles && !groups ? surface.toggles.list() : [],
+		mag: surface && surface.mag ? surface.mag.options() : [],
+		presets: surface && surface.presets ? surface.presets.options() : [],
 		modules: MODULES.map((m)=>({ id: `module:${m.key}`, label: m.label, active: m.key === module })),
 	};
 }
@@ -119,6 +125,15 @@ export function runXrAction(id, ctx){
 	}
 	if(sid.startsWith('toggle:')){
 		if(surface && surface.toggles){ surface.toggles.toggle(sid.slice('toggle:'.length)); }
+		return true;
+	}
+	if(sid.startsWith('mag:')){
+		const v = Number(sid.slice('mag:'.length));
+		if(surface && surface.mag && Number.isFinite(v)){ surface.mag.set(v); }
+		return true;
+	}
+	if(sid.startsWith('preset:')){
+		if(surface && surface.presets){ surface.presets.apply(sid.slice('preset:'.length)); }
 		return true;
 	}
 	if(sid.startsWith('module:')){

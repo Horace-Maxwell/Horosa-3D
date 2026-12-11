@@ -153,12 +153,16 @@ export function pumpWindowFrames(win = (typeof window !== 'undefined' ? window :
 // 注视点渲染:关掉(0)。three.js 缺省 1.0、Quest 上即便 0.25 也会把视野外圈降分辨率 —— 指着远处星星时
 // 名牌、信息卡正好落在视线侧边那一圈,发糊最明显;这几个场景都不重,原生分辨率全幅渲染跑得动。
 // 取不到原生比例(旧浏览器、测试替身)= 1,不改。
+// 超采样:Quest 浏览器报的原生比例就是 1(每眼 1680×1760),而 Quest 3 屏幕每眼 2064×2208,
+// 镜片中央的像素密度还要再高 —— 按 1 渲染等于放大着看,远处的星名、黄道赤道的刻度字糊。
+// 至少按 XR_RENDER_SCALE 渲染(浏览器再封顶:头显实测 1.5 → 每眼 2520×2640,三个模块都稳 90 帧、显卡占用 52–65%)
+export const XR_RENDER_SCALE = 1.5;
 export const XR_FB_SCALE_MAX = 2;
 export const XR_FOVEATION = 0;
 export function nativeFramebufferScale(session, Layer = (typeof XRWebGLLayer !== 'undefined' ? XRWebGLLayer : null)){
 	try{
 		const n = Layer && typeof Layer.getNativeFramebufferScaleFactor === 'function' ? Number(Layer.getNativeFramebufferScaleFactor(session)) : NaN;
-		return Number.isFinite(n) && n > 1 ? Math.min(XR_FB_SCALE_MAX, n) : 1;
+		return Number.isFinite(n) && n > 0 ? Math.min(XR_FB_SCALE_MAX, Math.max(XR_RENDER_SCALE, n)) : 1;
 	}catch(e){
 		return 1;
 	}

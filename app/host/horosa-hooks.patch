@@ -1,5 +1,5 @@
 # 头显版对星阙公开源码的补丁:构建时由 scripts/horosa_src.sh 打到展开的源码树上(星阙仓本身不改)。
-# 内容:天文馆 / 3D 星盘 / 主限法天球给别的宿主用的拾取与详情出口,天文馆名牌纹理随字加宽,及其测试。
+# 内容:天文馆 / 3D 星盘 / 主限法天球给别的宿主用的拾取与详情出口,天文馆名牌纹理随字加宽、纹理倍数可由宿主调高,及其测试。
 # 底稿 = 仓库根 HOROSA_REF 钉住的公开提交;挪了 HOROSA_REF 打不上时,在新底稿上重做这份补丁(git apply 会指出哪一处)。
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js b/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
 index d9416d021..758bc2013 100644
@@ -443,22 +443,23 @@ index 000000000..e785bfd0b
 +});
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js
 new file mode 100644
-index 000000000..e05f968b0
+index 000000000..59e194268
 --- /dev/null
 +++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,101 @@
 +// 天文馆名牌:字比默认整幅(256 逻辑像素)宽时,整幅与牌面按同一比例加宽 —— 字不被纹理边裁掉、字高与像素密度不变;
 +// 装得下的名牌(现有中文名)尺寸与原先逐一相同。
 +describe('天文馆名牌随字加宽', ()=>{
 +	let PlanetariumRenderer;
 +	let measureW;
 +	const planes = [];
++	const ctxs = [];   // 每张画布的 2D 上下文(看画字用的字号)
 +	beforeAll(()=>{
 +		jest.resetModules();
-+		const ctx = ()=>({
++		const ctx = ()=>ctxs[ctxs.push({
 +			measureText: (t)=>({ width: measureW(t), actualBoundingBoxLeft: 0, actualBoundingBoxRight: measureW(t), actualBoundingBoxAscent: 40, actualBoundingBoxDescent: 10 }),
 +			clearRect(){}, fillRect(){}, strokeText(){}, fillText(){},
-+		});
++		}) - 1];
 +		const known = {
 +			VertexBuffer: { PositionKind: 'position' },
 +			Texture: { TRILINEAR_SAMPLINGMODE: 3 },
@@ -500,11 +501,13 @@ index 000000000..e05f968b0
 +	});
 +	afterAll(()=>{
 +		delete window.BABYLON;
++		delete window.HOROSA_LABEL_SUPERSAMPLE;
 +		document.createElement.mockRestore();
 +		jest.resetModules();
 +	});
-+	const make = (text)=>{
++	const make = (text, supersample)=>{
 +		const r = Object.create(PlanetariumRenderer.prototype);
++		if(supersample !== undefined){ window.HOROSA_LABEL_SUPERSAMPLE = supersample; }else{ delete window.HOROSA_LABEL_SUPERSAMPLE; }
 +		r.scene = {};
 +		r._labelUploads = { push: ()=>false, drop(){} };
 +		return r.createTextPlane(text, 48, '#fff', 'rgba(0,0,0,0)');
@@ -526,6 +529,23 @@ index 000000000..e05f968b0
 +		const inkLogical = 17 * 30;
 +		// 牌面宽(世界单位) / 58 = 整幅宽(逻辑像素) / 256:字所占的牌面宽 ≥ 墨迹宽对应的那一段
 +		expect(p.width()).toBeGreaterThan(58 * (inkLogical / 256) - 1e-6);
++	});
++	test('宿主要求的纹理倍数(HOROSA_LABEL_SUPERSAMPLE)比按 dpr 算的高就照它画,封顶 4;不给照旧', ()=>{
++		measureW = (t)=>t.length * 60;
++		const fontOf = ()=>ctxs.map((c)=>c.font).filter(Boolean).pop();
++		const dpr = window.devicePixelRatio || 1;
++		const base = Math.min(4, Math.max(2, Math.ceil(dpr * 2)));
++		make('黄道');
++		expect(fontOf()).toBe(`600 ${48 * base}px sans-serif`);
++		make('黄道', 4);
++		expect(fontOf()).toBe(`600 ${48 * 4}px sans-serif`);
++		make('黄道', 9);
++		expect(fontOf()).toBe(`600 ${48 * 4}px sans-serif`);
++		make('黄道', 1);   // 比按 dpr 算的低:不降
++		expect(fontOf()).toBe(`600 ${48 * base}px sans-serif`);
++		// 字在世界里的大小不随纹理倍数变
++		const p = planes[planes.length - 1];
++		expect(p.opt.height).toBeCloseTo(29, 6);
 +	});
 +});
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
@@ -568,11 +588,18 @@ index 937642c8e..895d4bd9d 100644
  		if(!this.camera || !this.scene || !this.starCatalog || !this.starCatalog.length || !this.onPick){
  			return null;
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
-index 15426ede0..6b8872adb 100644
+index 15426ede0..b3e617c46 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
 +++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
-@@ -53,16 +53,18 @@ export const rendererStarMethods = {
- 		const factor = clamp(Math.ceil(dpr * 2), 2, 4);
+@@ -50,19 +50,24 @@ export const rendererStarMethods = {
+ 		// which is what made the labels look fuzzy. The plane size below is unchanged,
+ 		// so the on-screen size of every label is identical to before — only sharper.
+ 		const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+-		const factor = clamp(Math.ceil(dpr * 2), 2, 4);
++		// 宿主可要求更高的纹理倍数(页面上的 HOROSA_LABEL_SUPERSAMPLE,建名牌前设好):头显浏览器报 dpr = 1,
++		// 而沉浸时名牌会按视角放大好几倍,按 2 倍画的字被放大着看会糊。不设 = 照旧按 dpr
++		const hostFactor = (typeof window !== 'undefined' && Number(window.HOROSA_LABEL_SUPERSAMPLE)) || 0;
++		const factor = clamp(Math.max(Math.ceil(dpr * 2), hostFactor), 2, 4);
  		const baseW = 256;
  		const baseH = 128;
 -		const texW = baseW * factor;
@@ -593,7 +620,7 @@ index 15426ede0..6b8872adb 100644
  		const planeH = 29 * scale;
  		const texName = `label-${text}-${Math.random()}`;
  		// 无底板的名牌只留字的那一块纹理(见 labelCrop.js):整幅 1024x512 一张约 2.7MB 显存,
-@@ -150,6 +152,17 @@ export const rendererStarMethods = {
+@@ -150,6 +155,17 @@ export const rendererStarMethods = {
  				setFont(measureCtx);
  				const m = measureCtx.measureText(text);
  				tw = m.width;
@@ -611,7 +638,7 @@ index 15426ede0..6b8872adb 100644
  				const crop = labelCropRect({
  					texW, texH, ty, lineWidth,
  					tx: Math.max(0, (texW - tw) / 2),
-@@ -163,7 +176,7 @@ export const rendererStarMethods = {
+@@ -163,7 +179,7 @@ export const rendererStarMethods = {
  				});
  				const want = crop ? crop.rect : FULL;
  				const fits = crop ? labelRectCovers(rect, crop.need, texW, texH) : isFullLabelRect(rect, texW, texH);
@@ -620,7 +647,7 @@ index 15426ede0..6b8872adb 100644
  			}else if(!texture){
  				bindTexture(FULL);
  			}
-@@ -451,7 +464,8 @@ export const rendererStarMethods = {
+@@ -451,7 +467,8 @@ export const rendererStarMethods = {
  			return;
  		}
  		const ground = this.viewMode === 'ground';

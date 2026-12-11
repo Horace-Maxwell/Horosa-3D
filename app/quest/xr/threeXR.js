@@ -1206,7 +1206,10 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	let alignYaw = true;      // 头位第一次测到时把天球正面转到人面前(开场与重新居中各一次)
 	let poseLive = false;     // 重新居中时位姿早已在更新:新头位多低都照实采信(只有开场那几帧的低值才可能是还没更新)
 	renderer.setAnimationLoop((t, xrFrame)=>{
-		if(ended || ending){
+		// 只跑头显的帧:three 的 setAnimationLoop 同时在窗口上挂了一份(沉浸时本不该跑),
+		// 而我们代为推进窗口逐帧回调(winFrames)会把它也推起来 —— 不拦的话每帧整套逻辑跑两遍、场景画两遍
+		// (头显实测:3D 星盘每帧多 2–3 毫秒、每秒 6 帧赶不上;放大镜跟着闪)
+		if(!xrFrame || ended || ending){
 			return;
 		}
 		const now = typeof t === 'number' ? t : performance.now();

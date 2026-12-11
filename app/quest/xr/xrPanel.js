@@ -7,13 +7,17 @@
 //     profiles: [{ id, label, active }],
 //     play: [{ id, label, active }],
 //     toggles: [{ id, label, on }],
+//     toggleGroups: [{ page: 'show' | 'circles' | 'marks', label, items: [{ id, label, on }] }] | null,
+//     mag: [{ id, label, active }], presets: [{ id, label }],
 //     view: [{ id, label, active }],
 //     lens: [{ id, label, active }],
 //     modules: [{ id, label, active }],
 //     langs: [{ id, label, active }] }
-// 分页:顶上标题行(「退出沉浸」「收起」),下面一排页签 —— 时间(当前时刻 / 往前 / 往后 / 播放 / 命盘)、显示(各图层)、
+// 分页:顶上标题行(「退出沉浸」「收起」),下面一排页签 —— 时间(当前时刻 / 往前 / 往后 / 播放 / 命盘)、显示(各图层;
+//   天文馆按组:场景、天体、星等、预设)、参考圈(参考圈、网格)、刻度(刻度标注、极点与高阶)、
 //   视角(视角 / 放大镜大小)、更多(模块 / 语言);没内容的页不出。板高取各页里最高的那页,切页时板不跳
-// 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / view:<档> / lens:<档> /
+// 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / mag:<星等> / preset:<键> /
+//   view:<档> / lens:<档> / label:<档> /
 //   module:<键> / lang:<语言> / tab:<页> / close / exit
 // 界面上的字按当前语言取(L);版面每次重排都重新取,换语言后整板重排即可
 
@@ -79,6 +83,9 @@ function rowOf(label, items, kind, extra){
 	return items && items.length ? { label, items: items.map((it)=>({ ...it, kind })), ...(extra || {}) } : null;
 }
 
+// 按组给的开关(天文馆):每组一行,行名 = 组名;只取落在这一页的组
+const groupRows = (s, page)=>(s.toggleGroups || []).filter((g)=>g.page === page).map((g)=>rowOf(g.label, g.items, 'toggle'));
+
 const isBack = (st)=>/^time:-/.test(st.id);
 const isFwd = (st)=>/^time:\+/.test(st.id);
 
@@ -95,11 +102,17 @@ export const PANEL_TABS = [
 			rowOf(L('命盘', 'Chart'), s.profiles, 'choice'),
 		],
 	},
-	{ key: 'show', label: ()=>L('显示', 'Show'), rows: (s)=>[rowOf(L('显示', 'Show'), s.toggles, 'toggle')] },
+	{
+		key: 'show',
+		label: ()=>L('显示', 'Show'),
+		rows: (s)=>[...groupRows(s, 'show'), rowOf(L('星等', 'Mag'), s.mag, 'choice'), rowOf(L('预设', 'Preset'), s.presets, 'choice'), rowOf(L('显示', 'Show'), s.toggles, 'toggle')],
+	},
+	{ key: 'circles', label: ()=>L('参考圈', 'Circles'), rows: (s)=>groupRows(s, 'circles') },
+	{ key: 'marks', label: ()=>L('刻度', 'Marks'), rows: (s)=>groupRows(s, 'marks') },
 	{
 		key: 'view',
 		label: ()=>L('视角', 'View'),
-		rows: (s)=>[rowOf(L('视角', 'View'), s.view, 'choice'), rowOf(L('放大镜', 'Magnifier'), s.lens, 'choice')],
+		rows: (s)=>[rowOf(L('视角', 'View'), s.view, 'choice'), rowOf(L('放大镜', 'Magnifier'), s.lens, 'choice'), rowOf(L('名牌', 'Labels'), s.labels, 'choice')],
 	},
 	{
 		key: 'more',
