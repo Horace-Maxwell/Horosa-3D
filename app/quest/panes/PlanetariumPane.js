@@ -5,6 +5,7 @@ import PlanetariumMain from '../../components/planetarium/PlanetariumMain';
 
 import { findPlanetariumScene } from '../xr/babylonXR';
 import { installSkyLines } from '../xr/skyLines';
+import { installLabelBundles } from '../xr/labelBundle';
 import DateTime from '../../components/comp/DateTime';
 import { clockIn } from '../questProfile';
 import { L } from '../questI18n';
@@ -138,10 +139,16 @@ export function prepareForXR(inst, scene){
 // 连线 / 网格线换成有宽度的带子、星点放大(头显里细线断成虚线、星点发糊;见 skyLines)。
 // 真进了沉浸才装(enterBabylonXR 的 onEntered):等授权、建会话那几秒平面画面还是原样;返回拆卸函数(装不上返回空操作)
 export function installXrSkyLines(inst, scene){
-	const lines = installSkyLines(typeof window !== 'undefined' ? window.BABYLON : null, scene, {
+	const B = typeof window !== 'undefined' ? window.BABYLON : null;
+	const lines = installSkyLines(B, scene, {
 		getStarMesh: ()=>(inst && inst.renderer && inst.renderer.starMesh) || null,   // 星表重建会换网格,每帧现取
 	});
-	return lines ? ()=>lines.dispose() : ()=>{};
+	// 名牌一组合成一次绘制(星官三百多个名牌,一个一个画时开着星官掉二十来帧;见 labelBundle)
+	const labels = installLabelBundles(B, scene);
+	return ()=>{
+		if(labels){ labels.dispose(); }
+		if(lines){ lines.dispose(); }
+	};
 }
 
 // 「此刻」:现在这一时刻,按当前观测时区记钟面(观测地点不变;平面上改过观测地点时跟那里的时区)。与另两个模块的「此刻」同义;

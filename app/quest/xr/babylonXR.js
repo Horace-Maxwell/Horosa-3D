@@ -70,6 +70,18 @@ const UNLOCK_TAU = 0.4;
 // (最多 LABEL_MAX_BOOST 倍:最小的刻度字也放得到「超大」档);原来的缩放记在 base 里,退出时放回。本来就够大的不动
 export const LABEL_MIN_DEG = 1.5;
 export const LABEL_MAX_BOOST = 12;
+// 名牌中心的世界位置:按父节点矩阵换算,不调 getAbsolutePosition —— 名牌朝着人转,那个会把整个世界矩阵(含朝向)重算一遍,
+// 三四百个名牌每隔 LABEL_FRAMES 帧就是几毫秒;沉浸里藏起来的源名牌(图集代画)也不再有人替它算
+function labelWorldPos(m){
+	const par = m.parent;
+	const w = par && typeof par.getWorldMatrix === 'function' ? par.getWorldMatrix() : null;
+	const p = m.position;
+	if(w && w.m && p){
+		const a = w.m;
+		return { x: p.x * a[0] + p.y * a[4] + p.z * a[8] + a[12], y: p.x * a[1] + p.y * a[5] + p.z * a[9] + a[13], z: p.x * a[2] + p.y * a[6] + p.z * a[10] + a[14] };
+	}
+	return typeof m.getAbsolutePosition === 'function' ? m.getAbsolutePosition() : p;
+}
 export function legibleLabels(meshes, eye, base, minDeg = LABEL_MIN_DEG){
 	if(!eye){
 		return 0;
@@ -80,7 +92,7 @@ export function legibleLabels(meshes, eye, base, minDeg = LABEL_MIN_DEG){
 		if(!(h > 0) || !m.scaling || (m.isDisposed && m.isDisposed())){
 			return;
 		}
-		const p = typeof m.getAbsolutePosition === 'function' ? m.getAbsolutePosition() : m.position;
+		const p = labelWorldPos(m);
 		if(!p){
 			return;
 		}
