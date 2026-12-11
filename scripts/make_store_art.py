@@ -47,6 +47,21 @@ def icon(size):
     return im.crop(bbox).resize((size, size), Image.LANCZOS)
 
 
+def flat_icon(size):
+    src = icon(size * 2)
+    lum = src.convert('L')
+    # 只留亮色图案(月牙与圆点);圆角外框的暗色斜面与透明角都不要
+    mask = Image.composite(lum.point(lambda v: max(0, min(255, (v - 120) * 4))), Image.new('L', src.size, 0), src.getchannel('A'))
+    # 外框斜面的高光细线也会过阈值:离边 11% 以内一律不取(图案本身在 15%–85% 之间)
+    edge = int(src.width * 0.11)
+    keep = Image.new('L', src.size, 0)
+    ImageDraw.Draw(keep).rectangle((edge, edge, src.width - edge, src.height - edge), fill=255)
+    mask = Image.composite(mask, keep, keep)
+    out = Image.new('RGB', src.size, BG)
+    out.paste(src.convert('RGB'), (0, 0), mask)
+    return out.resize((size, size), Image.LANCZOS)
+
+
 def base(w, h):
     im = Image.new('RGB', (w, h), BG)
     glow = Image.new('L', (w, h), 0)
@@ -111,7 +126,30 @@ def main():
     title_block(im, int(w * 0.1), h * 0.5, 1.1)
     im.save(out / 'hero-3000x900.png')
 
-    icon(512).save(out / 'icon-512.png')
+    # 竖版封面 1008×1440(Meta 资产指南):球体在上、标题落在中下的安全带里
+    w, h = 1008, 1440
+    im = base(w, h)
+    place_sphere(im, sph, w * 0.5, h * 0.4, int(w * 0.72))
+    shade = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(shade).rectangle((0, h * 0.58, w, h * 0.76), fill=BG + (235,))
+    im = Image.alpha_composite(im.convert('RGBA'), shade.filter(ImageFilter.GaussianBlur(24))).convert('RGB')
+    title_block(im, w / 2, h * 0.66, 0.7, align='center')
+    im.save(out / 'cover-portrait-1008x1440.png')
+
+    # 商店图标要求 24 位、实心、直角:把圆角图标里的亮色图案取出来,铺到整块深色方底上
+    for size in (512, 1024):
+        flat_icon(size).save(out / f'icon-{size}.png')
+    # 商店截图:场景版(store_scene_shots.mjs 出在 <输出>/scene/),统一 2560×1440、24 位;不是 16:9 的等比缩放后补黑边
+    scene, shots_out = out / 'scene', out / 'screenshots'
+    if scene.is_dir():
+        shots_out.mkdir(exist_ok=True)
+        for p in sorted(scene.glob('0*.png')):
+            im = Image.open(p).convert('RGB')
+            k = min(2560 / im.width, 1440 / im.height)
+            im = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS)
+            canvas = Image.new('RGB', (2560, 1440), (0, 0, 0))
+            canvas.paste(im, ((2560 - im.width) // 2, (1440 - im.height) // 2))
+            canvas.save(shots_out / p.name)
     print(json.dumps({'out': str(out), 'files': sorted(p.name for p in out.glob('*.png'))}, ensure_ascii=False))
 
 

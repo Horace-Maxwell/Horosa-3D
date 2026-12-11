@@ -1,5 +1,5 @@
 # 头显版对星阙公开源码的补丁:构建时由 scripts/horosa_src.sh 打到展开的源码树上(星阙仓本身不改)。
-# 内容:天文馆 / 3D 星盘 / 主限法天球给别的宿主用的拾取与详情出口,天文馆名牌纹理随字加宽、纹理倍数可由宿主调高,及其测试。
+# 内容:天文馆 / 3D 星盘 / 主限法天球给别的宿主用的拾取与详情出口,天文馆名牌纹理随字加宽、纹理倍数可由宿主调高,换盘 / 改时刻后恒星补投影不定行星外推基线,及其测试。
 # 底稿 = 仓库根 HOROSA_REF 钉住的公开提交;挪了 HOROSA_REF 打不上时,在新底稿上重做这份补丁(git apply 会指出哪一处)。
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js b/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
 index d9416d021..758bc2013 100644
@@ -548,6 +548,78 @@ index 000000000..59e194268
 +		expect(p.opt.height).toBeCloseTo(29, 6);
 +	});
 +});
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumReprojectBaseline.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumReprojectBaseline.test.js
+new file mode 100644
+index 000000000..4e3bce466
+--- /dev/null
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumReprojectBaseline.test.js
+@@ -0,0 +1,66 @@
++// 天文馆开着时换盘 / 改时刻:整场回包落地时 updateData 先置空行星外推基线(_calibJd),星表条数没变就走恒星快路径,
++// 在 updateData 里同步按「上次显示时刻」补投影一次(reprojectStarsToDisplayTime)。这次补投影不能把基线定成旧时刻,
++// 否则随后按新显示时刻的投影把日月行星按「旧 → 新」整段再外推一遍(示例盘 2024-04-08 21:30 开着天文馆换上去:
++// 太阳被推差几百度,夜里画成白昼,要点「回到命盘时间」才对)。
++const OLD_JD = 2461386.125;   // 换盘前天文馆显示的时刻(打开时的「现在」)
++const NEW_JD = 2460409.0625;  // 新命盘时刻
++
++let rendererStarMethods;
++
++beforeAll(()=>{
++	jest.resetModules();
++	window.BABYLON = new Proxy({}, { get(target, key){ if(!(key in target)){ target[key] = function Stub(){}; } return target[key]; } });
++	({ rendererStarMethods } = require('../babylon/rendererStars'));
++});
++
++afterAll(()=>{
++	delete window.BABYLON;
++	jest.resetModules();
++});
++
++// 与 rendererProjection.updateProjectedTime 同口径的最小替身:记下显示时刻;基线待定时以本次时刻为基线;返回本次外推跨度
++function makeRenderer(calibJd){
++	const r = Object.assign({}, rendererStarMethods);
++	r.scene = {};
++	r.disposed = false;
++	r._calibJd = calibJd;
++	r._lastProjectedTime = { jdn: OLD_JD };
++	r._lastProjectedFields = {};
++	r.spans = [];
++	r.updateProjectedTime = function updateProjectedTime(time, fields){
++		this._lastProjectedTime = time;
++		this._lastProjectedFields = fields;
++		if(this._calibJd === undefined || this._calibJd === null){ this._calibJd = time.jdn; }
++		this.spans.push(time.jdn - this._calibJd);
++	};
++	return r;
++}
++
++describe('恒星补投影不定外推基线', ()=>{
++	test('基线刚被整场复位:补投影后仍待定,随后按新时刻的投影外推跨度为 0', ()=>{
++		const r = makeRenderer(null);
++		r.reprojectStarsToDisplayTime();
++		expect(r.spans).toEqual([0]);          // 补投影本身照常做了(恒星摆到上次显示时刻)
++		expect(r._calibJd).toBeNull();         // 但基线没被定成旧时刻
++		r.updateProjectedTime({ jdn: NEW_JD }, {});
++		expect(r._calibJd).toBe(NEW_JD);
++		expect(r.spans[1]).toBe(0);            // 新时刻的真值不再被外推
++	});
++
++	test('基线已定(播放中 / 平时重建星云):补投影不动它', ()=>{
++		const r = makeRenderer(OLD_JD - 0.01);
++		r.reprojectStarsToDisplayTime();
++		expect(r._calibJd).toBe(OLD_JD - 0.01);
++	});
++
++	test('还没投影过(开场)/ 已释放:不投影、不碰基线', ()=>{
++		const fresh = makeRenderer(null);
++		fresh._lastProjectedTime = null;
++		fresh.reprojectStarsToDisplayTime();
++		expect(fresh.spans).toEqual([]);
++		const gone = makeRenderer(null);
++		gone.disposed = true;
++		gone.reprojectStarsToDisplayTime();
++		expect(gone.spans).toEqual([]);
++	});
++});
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
 index 937642c8e..895d4bd9d 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
@@ -588,7 +660,7 @@ index 937642c8e..895d4bd9d 100644
  		if(!this.camera || !this.scene || !this.starCatalog || !this.starCatalog.length || !this.onPick){
  			return null;
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
-index 15426ede0..b3e617c46 100644
+index 15426ede0..a7f63814a 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
 +++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
 @@ -50,19 +50,24 @@ export const rendererStarMethods = {
@@ -647,7 +719,25 @@ index 15426ede0..b3e617c46 100644
  			}else if(!texture){
  				bindTexture(FULL);
  			}
-@@ -451,7 +467,8 @@ export const rendererStarMethods = {
+@@ -281,9 +297,17 @@ export const rendererStarMethods = {
+ 		if(!this._lastProjectedTime || this.disposed || !this.scene){
+ 			return;
+ 		}
++		// 外推基线刚被整场数据复位(updateData 置 _calibJd = null)时,这次按「上次显示时刻」补投影不能顺手把基线定下:
++		// 整场回包里的日月行星是新时刻的真值,基线得由随后按新显示时刻的那次投影来定。否则换盘 / 改时刻后(星表条数不变,
++		// 走快路径,在 updateData 里同步调到这里)基线被定成旧时刻,新时刻的投影把行星按「旧 → 新」整段再外推一遍,
++		// 太阳差出几百度、昼夜跟着错(换盘时天文馆开着:示例 21:30 的夜空画成白天),要点「回到命盘时间」才对。
++		const baselinePending = this._calibJd === null || this._calibJd === undefined;
+ 		try{
+ 			this.updateProjectedTime(this._lastProjectedTime, this._lastProjectedFields);
+ 		}catch(e){ /* 投影失败不影响建云 */ }
++		if(baselinePending){
++			this._calibJd = null;
++		}
+ 	},
+ 
+ 	// 只重建某一组(不走整场清场)时,把这组网格在拾取 / 重投影 / 跟随 / 天体表里的登记一并摘掉;
+@@ -451,7 +475,8 @@ export const rendererStarMethods = {
  			return;
  		}
  		const ground = this.viewMode === 'ground';

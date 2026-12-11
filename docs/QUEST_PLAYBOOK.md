@@ -31,7 +31,7 @@
 |---|---|
 | `config/quest_release.json` | 头显版版本号、Pyodide 版本、依赖 wheel、源码目录、数据取舍、星历文件(**单一出处**) |
 | `engine/` | `worker.mjs` 引擎线程 · `py/horosa_engine.py` 入口 · `py/cherrypy/` 替身(计算服务只用到 `cherrypy.request.json` 等少数属性)· `build_engine.py` 打包 · `verify/` 对拍验收 · `toolchain/README.md` 运行时与 wheel 来历 + sha256 |
-| `scripts/` | `build_quest.sh` 一键构建 · `assemble_site.py` 组装站点 · `make_icons.py` 图标(取自现有应用图标)· `serve_site.py` 本机预览 · `site_check.mjs` 无头验收 · `quest_cdp.mjs` 头显远程调试 · `store_shots.mjs` / `make_store_art.py` / `store_assets.sh` 商店素材 · `package_store.sh` 打包前自检 |
+| `scripts/` | `build_quest.sh` 一键构建 · `assemble_site.py` 组装站点 · `make_icons.py` 图标(取自现有应用图标)· `serve_site.py` 本机预览 · `site_check.mjs` 无头验收 · `quest_cdp.mjs` 头显远程调试 · `store_shots.mjs`(带界面)/ `store_scene_shots.mjs`(商店截图:只拍 3D 场景,头显自带截图只有 1440×1440)/ `make_store_art.py` / `store_assets.sh` 商店素材 · `package_store.sh` 打包前自检 |
 | `site/` | 离线缓存模板 `sw.template.js` · 隐私政策 `privacy.html` · 图标源图 `icon-source.png` |
 | `store/listing.md` | 商店文案(中英)与后台勾选建议 |
 | `build/` | 构建产物(站点 / 商店素材 / 引擎包 / `horosa-src` 主仓源码展开树;不入库) |
@@ -150,7 +150,7 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 |---|---|
 | 商店文案(中英)、后台勾选建议 | `store/listing.md` |
 | 隐私政策 | `site/privacy.html`,随站点发布在 `<站点>/privacy.html` |
-| 截图 / 封面 / 头图 / 图标 | `bash scripts/store_assets.sh <playwright-core 目录> <chrome-headless-shell>` → `build/store/`(截图用固定示例盘,每次一样) |
+| 截图 / 封面 / 头图 / 图标 | `bash scripts/store_assets.sh <playwright-core 目录> <chrome-headless-shell>` → `build/store/`(截图用固定示例盘,每次一样;商店上传 `screenshots/` 五张场景图,横 / 方 / 竖封面 2560×1440 / 1440×1440 / 1008×1440,图标 24 位实心直角) |
 | 应用内法律声明 | 顶栏「关于」:AGPL 声明、许可全文、第三方组件 |
 | 打包前自检 | `bash scripts/package_store.sh <站点 https 地址/>` |
 

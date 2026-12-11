@@ -37,7 +37,7 @@ Planetarium: pick any date, time and place between 1200 and 2999 and see the rea
 
 Primary-direction sphere: primary directions drawn on the sphere, with a 0 to 100 year timeline you can step through; direct and converse at a glance.
 
-Immersive first: the app opens with you standing on the ground at the centre of the sky. To change the time, switch charts or toggle constellation lines and the lunar mansions, point at the "调整" (Adjust) tab below your line of sight (or press B / Y); the panel floats low so it never blocks the sky. Works with controllers or hand tracking: pull the trigger or pinch to select.
+Immersive first: the app opens with you standing on the ground at the centre of the sky. To change the time, switch charts or toggle constellation lines and the lunar mansions, point at the "Menu" tab below your line of sight (or press B / Y); the panel floats low so it never blocks the sky. Works with controllers or hand tracking: pull the trigger or pinch to select.
 
 Everything is computed on the headset: no account, no network, no uploads. Charts stay on this headset; up to 200 can be saved.
 
