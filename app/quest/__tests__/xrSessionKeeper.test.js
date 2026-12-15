@@ -316,3 +316,45 @@ describe('换模块时交还旧模块的显卡上下文', ()=>{
 		expect(loseContextOf({ getExtension: ()=>ext, isContextLost: ()=>true })).toBe(false);
 	});
 });
+
+describe('接手启动脚本开好的会话', ()=>{
+	test('停着等第一个引擎:交出同一个会话、不另外申请;加载画面交给新引擎后自己停;没有等待上限', async ()=>{
+		const s = fakeSession();
+		const xr = { requestSession: jest.fn(), isSessionSupported: ()=>Promise.resolve(true) };
+		const tm = timers();
+		const k = createSessionKeeper({ xr, doc: null, ...tm });
+		const painter = { ready: Promise.resolve(), release: jest.fn(), stop: jest.fn() };
+		expect(k.adopt(s, painter)).toBe(true);
+		expect(k.state).toBe('parked');
+		expect(tm.list).toHaveLength(0);
+		expect(k.adopt(fakeSession(), painter)).toBe(false);
+		const got = await k.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
+		expect(got).toBe(s);
+		expect(xr.requestSession).not.toHaveBeenCalled();
+		expect(isRelayedSession(s)).toBe(true);   // 手柄要补认
+		expect(painter.release).toHaveBeenCalledTimes(1);
+		expect(k.state).toBe('live');
+	});
+	test('加载中会话被系统结束:停画、通知应用;换模块时用同一种加载画面', async ()=>{
+		const s = fakeSession();
+		const onLost = jest.fn();
+		const painter = { ready: Promise.resolve(), release: jest.fn(), stop: jest.fn() };
+		const k = createSessionKeeper({ xr: {}, doc: null, ...timers(), onLost });
+		k.adopt(s, painter);
+		s.end();
+		expect(onLost).toHaveBeenCalledTimes(1);
+		expect(painter.stop).toHaveBeenCalledTimes(1);
+		expect(k.state).toBe('none');
+
+		const makePainter = jest.fn(()=>({ ready: Promise.resolve(), release: jest.fn(), stop: jest.fn() }));
+		const live = await liveKeeper({ makePainter });
+		live.k.park();
+		await live.got.end();
+		expect(makePainter).toHaveBeenCalledTimes(1);
+		expect(makePainter.mock.calls[0][0]).toBe(live.s);
+		expect(live.s.ended).toBe(0);
+		// 交给它的逐帧回调不记进引擎的租期(新引擎接手后它还要接着画)
+		makePainter.mock.calls[0][1].raf(()=>{});
+		expect(live.s.rafs.size).toBe(1);
+	});
+});

@@ -3,3 +3,14 @@
 # 构建时叠层生成的发行配置副本(单一出处是 config/quest_release.json)
 /app/quest/quest_release.json
 /app/dist-quest/
+
+# 公开仓 Horosa-3D 的本地检出(scripts/export_public.sh 导出到这里,用户自己在里面 push)
+/public/
+# 商店打包工程(bubblewrap):签名密钥 android.keystore 与安装包,永不入库
+/twa/
+*.keystore
+*.jks
+*.apk
+*.aab
+*.idsig
+.DS_Store

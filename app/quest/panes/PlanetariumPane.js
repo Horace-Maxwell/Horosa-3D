@@ -6,6 +6,7 @@ import PlanetariumMain from '../../components/planetarium/PlanetariumMain';
 import { findPlanetariumScene } from '../xr/babylonXR';
 import { installSkyLines } from '../xr/skyLines';
 import { installLabelBundles } from '../xr/labelBundle';
+import { installSkyTurn } from '../xr/skyTurn';
 import DateTime from '../../components/comp/DateTime';
 import { clockIn } from '../questProfile';
 import { L } from '../questI18n';
@@ -47,40 +48,43 @@ export const XR_LAYER_GROUPS = [
 // 星等上限(只管恒星层):平面画面是 1.0–6.5 的滑块,面板给几档常用的;6.5 = 全部
 export const XR_MAG_STEPS = [2, 3, 4, 5, 6, 6.5];
 
-// 沉浸里播放的逐帧来源(见 prepareForXR ②):天文馆播放的那一下要把每条线、每个名牌按新时刻重投影,
-// 图层开满(专业星图 + 星官)时一下十几毫秒,每帧都跑头显就掉到二十几帧(头显实测 3600 倍 24 帧)。
-// 按它实际花的时间隔帧跑:花得越多隔得越开(最多每 PLAY_MAX_EVERY 帧一次,90 帧的头显上每秒仍走 30 次),
-// 每帧摊到 PLAY_BUDGET_MS 上下。头显照样每帧按头的姿态画;播放时刻按墙钟算,隔帧不会让天球走慢
-// (隔几帧也远不到天文馆判「卡顿」的 100 毫秒)。图层少、一下只花一两毫秒时照旧每帧跑。
-export const PLAY_BUDGET_MS = 3;
-export const PLAY_MAX_EVERY = 3;
-export function playbackPump({ budgetMs = PLAY_BUDGET_MS, maxEvery = PLAY_MAX_EVERY, clock = null } = {}){
-	const now = clock || (()=>(typeof performance !== 'undefined' ? performance.now() : Date.now()));
+// 沉浸里播放的逐帧来源(见 prepareForXR ②):每帧跑一次天文馆播放的那一下。那一下里的整套重投影很重,
+// 由 skyTurn 隔一阵做一次、其余各帧只转整片天空(见 xr/skyTurn.js),所以这里不必隔帧。
+// 天文馆播放时每 120 毫秒把时刻写进页面状态,整个平面页面跟着重画一遍 —— 头显里看不见,只占主线程:
+// 沉浸时改成每 PLAY_STATE_MS 一次(面板上的时刻直接读最后一帧的,见 xrSurface.time),渲染耗时那一项不写。
+export const PLAY_STATE_MS = 1000;
+export function playbackPump({ run = (f)=>f() } = {}){
 	let pending = null;
-	let cost = 0;     // 播放那一下花的毫秒(平滑过)
-	let wait = 0;     // 还要空过几帧
 	return {
 		request: (cb)=>{ pending = cb; return cb; },
 		cancel: (id)=>{ if(pending === id){ pending = null; } },
-		get every(){ return Math.min(maxEvery, Math.max(1, Math.ceil(cost / budgetMs))); },
 		tick(){
 			if(!pending){
 				return false;
 			}
-			if(wait > 0){
-				wait -= 1;
-				return false;
-			}
 			const cb = pending;
 			pending = null;
-			const t0 = now();
-			cb();
-			const dt = Math.max(0, now() - t0);
-			cost = cost > 0 ? cost * 0.7 + dt * 0.3 : dt;
-			wait = Math.min(maxEvery, Math.max(1, Math.ceil(cost / budgetMs))) - 1;
+			run(cb);
 			return true;
 		},
 	};
+}
+// 播放的那一下之前:没到时候就把天文馆「上次写状态的时刻」推到现在,它这一帧就不写
+export function holdPlaybackState(inst, memo, now){
+	if(!inst.playbackAnchorMs){
+		return;
+	}
+	inst.playbackLastMetricMs = now;
+	if(memo.anchor !== inst.playbackAnchorTime){   // 新开播 / 换速度:从头算
+		memo.anchor = inst.playbackAnchorTime;
+		memo.at = now;
+	}
+	if(now - memo.at >= PLAY_STATE_MS){
+		memo.at = now;
+		inst.playbackLastStateMs = 0;
+	}else{
+		inst.playbackLastStateMs = now;
+	}
 }
 
 // 进沉浸前的两处准备,返回还原函数(可重复调用,只还原一次):
@@ -116,11 +120,29 @@ export function prepareForXR(inst, scene){
 		});
 	}
 	if(inst && typeof inst.setPlaybackFrameSource === 'function' && scene && scene.onBeforeRenderObservable){
-		const pump = playbackPump();
-		const obs = scene.onBeforeRenderObservable.add(()=>pump.tick());
+		let turn = null;
+		let turnOf = null;
+		const memo = {};
+		// 一进沉浸就装、每帧先分好哪些随天转(赶在连线与名牌合并之前,见 skyTurn);渲染器换了(页面重建画布)给新的装上
+		const ensureTurn = ()=>{
+			if(turnOf !== inst.renderer){
+				if(turn){ turn.dispose(); }
+				turnOf = inst.renderer;
+				turn = installSkyTurn(typeof window !== 'undefined' ? window.BABYLON : null, turnOf);
+			}else if(turn){ turn.sync(); }
+		};
+		ensureTurn();
+		const pump = playbackPump({
+			run: (frame)=>{
+				holdPlaybackState(inst, memo, typeof performance !== 'undefined' ? performance.now() : Date.now());
+				if(turn){ turn.playing(frame); }else{ frame(); }
+			},
+		});
+		const obs = scene.onBeforeRenderObservable.add(()=>{ ensureTurn(); pump.tick(); });
 		inst.setPlaybackFrameSource({ request: pump.request, cancel: pump.cancel });
 		undo.push(()=>{
 			scene.onBeforeRenderObservable.remove(obs);
+			if(turn){ try{ turn.dispose(); }catch(e){ /* 已随场景释放 */ } turn = null; }
 			if(!inst._isUnmounted){
 				inst.setPlaybackFrameSource(null);   // 播放中就从最后一帧接着用浏览器逐帧播
 			}
@@ -191,7 +213,10 @@ function PlanetariumPane({ height, fields }, ref){
 			const layerItem = ([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: !!(inst.state.layers && inst.state.layers[k]) });
 			return {
 				time: {
-					label: ()=>(inst.state.time && inst.state.time.format ? inst.state.time.format('YYYY-MM-DD HH:mm') : ''),
+					label: ()=>{
+						const t = inst.playbackLastFrameTime || inst.state.time;   // 播放中页面状态里的时刻落后(见 holdPlaybackState)
+						return t && t.format ? t.format('YYYY-MM-DD HH:mm') : '';
+					},
 					step: (amount, unit)=>{
 						// 从画面上的那一刻起算(播放中是最后一帧,与宿主 stepTime 同)
 						const args = skyStepArgs(inst.playbackLastFrameTime || inst.state.time, amount, unit);

@@ -11,7 +11,8 @@
 // 天文馆的公告板名牌 / 星点按相机矩阵朝向,会跟着放大上千倍、糊满视野。面板等挂在 rig 下的 ui 节点(带同样的缩放),照旧按米摆
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
-import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
+import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames } from './xrSupport';
+import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
 import { createCompLayers, compLayersSupported, quadPoseFromMatrix, babylonToRef } from './compLayers';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
@@ -356,7 +357,7 @@ function enableProjectionLayers(B, xr){
 			projectionLayerInit: {
 				get scaleFactor(){
 					const sm = xr.baseExperience.sessionManager;
-					return nativeFramebufferScale(sm && sm.session);
+					return renderScaleFor(sm && sm.session);
 				},
 			},
 		}, true, false);
@@ -409,7 +410,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			...outputCanvasOptions.canvasOptions,
 			get framebufferScaleFactor(){
 				const sm = xr && xr.baseExperience && xr.baseExperience.sessionManager;
-				return nativeFramebufferScale(sm && sm.session);
+				return renderScaleFor(sm && sm.session);
 			},
 		};
 	}
@@ -513,11 +514,15 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 	}
 	// 注视点渲染压到轻档(见 XR_FOVEATION):信息卡、星名在视线侧边也清楚;浏览器不支持就照旧。
 	// 走投影层时会话管理器的设置项只认 baseLayer(此时没有),直接设在投影层上
-	try{ exp.sessionManager.fixedFoveation = XR_FOVEATION; }catch(e){ /* 不支持 */ }
-	try{
-		const proj = projectionLayerOf(B, exp);
-		if(proj && 'fixedFoveation' in proj){ proj.fixedFoveation = XR_FOVEATION; }
-	}catch(e){ /* 不支持 */ }
+	// 力度由帧率保底定(见 quality.js):跑得动 = 0(全幅清楚),掉帧才加
+	const quality = createQualityGovernor({
+		session: exp.sessionManager.session,
+		setFoveation: (v)=>{
+			try{ exp.sessionManager.fixedFoveation = v; }catch(e){ /* 不支持 */ }
+			const proj = projectionLayerOf(B, exp);
+			if(proj && 'fixedFoveation' in proj){ proj.fixedFoveation = v; }
+		},
+	});
 	// 会话已建好:调用方此时才换沉浸专用的画法(天文馆的带子连线等),等授权那段平面画面不受影响
 	if(onEntered){
 		try{ onEntered(); }catch(e){ /* 换不上就照旧画 */ }
@@ -1564,6 +1569,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		return exp.sessionManager.onXRFrameObservable.add((xrFrame)=>{
 			frames += 1;
 			if(winFrames){ winFrames.tick(performance.now()); }
+			quality.frame(performance.now(), xrFrame, sm.referenceSpace);
 			pruneHovers();
 			if(panelBlind && headReady() && panelMesh.isEnabled()){
 				panelYaw = headYaw();   // 位姿没到时读到的朝向也不作数:连朝向一起按真头位重摆

@@ -16,6 +16,7 @@
 //   xr            给引擎用的「xr」:requestSession 停着的会话就交出,否则真申请(功能取并集)
 //   park()        换模块:下一次 end() 改为交还(会话不结束);当前没有会话返回 false
 //   unpark()      取消上面这一步(退出没走成时)
+//   adopt(session, painter)  接手启动脚本开好的会话(见 site/xr-boot.js):当作停着的,等第一个模块的引擎来要
 //   endForReal()  真的结束会话(应用卸载 / 新模块载入失败 / 等太久)
 //   state         'none' | 'live' | 'parked'
 //   session
@@ -263,6 +264,7 @@ export function createSessionKeeper({
 	clearTimer = (t)=>clearTimeout(t),
 	onLost = null,       // 停着(换模块加载中)时会话被系统结束了(按系统键退出等)
 	onTimeout = null,    // 停太久没人接手,已真结束
+	makePainter = null,  // 加载画面的画法(启动脚本那份:星空 + 进度牌);没有就画三个加载点
 } = {}){
 	let state = 'none';
 	let session = null;
@@ -277,6 +279,19 @@ export function createSessionKeeper({
 	const stopPainter = ()=>{ if(painter){ const p = painter; painter = null; p.stop(); } };
 	const releasePainter = ()=>{ if(painter){ const p = painter; painter = null; p.release(); } };
 	const newLease = ()=>({ listeners: [], rafs: new Set() });
+
+	const newPainter = (s)=>{
+		if(typeof makePainter === 'function'){
+			try{
+				return makePainter(s, {
+					setTimer,
+					raf: (f)=>XRSessionProtoCall(s, 'requestAnimationFrame', f),
+					caf: (id)=>XRSessionProtoCall(s, 'cancelAnimationFrame', id),
+				});
+			}catch(e){ /* 画不了:退回加载点 */ }
+		}
+		return createPainter(s, { doc, Layer, Binding, setTimer });
+	};
 
 	// 撤掉一个租期里旧引擎剩下的监听与逐帧回调
 	const revoke = (L)=>{
@@ -307,7 +322,7 @@ export function createSessionKeeper({
 		lease = null;
 		const s = session;
 		stopPainter();
-		painter = createPainter(s, { doc, Layer, Binding, setTimer });
+		painter = newPainter(s);
 		await painter.ready;
 		if(session !== s){
 			return;   // 等图层的时候会话被系统结束了(真的结束事件已派发给所有监听)
@@ -422,6 +437,18 @@ export function createSessionKeeper({
 		},
 		unpark(){
 			parkArmed = false;
+		},
+		// 启动脚本已经开好会话、正画着加载画面:接过来停着。首次打开要下载几十兆,不设等待上限(加载画面上写着进度)
+		adopt(s, p = null){
+			if(state !== 'none' || requesting || !s){
+				return false;
+			}
+			session = s;
+			install(s);
+			lease = null;
+			painter = p;
+			state = 'parked';
+			return true;
 		},
 		endForReal(){
 			parkArmed = false;

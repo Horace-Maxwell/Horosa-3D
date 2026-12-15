@@ -387,6 +387,7 @@ export function installSkyLines(B, scene, { getStarMesh = null, widthDeg = LINE_
 	scene.meshes.slice().forEach(adopt);
 	const addObs = scene.onNewMeshAddedObservable ? scene.onNewMeshAddedObservable.add((m)=>{ if(m instanceof B.LinesMesh){ pending.add(m); } }) : null;
 
+	const moved = [];
 	const pointWas = new Map();   // 星点材质 → 原来的点大小
 	const frameObs = scene.onBeforeRenderObservable.add(()=>{
 		if(pending.size){
@@ -402,9 +403,11 @@ export function installSkyLines(B, scene, { getStarMesh = null, widthDeg = LINE_
 			if(!b.parent.isEnabled()){
 				return;
 			}
-			b.members.forEach((e)=>{ if(look(e)){ b.dirty = true; } });
+			b.members.forEach((e)=>{ if(e.src.parent !== b.parent){ moved.push(e.src); }else if(look(e)){ b.dirty = true; } });
 			if(b.dirty){ rebuildBundle(b); }
 		});
+		// 线换了父节点(播放时把随天转的与固定的分开,见 skyTurn):按新父节点重新合并
+		if(moved.length){ moved.splice(0).map((m)=>{ drop(m); return m; }).forEach((m)=>{ if(!adopt(m)){ pending.add(m); } }); }
 		entries.forEach((e)=>{
 			// 关着的图层不重算不照抄:dirty 留着,开回来那一帧补上
 			if(e.bundle || !e.src.isEnabled()){

@@ -13,7 +13,8 @@
 // 走进捧在面前的球里(头进到球内):自动换成站在球心。
 // 头显里看得清(模块交 target.legible 时):1 像素的细线换成按像素定宽的粗线、淡线托亮、小字放大。
 import * as THREE from 'three';
-import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, nativeFramebufferScale, XR_FOVEATION } from './xrSupport';
+import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, XR_FOVEATION } from './xrSupport';
+import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
 import { createCompLayers, compLayersSupported, quadPoseFromMatrix } from './compLayers';
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
@@ -1102,7 +1103,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		renderer.xr.enabled = true;
 		renderer.xr.setReferenceSpaceType('local-floor');
 		// 按头显屏幕原生分辨率渲染、注视点压到轻档(见 xrSupport):要在 setSession 之前设
-		if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(nativeFramebufferScale(session)); }
+		if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(renderScaleFor(session)); }
 		if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(XR_FOVEATION); }
 		await renderer.xr.setSession(session);
 		if(isRelayedSession(session)){ replayInputSources(session); }   // 换模块交来的会话:手柄早连上了,补发一次让 three 认上
@@ -1196,6 +1197,8 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		quadPlanes.forEach((q)=>useHole(q.mesh, comp.ok && q.mesh.userData.quad.live));
 	}
 
+	// 帧率保底(见 quality.js):掉帧就自动降清晰度
+	const quality = createQualityGovernor({ session, setFoveation: (v)=>{ if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(v); } } });
 	let last = null;   // 第一帧不动:帧时间戳与 performance.now() 未必同一起点,拿它当基准会算出负的时间步
 	let aWas = false;
 	let bWas = false;
@@ -1214,6 +1217,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 		const now = typeof t === 'number' ? t : performance.now();
 		if(winFrames){ winFrames.tick(now); }
+		quality.frame(now, xrFrame, refSpace);
 		const dt = last === null ? 0 : Math.max(0, Math.min(0.1, (now - last) / 1000));
 		last = now;
 		stepFade(dt);

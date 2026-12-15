@@ -54,7 +54,7 @@ cat <<CMD
 全部通过。以下由你本人在终端执行(签名密码只在你自己的终端里输入):
 
   npm install --global @meta-quest/bubblewrap-cli
-  mkdir -p ~/horosa-3d-twa && cd ~/horosa-3d-twa
+  mkdir -p "${QUEST}/twa" && cd "${QUEST}/twa"      # 本仓里的 twa/(git 不跟踪;签名密钥 android.keystore 在这里,丢了就再也发不了更新)
   bubblewrap init --manifest=${SITE}manifest.webmanifest --metaquest
       # 包名填 ${PKG};模式选 immersive(点图标即站进天球;出来后是平面界面,调整在天球里的面板上)
       # 头显上试装若退出天球后没回到平面界面,改选 2D 重打(仍可一键进天球)

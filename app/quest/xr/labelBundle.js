@@ -9,7 +9,7 @@
 //   - 源名牌只藏不删(layerMask 0,放大镜的离屏渲染同样认它),而且等它在图集里那一块传上显卡之后才藏 —— 不会空一下。
 //   - 颜色与宿主的材质同算法(Babylon 7.54 标准材质着色器):关光照时 diffuseBase = 0,
 //     颜色 = clamp(自发光贴图) × 漫反射贴图 = 贴图色²;透明度 = 材质透明度 × 网格 visibility × 贴图 α²
-//     (useAlphaFromDiffuseTexture 与 opacityTexture 各乘一次 α)。独立审查指出原先只取贴图色、比宿主亮一截。
+//     (useAlphaFromDiffuseTexture 与 opacityTexture 各乘一次 α)。原先只取贴图色、比宿主亮一截。
 //   - 宿主名牌的父节点(图层组)都是单位变换;Babylon 朝人转的网格不计父节点旋转,这里与 legibleLabels 都按整个父矩阵算,
 //     父节点要是转了会对不上。右手坐标系的场景(Babylon 另有镜像换算)不装。
 //   - 显存不翻倍:名牌在图集里就位后,源名牌那张贴图的显卡副本先释放(画布留着);要它自己画时(拆下、换块的空当)
@@ -107,6 +107,7 @@ export function installLabelBundles(B, scene, { min = LABEL_BUNDLE_MIN, size = A
 		while(side < size && (side * side < need || side < Math.max(w, h) + 2 * pad)){ side *= 2; }
 		return Math.min(side, size);
 	};
+	const moved = [];
 	const groups = new Map();    // 父节点 → { parent, rg, pages: [], members: Set }
 	const entries = new Map();   // 源名牌 → 条目
 	const pending = new Set();
@@ -483,6 +484,7 @@ export function installLabelBundles(B, scene, { min = LABEL_BUNDLE_MIN, size = A
 				return;
 			}
 			g.members.forEach((e)=>{
+				if(e.src.parent !== g.parent){ moved.push(e.src); return; }
 				// 换了贴图(字变宽)/ 重画了:重新拷进图集;换贴图时牌面顶点也换了
 				const tex = e.src.material && e.src.material.diffuseTexture;
 				if(tex !== e.tex){
@@ -512,7 +514,7 @@ export function installLabelBundles(B, scene, { min = LABEL_BUNDLE_MIN, size = A
 				}
 				if(page.geoDirty){ rebuildGeo(page); }
 				// 源名牌要等这页真能画了才藏:图集那块已传、牌面顶点拿到了、着色器编译好了(头显上并行编译要好几帧,
-				// 不等就整组空几帧 —— 独立审查指出)
+				// 不等就整组空几帧)
 				if(page.arrays && page.members.some((e)=>!e.hidden && e.uploaded && e.verts)
 					&& (typeof page.mat.isReady !== 'function' || page.mat.isReady(page.mesh))){
 					page.members.forEach((e)=>{
@@ -539,6 +541,8 @@ export function installLabelBundles(B, scene, { min = LABEL_BUNDLE_MIN, size = A
 			const k = w && w.m ? Math.hypot(w.m[0], w.m[1], w.m[2]) || 1 : 1;
 			g.pages.forEach((page)=>{ if(page.scale !== k){ page.scale = k; page.mat.setFloat('parentScale', k); } });
 		});
+		// 名牌换了父节点(播放时把随天转的与固定的分开,见 skyTurn):按新父节点重新合并
+		if(moved.length){ moved.splice(0).map((m)=>{ drop(m); return m; }).forEach(adopt); }
 	});
 
 	return {

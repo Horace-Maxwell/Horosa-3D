@@ -13,4 +13,5 @@ mkdir -p "$OUT/shots"
 node "$HERE/store_shots.mjs" "$PW" "$EXE" "$URL" "$OUT/shots"
 node "$HERE/store_scene_shots.mjs" "$PW" "$EXE" "$URL" "$OUT/scene"
 python3 "$HERE/make_store_art.py" "$OUT/shots" "$OUT"
-ls -1 "$OUT" "$OUT/screenshots"
+python3 "$HERE/make_store_art.py" "$OUT/shots" "$OUT" en
+ls -1 "$OUT" "$OUT/en" "$OUT/screenshots"

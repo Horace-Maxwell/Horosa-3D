@@ -8,9 +8,10 @@ const PRECACHE = __PRECACHE__;
 self.addEventListener('install', (event)=>{
 	event.waitUntil((async ()=>{
 		const cache = await caches.open(CACHE);
-		// 分批取,避免一次几百个并发请求把头显浏览器压住
-		for(let i = 0; i < PRECACHE.length; i += 24){
-			await cache.addAll(PRECACHE.slice(i, i + 24).map((u)=>new Request(u, { cache: 'reload' })));
+		// 小批取:用户此时多半已经在头显里看着,别和画面抢;'no-cache' = 问一下服务器有没有变,没变就用浏览器刚下载过的那份,
+		// 首次打开不把几十兆再下一遍
+		for(let i = 0; i < PRECACHE.length; i += 6){
+			await cache.addAll(PRECACHE.slice(i, i + 6).map((u)=>new Request(u, { cache: 'no-cache' })));
 		}
 	})());
 });

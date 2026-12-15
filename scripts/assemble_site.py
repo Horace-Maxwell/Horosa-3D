@@ -59,6 +59,13 @@ def rewrite_index(path, cfg):
     html = re.sub(r'<link rel="icon"[^>]*>\n?', '', html, count=1)
     html = re.sub(r'<meta name="(description|keywords)"[^>]*>\n?', '', html)
     html = html.replace('</head>', f'<meta name="description" content="{cfg["descriptionZh"]}">\n{head_add}</head>', 1)
+    # 头显启动脚本内联在 <head> 最前:不等样式与应用脚本,一打开就进头显画加载画面(见 site/xr-boot.js)
+    boot = open(os.path.join(QUEST, 'site', 'xr-boot.js'), encoding='utf-8').read()
+    if '</script' in boot.lower():
+        raise SystemExit('site/xr-boot.js 里不能出现 </script')
+    html, n = re.subn(r'<head>', lambda m: '<head>\n<meta charset="utf-8">\n<script>\n' + boot + '</script>', html, count=1)
+    if n != 1:
+        raise SystemExit('index.html 里找不到 <head>,启动脚本没放进去')
     html = re.sub(r'<title>[^<]*</title>', f'<title>{cfg["appName"]}</title>', html, count=1)
     open(path, 'w', encoding='utf-8').write(html)
 
