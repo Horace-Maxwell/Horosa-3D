@@ -11,6 +11,7 @@
 // 天文馆的公告板名牌 / 星点按相机矩阵朝向,会跟着放大上千倍、糊满视野。面板等挂在 rig 下的 ui 节点(带同样的缩放),照旧按米摆
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
+import { reuseLayerTargets } from './layerTargets';
 import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames } from './xrSupport';
 import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
@@ -350,6 +351,7 @@ function enableProjectionLayers(B, xr){
 	if(!fm || !name || typeof XRWebGLBinding === 'undefined' || !XRWebGLBinding.prototype.createProjectionLayer){
 		return false;
 	}
+	reuseLayerTargets(xr.baseExperience.sessionManager);
 	try{
 		fm.enableFeature(name, 'latest', {
 			preferMultiviewOnInit: false,

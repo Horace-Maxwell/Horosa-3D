@@ -146,7 +146,10 @@ export function planetariumInspect(inst){
 			if(typeof inst.selectionDetail !== 'function'){
 				return null;
 			}
-			const d = inst.selectionDetail(t.item);
+			// 播放中页面状态里的时刻一秒才写一次(见 holdPlaybackState):详情按画面上这一帧的时刻算,和面板上的时刻一致
+			const live = inst.playbackLastFrameTime;
+			const at = live && inst.state && live !== inst.state.time ? Object.create(inst, { state: { value: { ...inst.state, time: live } } }) : inst;
+			const d = at.selectionDetail(t.item);
 			const title = nameOf(d.item);
 			const sub = getLang() === 'zh' ? d.subtitle : (d.subtitle && d.subtitle !== title && !/[㐀-鿿]/.test(d.subtitle) ? d.subtitle : '');
 			return { kicker: L('天文馆', 'Planetarium'), title, subtitle: sub, rows: trRows(d.rows) };

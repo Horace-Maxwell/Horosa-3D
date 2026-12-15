@@ -20,7 +20,7 @@ import { installSceneLabelLang } from './questCanvasLang';
 import { lastQuestComputeError } from './engine/routes';
 import { QUEST_ENGINE_BASE } from './questBoot';
 import BootScreen from './BootScreen';
-import { xrBoot, setXrLoading, xrLoadingText, XR_FAIL_READ_MS, XR_STALL_MS, PANE_RETRY_MS } from './xrLoading';
+import { xrBoot, setXrLoading, xrLoadingText, XR_FAIL_READ_MS, XR_STALL_MS, CRASH_AGAIN_MS, retrying } from './xrLoading';
 import ProfilePanel from './ProfilePanel';
 import { nowProfile, deviceNowProfile, profileToFields, profileFromFields, patchFields, profileSummary, profileDisplayName } from './questProfile';
 import { loadProfiles, saveProfile, removeProfile, loadSession, saveSession } from './questStore';
@@ -43,16 +43,12 @@ const NO_CHART = 'quest:no-chart';
 const failureMessage = (f)=>(f === NO_CHART ? L('没能算出这一盘', 'Couldn’t calculate this chart') : f);
 
 const LOAD = {
-	planetarium: ()=>import(/* webpackChunkName: "quest-planetarium" */ './panes/PlanetariumPane'),
+	planetarium: ()=>import(/* webpackChunkName: "quest-planetarium" */ './panes/PlanetariumPane').then((m)=>(m.preload ? m.preload().then(()=>m) : m)),
 	chart3d: ()=>import(/* webpackChunkName: "quest-chart3d" */ './panes/Chart3DPane'),
 	pdsphere: ()=>import(/* webpackChunkName: "quest-pdsphere" */ './panes/PdSpherePane'),
 };
 // 脚本取不到隔一会儿再取两次(头显无线网一时断开很常见);还不行由 PaneBoundary 接住
-const loadPane = (key, left = 2)=>LOAD[key]().catch((e)=>{
-	if(left <= 0){ throw e; }
-	return new Promise((r)=>{ window.setTimeout(r, PANE_RETRY_MS); }).then(()=>loadPane(key, left - 1));
-});
-const lazyPane = (key)=>lazy(()=>loadPane(key));
+const lazyPane = (key)=>lazy(()=>retrying(LOAD[key]));
 const PANES = { planetarium: lazyPane('planetarium'), chart3d: lazyPane('chart3d'), pdsphere: lazyPane('pdsphere') };
 
 // 某一页载入或画的时候出错:只换掉这一页。不接住的话 React 会把整个应用卸掉,头显里会话跟着结束、应用被关
@@ -70,6 +66,8 @@ class PaneBoundary extends Component{
 		onBroken(module);
 	}
 	render(){
+		// 赶在这一页被拆掉之前说一声:拆的时候引擎会结束会话(见 QuestApp 的 leaveBroken)
+		if(this.state.broken && this.props.onThrow){ this.props.onThrow(); }
 		return this.state.broken ? this.props.fallback : this.props.children;
 	}
 }
@@ -173,6 +171,35 @@ export default function QuestApp(){
 		if(k && k.state === 'parked'){ k.endForReal(); }
 	}, []);
 	const xrSwitchRef = useRef(null);
+	// 人在头显里、这一页坏了(画的时候抛错,或一连很多帧画不出来):会话不结束,换到天文馆;坏的就是天文馆则重来一次,
+	// 紧接着又坏就照常退出(会话结束)。返回要不要由应用去叫引擎撒手
+	const crashAt = useRef(0);
+	const goodRef = useRef(null);   // 最近一次真进去过的模块
+	const leaveBroken = ()=>{
+		const k = keeperRef.current;
+		if(!k || k.state !== 'live' || !mountedRef.current){
+			return false;
+		}
+		if(!xrSwitchRef.current){
+			if(module === 'planetarium'){
+				const again = Date.now() - crashAt.current < CRASH_AGAIN_MS;
+				crashAt.current = Date.now();
+				if(again){ return !!xrExitRef.current; }
+			}
+			goodRef.current = null;
+			xrSwitchRef.current = 'planetarium';
+			setXrLoading({ ...xrLoadingText({ engine: engineState, module: 'planetarium' }), sub: '' });
+		}
+		k.park();
+		return !!xrExitRef.current;
+	};
+	const leaveBrokenRef = useRef(leaveBroken);
+	leaveBrokenRef.current = leaveBroken;
+	const paneThrew = useCallback(()=>{ leaveBrokenRef.current(); }, []);
+	const paneGone = useCallback((key)=>{
+		setPaneBroken(key);
+		if(xrSwitchRef.current && xrExitRef.current){ xrExitRef.current(); }
+	}, []);
 	// 会话管家(见 xr/sessionKeeper.js):整个应用只开一个沉浸会话。装好的头显应用里会话一结束系统就关掉应用,
 	// 所以换模块时会话不结束,停在管家手里(画加载点),新模块画好了交给它的引擎
 	const keeperRef = useRef(null);
@@ -183,6 +210,7 @@ export default function QuestApp(){
 				onLost: ()=>{ xrSwitchRef.current = null; if(mountedRef.current){ setXrWant(null); } },
 				// 新模块迟迟接不上(载入失败等):会话已结束,改弹入口
 				onTimeout: ()=>{ if(mountedRef.current){ setXrWant(null); setEntryOpen(true); } },
+				onCrash: ()=>{ if(leaveBrokenRef.current()){ xrExitRef.current(); } },
 				makePainter: xrBoot() ? xrBoot().createPainter : null,
 			});
 		}
@@ -371,6 +399,10 @@ export default function QuestApp(){
 		};
 	}, []);
 
+	const giveUpTimer = useRef(null);
+	const cancelGiveUp = ()=>{ window.clearTimeout(giveUpTimer.current); giveUpTimer.current = null; };
+	useEffect(()=>cancelGiveUp, []);
+
 	const enterXR = async ({ auto = false } = {})=>{
 		// 同步锁:连点两下「进入天球」时,第二下在状态提交前也拦得住(不发起第二个会话)
 		if(!paneRef.current || xrOn || enteringRef.current){
@@ -381,6 +413,7 @@ export default function QuestApp(){
 		const k = keeper();
 		const parked = !!(k && k.state === 'parked');
 		if(parked && !auto){ k.endForReal(); }
+		cancelGiveUp();
 		setXrOn(true);
 		setNotice(null);
 		setEntryOpen(false);
@@ -389,7 +422,8 @@ export default function QuestApp(){
 				throw new Error('模块已关闭');
 			}
 			await paneRef.current.enterXR({
-				...(k ? { xr: k.xr } : {}),
+				// 自动进入(人已经在头显里):引擎搭场景时出错也不结束会话,停回管家手里,由下面的 catch 换一页
+				...(k ? { xr: parked && auto ? { ...k.xr, requestSession: (...a)=>k.xr.requestSession(...a).then((s)=>{ k.park(); return s; }) } : k.xr } : {}),
 				panel: xrPanel,
 				onEnd: ()=>{
 					enteringRef.current = false;
@@ -409,21 +443,33 @@ export default function QuestApp(){
 						}
 						setXrOn(false);
 						if(next){
+							if(next === module){ setPaneBroken(null); setPaneTry((n)=>n + 1); }   // 重来同一页:重新挂一次
 							setModule(next);
 							setXrWant(next);
 						}
 					}, 0);
 				},
 			});
+			// 真进去了(引擎起来后上面才返回;面板登记退出比这早,不能拿那个当准):此后引擎结束会话就是退出,不再当「没进成」停着。
+			// 途中已经退出(enteringRef 已放下)或已经点了换模块的,不动
+			if(enteringRef.current){
+				goodRef.current = module;
+				if(k && !xrSwitchRef.current){ k.unpark(); }
+			}
 		}catch(e){
 			enteringRef.current = false;
-			if(parked){ dropParked(); }   // 停着的会话没交出去(模块进入前就出错):结束,不把人困在加载画面里
+			const inside = auto && mountedRef.current && !!k && k.state === 'parked';
+			if(parked && !inside){ dropParked(); }   // 停着的会话没交出去(模块进入前就出错):结束,不把人困在加载画面里
 			xrExitRef.current = null;    // 进不去:面板可能已登记过退出,作废(不然以后换模块会去关一个不存在的会话)
 			xrSwitchRef.current = null;
 			if(!mountedRef.current){
 				return;
 			}
 			setXrOn(false);
+			if(inside){
+				giveUpAuto();   // 人还在头显里:换一页,或说明原因再退出
+				return;
+			}
 			if(e && e.name === 'AbortError'){
 				return;   // 用户自己退出的:不提示、不弹入口
 			}
@@ -438,14 +484,12 @@ export default function QuestApp(){
 
 	// 头显里加载画面上的字与进度(启动、换模块共用;不在头显里时只是记着)
 	useEffect(()=>{
-		if(!xrOn){ setXrLoading(xrLoadingText({ engine: engineState, module, computing, failure: failure ? failureMessage(failure) : '' })); }
+		if(!xrOn && !giveUpTimer.current){ setXrLoading(xrLoadingText({ engine: engineState, module, computing, failure: failure ? failureMessage(failure) : '' })); }
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [engineState, module, computing, failure, xrOn, lang]);
 
 	// 排着自动进入、却进不去了。人已经在头显里(会话停在管家手里)时不能直接结束会话 —— 那会把整个应用关掉:
 	// 换到不要命盘的天文馆;天文馆也不行,就把原因写在加载画面上,留几秒给人看,再退出
-	const giveUpTimer = useRef(null);
-	useEffect(()=>()=>window.clearTimeout(giveUpTimer.current), []);
 	const giveUpAuto = (reason)=>{
 		const k = keeperRef.current;
 		if(!k || k.state !== 'parked'){
@@ -458,13 +502,21 @@ export default function QuestApp(){
 			setXrWant('planetarium');
 			return;
 		}
+		// 天文馆进不去、但刚从一个好好的模块换过来:回那一个(只回一次)
+		const back = goodRef.current;
+		goodRef.current = null;
+		if(back && back !== module && ready){
+			setModule(back);
+			setXrWant(back);
+			return;
+		}
 		if(giveUpTimer.current){
 			return;
 		}
 		setXrLoading({ text: reason || L('这一页没能载入', 'This view couldn’t be loaded'), sub: L('请检查头显的网络连接,退出后重新打开', 'Check the headset’s internet connection, then close and reopen the app.') });
 		giveUpTimer.current = window.setTimeout(()=>{
 			giveUpTimer.current = null;
-			if(mountedRef.current){ setXrWant(null); setEntryOpen(true); }
+			if(mountedRef.current){ setXrWant(null); setEntryOpen(true); dropParked(); }
 		}, XR_FAIL_READ_MS);
 	};
 
@@ -528,6 +580,7 @@ export default function QuestApp(){
 	// 排着的自动进入只对它要的那个模块有效:用户在平面里换了别的模块,就作废(免得以后切回来突然进天球);
 	// 人在头显里看着加载画面时(会话停在管家手里)改成进新选的那个
 	useEffect(()=>{
+		cancelGiveUp();
 		setPaneBroken(null);
 		const k = keeperRef.current;
 		const inside = !!k && k.state === 'parked';
@@ -642,7 +695,7 @@ export default function QuestApp(){
 								<div className="quest-placeholder">{failure ? '' : L('正在排盘…', 'Calculating chart…')}</div>
 							) : (
 								<PaneBoundary
-									key={`${module}:${paneTry}`} module={module} onBroken={setPaneBroken}
+									key={`${module}:${paneTry}`} module={module} onThrow={paneThrew} onBroken={paneGone}
 									fallback={(
 										<div className="quest-placeholder">
 											<span>{L(`${moduleMeta.label}没能载入,请检查网络`, `${moduleMeta.label} couldn’t be loaded. Check your connection.`)}</span>

@@ -1,6 +1,9 @@
 // 头显版计算引擎的主线程客户端:起 Worker、跟踪启动阶段、按 id 收发调用。
 // 引擎是单线程 Python:调用在 Worker 里排队依次执行;被调用方放弃(abort)的请求结果到了直接丢弃。
 
+// 首次打开要下载几十兆,头显无线网一时断开很常见:没起来就隔一会儿重来(下好的部分浏览器有缓存),都不行才报失败
+export const ENGINE_RETRY_MS = [2000, 5000];
+
 const STAGES = ['starting', 'runtime', 'packages', 'source', 'ready'];
 
 export function createEngineClient(options = {}){
@@ -8,8 +11,12 @@ export function createEngineClient(options = {}){
 	const WorkerCtor = 'Worker' in options ? options.Worker : (typeof Worker !== 'undefined' ? Worker : null);
 	const listeners = new Set();
 	const pending = new Map();
+	const retryMs = options.retryMs || ENGINE_RETRY_MS;
+	const setTimer = options.setTimer || ((f, ms)=>setTimeout(f, ms));
 	let seq = 0;
 	let worker = null;
+	let tries = 0;
+	let restarting = false;
 	const state = { stage: 'idle', ready: false, error: null, timings: {}, version: null, startedAt: 0 };
 
 	function emit(){
@@ -41,10 +48,7 @@ export function createEngineClient(options = {}){
 			return;
 		}
 		if(msg.type === 'fatal'){
-			state.error = msg.error || '计算引擎没能启动';
-			state.stage = 'failed';
-			emit();
-			failAll(state.error);
+			bootFailed(msg.error || '计算引擎没能启动');
 			return;
 		}
 		if(msg.type === 'result'){
@@ -65,8 +69,28 @@ export function createEngineClient(options = {}){
 		}
 	}
 
+	function bootFailed(message){
+		if(!state.ready && tries < retryMs.length){
+			const old = worker;
+			worker = null;
+			restarting = true;
+			if(old){
+				old.onmessage = null;
+				old.onerror = null;
+				if(typeof old.terminate === 'function'){ old.terminate(); }
+			}
+			setTimer(()=>{ restarting = false; start(); }, retryMs[tries]);
+			tries += 1;
+			return;
+		}
+		state.error = message;
+		state.stage = 'failed';
+		emit();
+		failAll(state.error);
+	}
+
 	function start(){
-		if(worker){
+		if(worker || restarting){
 			return api;
 		}
 		if(!WorkerCtor){
@@ -88,11 +112,9 @@ export function createEngineClient(options = {}){
 		}
 		worker.onmessage = onMessage;
 		worker.onerror = (ev)=>{
-			state.error = (ev && ev.message) || '计算引擎线程出错';
-			state.stage = 'failed';
-			emit();
-			failAll(state.error);
+			bootFailed((ev && ev.message) || '计算引擎线程出错');
 		};
+		pending.forEach((p)=>worker.postMessage(p.msg));   // 重来之前排着的调用补发给新的线程
 		return api;
 	}
 
@@ -101,12 +123,13 @@ export function createEngineClient(options = {}){
 			return Promise.reject(Object.assign(new Error(state.error), { code: 'engine.failed' }));
 		}
 		start();
-		if(state.error || !worker){
+		if(state.error || (!worker && !restarting)){
 			return Promise.reject(Object.assign(new Error(state.error || '计算引擎没能启动'), { code: 'engine.failed' }));
 		}
 		const id = ++seq;
 		return new Promise((resolve, reject)=>{
-			pending.set(id, { resolve, reject });
+			const msg = { type: 'call', id, path, body: JSON.stringify(body || {}) };
+			pending.set(id, { resolve, reject, msg });
 			if(signal){
 				const onAbort = ()=>{
 					if(pending.delete(id)){
@@ -121,7 +144,7 @@ export function createEngineClient(options = {}){
 				}
 				signal.addEventListener('abort', onAbort, { once: true });
 			}
-			worker.postMessage({ type: 'call', id, path, body: JSON.stringify(body || {}) });
+			if(worker){ worker.postMessage(msg); }
 		});
 	}
 

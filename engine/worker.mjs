@@ -34,8 +34,17 @@ function errorText(e){
 	return lines[lines.length - 1] || msg;
 }
 
+// 取文件:服务器给的是错误页(404 / 503)也算没取到
+async function get(name){
+	const res = await fetch(new URL(name, base));
+	if(!res.ok){
+		throw new Error(`${name}: HTTP ${res.status}`);
+	}
+	return res;
+}
+
 async function boot(){
-	const manifest = await (await fetch(new URL('manifest.json', base))).json();
+	const manifest = await (await get('manifest.json')).json();
 	const py = await loadPyodide({
 		indexURL: new URL('pyodide/', base).href,
 		env: { HOROSA_DESKTOP_MONGO_OPTIONAL: '1', HOME: '/home/pyodide' },
@@ -44,10 +53,15 @@ async function boot(){
 	});
 	mark('runtime');
 	stage = 'packages';
-	await py.loadPackage(manifest.wheels.map((w)=>new URL(`wheels/${w}`, base).href), { messageCallback: () => {} });
+	// 某个依赖包没下载下来时 loadPackage 只报一声、不抛错:数一数,少了就算没起来(由主线程重来),不带着缺件往下走
+	const failed = [];
+	await py.loadPackage(manifest.wheels.map((w)=>new URL(`wheels/${w}`, base).href), { messageCallback: () => {}, errorCallback: (m)=>failed.push(`${m}`) });
+	if(Object.keys(py.loadedPackages).length < manifest.wheels.length){
+		throw new Error(failed[0] || '依赖没有下载完整');
+	}
 	mark('packages');
 	stage = 'source';
-	const zip = await (await fetch(new URL(manifest.source, base))).arrayBuffer();
+	const zip = await (await get(manifest.source)).arrayBuffer();
 	py.unpackArchive(zip, 'zip', { extractDir: '/horosa' });
 	py.runPython(`
 import sys, os

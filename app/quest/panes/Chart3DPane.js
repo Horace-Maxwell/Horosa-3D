@@ -2,6 +2,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import AstroChartMain3D from '../../components/astro3d/AstroChartMain3D';
 import * as AstroConst from '../../constants/AstroConst';
+import { retrying } from '../xrLoading';
 
 const noopDispatch = ()=>{};
 
@@ -24,9 +25,9 @@ function Chart3DPane({ height, fields, chartObj, onChange }, ref){
 			if(!a || !a.renderer){
 				throw new Error('3D 星盘还没画好');
 			}
-			const { enterThreeXR } = await import(/* webpackChunkName: "quest-xr" */ '../xr/threeXR');
-			const { shadowMethods } = await import(/* webpackChunkName: "quest-xr" */ '../xr/xrSupport');
-			const { chart3dInspect, chart3dInsideHide } = await import(/* webpackChunkName: "quest-xr" */ '../xr/paneInspect');
+			const { enterThreeXR } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/threeXR'));
+			const { shadowMethods } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/xrSupport'));
+			const { chart3dInspect, chart3dInsideHide } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/paneInspect'));
 			const { repaintTextSprites } = await import('../../components/astro3d/labelSprite');
 			return enterThreeXR({
 				renderer: a.renderer, scene: a.scene, camera: a.camera, radius: a.radius, wake: (n)=>a.wake && a.wake(n),

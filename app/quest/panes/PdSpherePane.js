@@ -9,6 +9,7 @@ import { L } from '../questI18n';
 import { isConverseRow } from '../../components/astro3d/pdSphereMath';
 import { registerSceneText } from '../questCanvasLang';
 import { pdPointEnglish } from '../xr/paneInspect';
+import { retrying } from '../xrLoading';
 
 // 播放一条方向时天球上方的说明卡:平面版拼的是中文短名(「逆向 Converse 0°47′ · 天右60° → 海」),翻不干净;
 // 这里在它交给引擎的那一刻按这一行的结构化数据登记一份英文对照,画布按当前语言取用(换语言重画也跟着换)
@@ -86,9 +87,9 @@ function PdSpherePane({ height, fields, chartObj, onReplaceFields }, ref){
 			if(!e || !e.renderer){
 				throw new Error('主限法天球还没画好');
 			}
-			const { enterThreeXR } = await import(/* webpackChunkName: "quest-xr" */ '../xr/threeXR');
-			const { shadowMethods } = await import(/* webpackChunkName: "quest-xr" */ '../xr/xrSupport');
-			const { pdSphereInspect } = await import(/* webpackChunkName: "quest-xr" */ '../xr/paneInspect');
+			const { enterThreeXR } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/threeXR'));
+			const { shadowMethods } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/xrSupport'));
+			const { pdSphereInspect } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/paneInspect'));
 			const { repaintTextSprites } = await import('../../components/astro3d/labelSprite');
 			return enterThreeXR({
 				renderer: e.renderer, scene: e.scene, camera: e.camera, radius: e.radius, wake: (n)=>e.wake && e.wake(n),

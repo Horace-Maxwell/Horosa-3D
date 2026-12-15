@@ -239,3 +239,19 @@ test('名牌显隐每 0.1 秒看一次,网格增减过当拍就看;退出后还�
 	turn.dispose();
 	expect(w.r.applyLabelVisibility).toBe(orig);
 });
+
+test('按天、按月每秒地播:两次之间天上过得太久就整套重投影(日月行星自己走得快,不能只跟着天转)', ()=>{
+	const w = world();
+	const g = w.group('starname-layer');
+	w.star('s', g, 83, -5);
+	const c = clocked(w.r, 15);
+	const turn = install(B, w.r, { clock: c.clock });
+	turn.playing(()=>w.r.updateProjectedTime(at(JD), {}));
+	c.pass(16);
+	turn.playing(()=>w.r.updateProjectedTime(at(JD + 0.5), {}));
+	expect(c.fulls()).toBe(2);
+	expect(turn.turning).toBe(false);
+	c.pass(16);
+	turn.playing(()=>w.r.updateProjectedTime(at(JD + 0.5 + skyTurn.TURN_MAX_DAYS / 2), {}));
+	expect(c.fulls()).toBe(2);
+});

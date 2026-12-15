@@ -412,3 +412,26 @@ test('名牌背着信息卡放:卡在右边就放左边,卡在左边 / 没有卡
 		expect(dot(sub(l.pos, centre), f.up)).toBeCloseTo(dot(sub(r.pos, centre), f.up), 9);
 	});
 });
+
+test('信息卡:标签放不下折两行,不截断;行高跟着加', ()=>{
+	const lay = layoutCard({ title: 't', rows: [['Azimuth / altitude', '1° / 2°'], ['RA', '3h']] });
+	expect(lay.rows[0].labelLines).toEqual(['Azimuth /', 'altitude']);
+	expect(lay.rows[0].h).toBeGreaterThan(lay.rows[1].h);
+	expect(lay.rows[1].y).toBe(lay.rows[0].y + lay.rows[0].h);
+});
+
+test('播放中看天体详情:按画面上这一帧的时刻算(页面状态里的时刻一秒才写一次),页面状态不动', ()=>{
+	// eslint-disable-next-line global-require
+	const { planetariumInspect } = require('../xr/planetariumInspect');
+	const seen = [];
+	const inst = {
+		state: { time: 'old', data: {} }, playbackLastFrameTime: 'now', renderer: {},
+		selectionDetail(item){ seen.push(this.state.time); return { item, title: 'Moon', rows: [] }; },
+	};
+	const ins = planetariumInspect(inst);
+	ins.detail({ item: { id: 'Moon', name: 'Moon' } });
+	expect(inst.state.time).toBe('old');
+	inst.playbackLastFrameTime = null;
+	ins.detail({ item: { id: 'Moon', name: 'Moon' } });
+	expect(seen).toEqual(['now', 'old']);
+});

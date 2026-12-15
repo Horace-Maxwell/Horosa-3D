@@ -134,7 +134,7 @@ export function drawTag(g, { title = '', kicker = '', hint = '' } = {}){
 
 // —— 信息卡 ——
 export const CARD_W = 1120;
-export const CARD_H = 1800;
+export const CARD_H = 2160;         // 最高的一张(月亮,英文标签折行)约 1800,留余地;下面用不到的是透明的
 export const CARD_M = { width: 0.68, height: 0.68 * CARD_H / CARD_W };
 const CP = 44;                 // 边距
 const HEAD_H = 196;            // 抬头(类别 / 名字 / 副名)
@@ -142,6 +142,7 @@ const BTN_H = 80;
 const ROW_SIZE = 34;
 const ROW_LINE = 44;
 const LABEL_W = 320;
+const LABEL_SIZE = 30;
 const ITEM_H = 74;
 const MAX_ITEMS = 9;
 
@@ -162,8 +163,9 @@ export function layoutCard(card){
 	const rows = [];
 	(c.rows || []).forEach(([label, value])=>{
 		const lines = wrapText(value, ROW_SIZE, innerW - LABEL_W - 12, 3);
-		const h = Math.max(1, lines.length) * ROW_LINE + 18;
-		rows.push({ label, lines, y, h });
+		const labelLines = wrapText(label, LABEL_SIZE, LABEL_W - 16, 2);   // 英文标签长:放不下折两行,不截断
+		const h = Math.max(1, lines.length, labelLines.length) * ROW_LINE + 18;
+		rows.push({ label, labelLines, lines, y, h });
 		y += h;
 	});
 	let list = null;
@@ -252,7 +254,7 @@ export function drawCard(g, card, layout, hoverId, pressedId){
 		g.textAlign = 'left';
 		g.font = `500 30px ${FONT}`;
 		g.fillStyle = H.soft;
-		g.fillText(wrapText(r.label, 30, LABEL_W - 16, 1)[0], CP, r.y + 9 + ROW_LINE / 2);
+		r.labelLines.forEach((ln, k)=>g.fillText(ln, CP, r.y + 9 + ROW_LINE / 2 + k * ROW_LINE));
 		g.font = `500 ${ROW_SIZE}px ${FONT}`;
 		g.fillStyle = H.text;
 		r.lines.forEach((ln, k)=>g.fillText(ln, CP + LABEL_W, r.y + 9 + ROW_LINE / 2 + k * ROW_LINE));

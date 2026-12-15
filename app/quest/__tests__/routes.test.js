@@ -141,12 +141,32 @@ describe('引擎客户端', ()=>{
 		expect(()=>FakeWorker.last.emit({ type: 'result', id: FakeWorker.last.sent[0].id, ok: true, text: '{}' })).not.toThrow();
 	});
 	it('启动失败:排队中的与之后的调用一律失败', async ()=>{
-		const c = mk();
+		const c = createEngineClient({ Worker: FakeWorker, baseUrl: './engine/', location: 'https://x.test/app/index.html', retryMs: [] });
 		const p = c.call('/a', {});
 		FakeWorker.last.emit({ type: 'fatal', stage: 'packages', error: 'wheel 404' });
 		await expect(p).rejects.toMatchObject({ code: 'engine.failed' });
 		await expect(c.call('/b', {})).rejects.toMatchObject({ message: 'wheel 404' });
 		expect(c.getState()).toMatchObject({ stage: 'failed', error: 'wheel 404' });
+	});
+	it('下载断了没起来:隔一会儿重来,排着的调用补发;都不行才报失败', async ()=>{
+		const waits = [];
+		const c = createEngineClient({ Worker: FakeWorker, baseUrl: './engine/', location: 'https://x.test/app/index.html', retryMs: [2000, 5000], setTimer: (f, ms)=>waits.push({ f, ms }) });
+		const p = c.call('/a', { x: 1 });
+		const w1 = FakeWorker.last;
+		w1.terminate = jest.fn();
+		w1.emit({ type: 'fatal', error: 'Failed to fetch' });
+		expect(w1.terminate).toHaveBeenCalled();
+		expect(c.getState().error).toBe(null);
+		const late = c.call('/b', {});          // 重来之前又来的调用也排着
+		expect(FakeWorker.last).toBe(w1);       // 没到时候不提前重来
+		waits.shift().f();
+		const w2 = FakeWorker.last;
+		expect(w2).not.toBe(w1);
+		expect(w2.sent.map((m)=>m.path)).toEqual(['/a', '/b']);
+		w2.emit({ type: 'ready', timings: {} });
+		w2.sent.forEach((m)=>w2.emit({ type: 'result', id: m.id, ok: true, text: '{"ok":1}' }));
+		await expect(p).resolves.toEqual({ ok: 1 });
+		await expect(late).resolves.toEqual({ ok: 1 });
 	});
 	it('无 Worker 的环境给出明确错误', async ()=>{
 		const c = createEngineClient({ Worker: null });

@@ -15,9 +15,12 @@ export default {
 	],
 	// 函数在合并时是整个替换:先照跑桌面版的分包配置,再把头显版启动模块排到入口最前
 	chainWebpack(config, opts) {
+		const { webpack } = opts;
 		if (typeof base.chainWebpack === 'function') {
 			base.chainWebpack(config, opts);
 		}
+		// 桌面版启动流程起盘失败时弹的「本地服务未就绪」(重启后端、诊断):头显版没有本地服务,失败由自己的提示条说明
+		config.plugin('quest-no-service-dialog').use(webpack.NormalModuleReplacementPlugin, [/ChartServiceErrorModal$/, path.join(__dirname, 'src/quest/noServiceDialog.js')]);
 		config.entry('umi').prepend(path.join(__dirname, 'src/quest/questBoot.js'));
 	},
 };

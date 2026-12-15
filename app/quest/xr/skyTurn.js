@@ -16,6 +16,8 @@ export const TURN_FREE_MS = 2;        // 一次重投影不超过这么久:每�
 export const TURN_SHARE = 16;         // 隔多久 = 花费 × 这个倍数(约占 6% 的时间)
 export const TURN_MIN_MS = 60;
 export const TURN_MAX_MS = 300;
+// 两次重投影之间天上最多过这么久(日):平面上可以用「一天 / 一月 每秒」播着进来,那时日月行星自己走得快,不能只跟着天转
+export const TURN_MAX_DAYS = 0.025;
 // 天文馆每帧把全部网格过一遍、藏起落到地平以下的名牌(星官开着时占主线程约 15%):沉浸里每隔这么久做一次,网格增减过当拍就做
 export const LABEL_CHECK_MS = 100;
 
@@ -54,6 +56,7 @@ export function installSkyTurn(B, renderer, { clock = null } = {}){
 	const mat = new B.Matrix();
 	const quat = new B.Quaternion(0, 0, 0, 1);
 	let baseOk = false;
+	let baseJd = NaN;
 	let inPlay = false;
 	let turned = false;
 	let cost = 0;
@@ -161,11 +164,15 @@ export function installSkyTurn(B, renderer, { clock = null } = {}){
 		const f = renderer._skyFrame;
 		baseOk = !!(f && f.ok && renderer._readoutObserver);
 		if(baseOk){ base.set(f.m); }
+		baseJd = jdOf(args[0]);
 		lastMs = out;
 		return out;
 	};
 	const turn = (time)=>{
 		const jd = jdOf(time);
+		if(!(Math.abs(jd - baseJd) <= TURN_MAX_DAYS)){
+			return false;
+		}
 		const f = buildSkyFrame(frame, jd, renderer._readoutObserver, false, renderer._precessionMatrix);
 		if(!f.ok){
 			return false;

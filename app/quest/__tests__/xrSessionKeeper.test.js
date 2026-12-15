@@ -1,6 +1,7 @@
 // 会话管家:整个应用只开一个沉浸会话;换模块时会话不结束,停在管家手里画加载点,新引擎接手同一个会话。
 // 真机(Quest 3 浏览器 157)上沉浸启动的应用里,会话一结束系统就把整个应用关掉,所以换模块绝不能真结束会话。
-import { createSessionKeeper, loadingDots, mergeSessionInit, isRelayedSession, replayInputSources, KEEP_SESSION_INIT } from '../xr/sessionKeeper';
+import { createSessionKeeper, loadingDots, mergeSessionInit, isRelayedSession, replayInputSources, KEEP_SESSION_INIT, PARK_TIMEOUT_MS, FRAME_CRASHES, LAYER_SWEEP_MS } from '../xr/sessionKeeper';
+import { XR_STALL_MS, XR_FAIL_READ_MS } from '../xrLoading';
 import { releaseWhenDetached, releaseThreeRenderer, releaseBabylonEngine, loseContextOf } from '../xr/releaseGl';
 
 // 像浏览器的会话:监听按类型存;end() 派发结束;逐帧回调排队,tick() 跑一帧
@@ -94,13 +95,13 @@ test('换模块:park 后旧引擎调 end() 不真结束 —— 旧引擎的结�
 	expect((s.listeners.end || []).length).toBe(1);     // 只剩管家自己盯真结束的那个
 	s.tick();
 	expect(frame).not.toHaveBeenCalled();          // 旧引擎排着的逐帧回调撤了
-	expect(tm.list.some((t)=>t.ms === 45000)).toBe(true);
+	expect(tm.list.some((t)=>t.ms === PARK_TIMEOUT_MS)).toBe(true);
 	// 新引擎接手
 	const got = await k.xr.requestSession('immersive-vr', { optionalFeatures: ['hand-tracking'] });
 	expect(got).toBe(s);
 	expect(k.state).toBe('live');
 	expect(isRelayedSession(s)).toBe(true);
-	expect(tm.list.some((t)=>t.ms === 45000)).toBe(false);   // 等待上限撤了
+	expect(tm.list.some((t)=>t.ms === PARK_TIMEOUT_MS)).toBe(false);   // 等待上限撤了
 	// 新租期:新引擎的监听不受上一轮影响,下次再换模块照样只撤它的
 	const newSelect = jest.fn();
 	s.addEventListener('select', newSelect);
@@ -123,7 +124,8 @@ test('停着时用户按系统键退出(会话真结束)→ onLost,不再交出;
 	b.k.park();
 	await b.s.end();
 	expect(b.s.ended).toBe(0);
-	b.tm.runMs(45000);
+	b.tm.runMs(PARK_TIMEOUT_MS);
+	expect(PARK_TIMEOUT_MS).toBeGreaterThan(2 * XR_STALL_MS + XR_FAIL_READ_MS);   // 不抢在应用自己的兜底之前
 	expect(b.s.ended).toBe(1);
 	expect(onTimeout).toHaveBeenCalledTimes(1);
 	expect(b.k.state).toBe('none');
@@ -357,4 +359,105 @@ describe('接手启动脚本开好的会话', ()=>{
 		makePainter.mock.calls[0][1].raf(()=>{});
 		expect(live.s.rafs.size).toBe(1);
 	});
+});
+
+describe('引擎某一帧抛错', ()=>{
+	// 两个引擎都是画完这一帧再排下一帧:抛错就不再排
+	const engineLoop = (s, draw)=>{ const loop = ()=>{ draw(); s.requestAnimationFrame(loop); }; s.requestAnimationFrame(loop); };
+	let quiet;
+	beforeEach(()=>{ quiet = jest.spyOn(console, 'error').mockImplementation(()=>{}); });
+	afterEach(()=>quiet.mockRestore());
+
+	test('偶然错一帧:下一帧照画,不定格', async ()=>{
+		const onCrash = jest.fn();
+		const { s } = await liveKeeper({ onCrash });
+		let n = 0;
+		engineLoop(s, ()=>{ n += 1; if(n === 1 || n === 5){ throw new Error('x'); } });
+		for(let i = 0; i < 20; i += 1){ s.tick(); }
+		expect(n).toBe(20);
+		expect(onCrash).not.toHaveBeenCalled();
+	});
+
+	test('连着很多帧都错:告诉应用一次;只排一次的回调抛错,过一阵就不再跑、不算这一页坏了', async ()=>{
+		const onCrash = jest.fn();
+		const { s } = await liveKeeper({ onCrash });
+		const once = jest.fn(()=>{ throw new Error('once'); });
+		engineLoop(s, ()=>{ throw new Error('x'); });
+		s.requestAnimationFrame(once);
+		for(let i = 0; i < FRAME_CRASHES + 10; i += 1){ s.tick(); }
+		expect(once).toHaveBeenCalledTimes(FRAME_CRASHES);
+		expect(onCrash).toHaveBeenCalledTimes(1);
+	});
+
+	test('画面循环好好的、旁的一次性回调一直抛错:只丢掉它,不换页', async ()=>{
+		const onCrash = jest.fn();
+		const { s } = await liveKeeper({ onCrash });
+		let n = 0;
+		engineLoop(s, ()=>{ n += 1; });
+		s.requestAnimationFrame(()=>{ throw new Error('once'); });
+		for(let i = 0; i < FRAME_CRASHES + 10; i += 1){ s.tick(); }
+		expect(n).toBe(FRAME_CRASHES + 10);
+		expect(onCrash).not.toHaveBeenCalled();
+	});
+
+	test('撒手之后旧引擎的帧不再替它排', async ()=>{
+		const { s, k } = await liveKeeper();
+		const draw = jest.fn(()=>{ k.park(); s.end(); throw new Error('x'); });
+		engineLoop(s, draw);
+		s.tick(); await flush(); s.tick(); s.tick();
+		expect(draw.mock.calls.length).toBeLessThanOrEqual(2);
+		expect(s.ended).toBe(0);
+	});
+});
+
+describe('换下来的投影层', ()=>{
+	class FakeProjection{ constructor(){ this.destroy = jest.fn(); } }
+	beforeEach(()=>{ global.XRProjectionLayer = FakeProjection; });
+	afterEach(()=>{ delete global.XRProjectionLayer; });
+
+	test('换上新的一层之后销毁旧的;还没生效就先留着;在用的、合成板(不是投影层)不动', async ()=>{
+		const { s, tm } = await liveKeeper();
+		const a = new FakeProjection();
+		const b = new FakeProjection();
+		const quad = { destroy: jest.fn() };
+		s.updateRenderState({ layers: [a, quad] });
+		s.updateRenderState({ layers: [a] });
+		expect(tm.runMs(LAYER_SWEEP_MS)).toBe(0);
+		s.updateRenderState({ layers: [b] });
+		s.renderState.layers = [a];                  // 下一帧才生效,会话正停着没出帧
+		tm.runMs(LAYER_SWEEP_MS);
+		expect(a.destroy).not.toHaveBeenCalled();
+		s.renderState.layers = [b];
+		tm.runMs(LAYER_SWEEP_MS);
+		expect(a.destroy).toHaveBeenCalledTimes(1);
+		expect(b.destroy).not.toHaveBeenCalled();
+		expect(quad.destroy).not.toHaveBeenCalled();
+	});
+});
+
+test('旧引擎还在收尾就有人来接会话:等收完再交,正用着的会话上不留停放超时(不然几分钟后应用被关掉)', async ()=>{
+	const { s, tm, k } = await liveKeeper();
+	const order = [];
+	s.addEventListener('end', ()=>order.push('旧引擎收尾'));
+	k.park();
+	const ending = s.end();                        // 没等它
+	const got = k.xr.requestSession('immersive-vr', {}).then((x)=>{ order.push('交出'); return x; });
+	expect(await got).toBe(s);
+	await ending;
+	await flush();
+	expect(order).toEqual(['旧引擎收尾', '交出']);
+	expect(k.state).toBe('live');
+	expect(tm.list.some((t)=>t.ms === PARK_TIMEOUT_MS)).toBe(false);
+	expect(s.ended).toBe(0);
+});
+
+test('收尾途中应用在结束监听里真退出:不再计时', async ()=>{
+	const { s, tm, k } = await liveKeeper();
+	s.addEventListener('end', ()=>{ if(k.state === 'parked'){ k.endForReal(); } });
+	k.park();
+	await s.end();
+	await flush();
+	expect(s.ended).toBe(1);
+	expect(k.state).toBe('none');
+	expect(tm.list.some((t)=>t.ms === PARK_TIMEOUT_MS)).toBe(false);
 });

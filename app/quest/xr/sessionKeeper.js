@@ -22,7 +22,10 @@
 //   session
 // layers:合成层(见 compLayers)要在会话建立时就请求;开了之后两个引擎都走投影层(Babylon 换 LAYERS 特性,见 babylonXR)
 export const KEEP_SESSION_INIT = { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'] };
-export const PARK_TIMEOUT_MS = 45000;      // 新模块这么久还没接手(多半载入失败):真结束,不困在加载画面里
+// 最后一道保险:新模块这么久还没接手就真结束。要比应用自己的兜底(90 秒没进展换天文馆、再不行说明原因)加起来更长,不然抢在它前面把应用关了
+export const PARK_TIMEOUT_MS = 240000;
+export const LAYER_SWEEP_MS = 2000;        // 换下来的投影层过这么久销毁(等新的一层真换上)
+export const FRAME_CRASHES = 45;           // 同一个逐帧回调连着出错这么多帧:这一页画不下去了
 export const PAINTER_READY_MS = 1000;      // 管家图层换上后最多等这么久的一帧,再让旧引擎收尾
 export const PAINTER_RELEASE_MS = 10000;   // 交给新引擎后,新引擎一直没换上自己的图层,管家最多再画这么久
 
@@ -264,12 +267,13 @@ export function createSessionKeeper({
 	clearTimer = (t)=>clearTimeout(t),
 	onLost = null,       // 停着(换模块加载中)时会话被系统结束了(按系统键退出等)
 	onTimeout = null,    // 停太久没人接手,已真结束
+	onCrash = null,      // 引擎连着很多帧画不出来
 	makePainter = null,  // 加载画面的画法(启动脚本那份:星空 + 进度牌);没有就画三个加载点
 } = {}){
 	let state = 'none';
 	let session = null;
 	let orig = null;
-	let lease = null;        // { listeners: [{type, fn, capture}], rafs: Set }
+	let lease = null;        // { listeners: [{type, fn, capture}], rafs: Map(编号 → 回调), … }
 	let parkArmed = false;
 	let painter = null;
 	let timer = null;
@@ -278,7 +282,7 @@ export function createSessionKeeper({
 	const clearParkTimer = ()=>{ if(timer !== null){ clearTimer(timer); timer = null; } };
 	const stopPainter = ()=>{ if(painter){ const p = painter; painter = null; p.stop(); } };
 	const releasePainter = ()=>{ if(painter){ const p = painter; painter = null; p.release(); } };
-	const newLease = ()=>({ listeners: [], rafs: new Set() });
+	const newLease = ()=>({ listeners: [], rafs: new Map(), seen: new WeakSet(), loops: new WeakSet(), bad: new Map(), crashed: false });
 
 	const newPainter = (s)=>{
 		if(typeof makePainter === 'function'){
@@ -295,13 +299,51 @@ export function createSessionKeeper({
 
 	// 撤掉一个租期里旧引擎剩下的监听与逐帧回调
 	const revoke = (L)=>{
-		L.rafs.forEach((id)=>{ try{ orig.cancelAnimationFrame.call(session, id); }catch(e){ /* 已结束 */ } });
+		L.rafs.forEach((cb, id)=>{ try{ orig.cancelAnimationFrame.call(session, id); }catch(e){ /* 已结束 */ } });
 		L.rafs.clear();
 		L.listeners.forEach((l)=>{ try{ orig.removeEventListener.call(session, l.type, l.fn, l.capture); }catch(e){ /* 已结束 */ } });
 		L.listeners = [];
 	};
 
+	// 换下来的投影层主动销毁:一层是几张双眼整幅的画面(头显上百兆),引擎退场时只是不再引用它,
+	// 要等垃圾回收才交还 —— 来回换几次模块就把显存占满
+	const projections = new Set();
+	let wantedLayers = [];
+	let sweeping = false;
+	const isProjection = (l)=>typeof XRProjectionLayer !== 'undefined' && l instanceof XRProjectionLayer;
+	const armSweep = ()=>{
+		if(sweeping){
+			return;
+		}
+		sweeping = true;
+		setTimer(()=>{
+			sweeping = false;
+			const rs = session && session.renderState;
+			const shown = (rs && rs.layers) || [];
+			let left = false;
+			projections.forEach((l)=>{
+				if(wantedLayers.indexOf(l) >= 0){
+					return;
+				}
+				if(Array.prototype.indexOf.call(shown, l) >= 0){
+					left = true;   // 新的一层还没生效(会话正被系统菜单盖着、不出帧):过会儿再来
+					return;
+				}
+				projections.delete(l);
+				try{ l.destroy(); }catch(e){ /* 已随上下文释放 */ }
+			});
+			if(left){ armSweep(); }
+		}, LAYER_SWEEP_MS);
+	};
+	const noteLayers = (layers)=>{
+		wantedLayers = Array.from(layers);
+		wantedLayers.forEach((l)=>{ if(isProjection(l)){ projections.add(l); } });
+		if(Array.from(projections).some((l)=>wantedLayers.indexOf(l) < 0)){ armSweep(); }
+	};
+
 	const onRealEnd = ()=>{
+		projections.clear();
+		wantedLayers = [];
 		const was = state;
 		state = 'none';
 		parkArmed = false;
@@ -315,7 +357,16 @@ export function createSessionKeeper({
 	};
 
 	// 换模块的「结束」:管家图层先换上(会话不断帧),再让旧引擎收尾、撤掉它剩下的东西
-	const softEnd = async ()=>{
+	// 收尾途中(等管家图层那几帧)就有人来要会话:等它收完再交(不然收尾完会给正用着的会话挂上停放超时,几分钟后把应用关掉)
+	let ending = null;
+	const softEnd = ()=>{
+		const p = settle();
+		const done = ()=>{ if(ending === p){ ending = null; } };
+		ending = p;
+		p.then(done, done);
+		return p;
+	};
+	const settle = async ()=>{
 		parkArmed = false;
 		state = 'parked';
 		const L = lease;
@@ -332,12 +383,50 @@ export function createSessionKeeper({
 			L.listeners.filter((l)=>l.type === 'end').forEach((l)=>callListener(l, s, ev));
 			revoke(L);
 		}
+		if(state !== 'parked' || session !== s){
+			return;   // 结束监听里应用已经真退出了:没有停着的会话要计时
+		}
 		clearParkTimer();
 		timer = setTimer(()=>{
 			timer = null;
 			keeper.endForReal();
 			if(typeof onTimeout === 'function'){ try{ onTimeout(); }catch(e){ /* 不影响 */ } }
 		}, timeoutMs);
+	};
+
+	// 某一帧画的时候抛错:两个引擎都是「画完这一帧再排下一帧」,抛错就再也不排,画面从此定格。
+	// 替它把下一帧排上(偶然错一帧看不出来);连着很多帧都错就不再排 —— 错的是画面循环(或已经没有别的在画),
+	// 说明这一页画不下去了,告诉应用换一页;错的只是旁的一次性回调,丢掉它就行
+	const queueFrame = (s, L, cb)=>{
+		let id = null;
+		id = orig.requestAnimationFrame.call(s, (t, f)=>{
+			L.rafs.delete(id);
+			try{
+				cb(t, f);
+				L.bad.delete(cb);
+			}catch(e){
+				frameFailed(s, L, cb, e);
+			}
+		});
+		L.rafs.set(id, cb);
+		return id;
+	};
+	const frameFailed = (s, L, cb, e)=>{
+		if(lease !== L){
+			return;
+		}
+		const n = (L.bad.get(cb) || 0) + 1;
+		L.bad.set(cb, n);
+		if(n === 1 && typeof console !== 'undefined'){ console.error('[xr] frame failed', e); }
+		const queued = Array.from(L.rafs.values());
+		if(n < FRAME_CRASHES){
+			if(queued.indexOf(cb) < 0){ queueFrame(s, L, cb); }
+			return;
+		}
+		if((L.loops.has(cb) || !queued.length) && !L.crashed){
+			L.crashed = true;
+			if(typeof onCrash === 'function'){ try{ onCrash(e); }catch(err){ /* 不影响 */ } }
+		}
 	};
 
 	const install = (s)=>{
@@ -347,9 +436,18 @@ export function createSessionKeeper({
 			requestAnimationFrame: s.requestAnimationFrame,
 			cancelAnimationFrame: s.cancelAnimationFrame,
 			end: s.end,
+			updateRenderState: s.updateRenderState,
 		};
 		orig = o;
 		if(ORIGINALS){ ORIGINALS.set(s, o); }
+		if(typeof o.updateRenderState === 'function'){
+			if(s.renderState && s.renderState.layers){ noteLayers(s.renderState.layers); }
+			s.updateRenderState = function(st){
+				const out = o.updateRenderState.call(s, st);
+				if(st && st.layers){ noteLayers(st.layers); }
+				return out;
+			};
+		}
 		s.addEventListener = function(type, fn, opts){
 			if(lease && fn){
 				lease.listeners.push({ type, fn, capture: !!(opts === true || (opts && opts.capture)) });
@@ -365,13 +463,12 @@ export function createSessionKeeper({
 		};
 		s.requestAnimationFrame = function(cb){
 			const L = lease;
-			let id = null;
-			id = o.requestAnimationFrame.call(s, (t, f)=>{
-				if(L){ L.rafs.delete(id); }
-				cb(t, f);
-			});
-			if(L){ L.rafs.add(id); }
-			return id;
+			if(!L){
+				return o.requestAnimationFrame.call(s, cb);
+			}
+			if(L.seen.has(cb)){ L.loops.add(cb); }
+			L.seen.add(cb);
+			return queueFrame(s, L, cb);
 		};
 		s.cancelAnimationFrame = function(id){
 			if(lease){ lease.rafs.delete(id); }
@@ -402,6 +499,10 @@ export function createSessionKeeper({
 			isSessionSupported: (...a)=>(xr && typeof xr.isSessionSupported === 'function' ? xr.isSessionSupported(...a) : Promise.resolve(false)),
 			requestSession: (m, opts)=>{
 				if(state === 'parked' && session && m === mode){
+					if(ending){
+						const again = ()=>keeper.xr.requestSession(m, opts);
+						return ending.then(again, again);
+					}
 					return Promise.resolve(handOver());
 				}
 				if(state === 'live'){

@@ -79,6 +79,8 @@ const TERMS = {
 	'北斗星点': 'Big Dipper star', '北斗': 'Big Dipper', '地球/观测点': 'Earth / observer', '七政行星': 'Classical planet',
 	'现代外行星': 'Modern outer planet', '月交点': 'Lunar node', '天体': 'Body', '恒星': 'Star', '行星': 'Planet',
 	'北极星': 'Polaris',
+	'北天极': 'North celestial pole', '南天极': 'South celestial pole', '北黄极': 'North ecliptic pole', '南黄极': 'South ecliptic pole',
+	'北银极': 'North galactic pole', '南银极': 'South galactic pole',
 	// 星体
 	'太阳': 'Sun', '月亮': 'Moon', '水星': 'Mercury', '金星': 'Venus', '火星': 'Mars', '木星': 'Jupiter', '土星': 'Saturn',
 	'天王星': 'Uranus', '海王星': 'Neptune', '冥王星': 'Pluto', '地球': 'Earth',

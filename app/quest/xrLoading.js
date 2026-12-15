@@ -6,6 +6,15 @@ import { L } from './questI18n';
 export const XR_FAIL_READ_MS = 8000;   // 载入失败的原因在头显里留这么久
 export const XR_STALL_MS = 90000;      // 加载停在一处这么久:算没有进展
 export const PANE_RETRY_MS = 1500;
+export const CRASH_AGAIN_MS = 60000;   // 天文馆重来之后这么久之内又坏:不再重来
+
+// 取脚本:取不到隔一会儿再取两次(头显无线网一时断开很常见)
+export function retrying(load, left = 2, wait = PANE_RETRY_MS){
+	return Promise.resolve().then(load).catch((e)=>{
+		if(left <= 0){ throw e; }
+		return new Promise((r)=>{ setTimeout(r, wait); }).then(()=>retrying(load, left - 1, wait));
+	});
+}
 
 export function xrBoot(win = typeof window !== 'undefined' ? window : null){
 	return (win && win.HorosaXrBoot) || null;

@@ -7,8 +7,11 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(bash "$HERE/horosa_src.sh")
 cd "$SRC/Horosa-Web/astrostudyui"
-if [ $# -eq 0 ]; then
-  set -- src/quest src/components/planetarium src/components/astro3d src/components/direction \
+# 没点名测试文件(什么都没写,或只写了 --maxWorkers=2 这类选项):跑头显版这一组,不去跑主仓的全部测试
+NAMED=0
+for a in "$@"; do case "$a" in -*) ;; *) NAMED=1 ;; esac; done
+if [ "$NAMED" -eq 0 ]; then
+  set -- "$@" src/quest src/components/planetarium src/components/astro3d src/components/direction \
     src/utils/__tests__/localCompute.test.js
 fi
 NODE_OPTIONS=--openssl-legacy-provider npx umi-test "$@"

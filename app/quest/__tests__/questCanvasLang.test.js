@@ -79,3 +79,7 @@ test('宿主登记的整串对照优先(主限法播放卡)', ()=>{
 	registerSceneText('逆向 Converse 0°47′ · 天右60° → 海', 'Converse 0°47′ · Uranus 60° dexter → Neptune');
 	expect(sceneEnglish('逆向 Converse 0°47′ · 天右60° → 海')).toBe('Converse 0°47′ · Uranus 60° dexter → Neptune');
 });
+
+test('六个极点名都有英文', ()=>{
+	['北天极', '南天极', '北黄极', '南黄极', '北银极', '南银极'].forEach((t)=>expect(sceneEnglish(t)).toMatch(/^(North|South) (celestial|ecliptic|galactic) pole$/));
+});

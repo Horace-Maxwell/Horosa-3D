@@ -10,9 +10,38 @@ import { installSkyTurn } from '../xr/skyTurn';
 import DateTime from '../../components/comp/DateTime';
 import { clockIn } from '../questProfile';
 import { L } from '../questI18n';
+import { retrying } from '../xrLoading';
 import { skyStepArgs } from '../questXrBridge';
 
 const noopDispatch = ()=>{};
+
+// 天文馆的两份脚本(Babylon 与渲染核心)在挂载之前先取好。天文馆自己取只取一次,失败了留下的脚本标签再也等不到结果;
+// 放在这里,取不到由应用的重试与兜底接着(见 QuestApp 的 loadPane)。脚本地址与标记同天文馆,取到后它直接用
+export function loadBabylonScript(doc = document, win = window){
+	if(win.BABYLON){
+		return Promise.resolve();
+	}
+	return new Promise((resolve, reject)=>{
+		const old = doc.querySelector('script[data-horosa-babylon="1"]');
+		if(old){ old.remove(); }
+		const el = doc.createElement('script');
+		el.src = './vendor/babylon/babylon.js';
+		el.async = true;
+		el.setAttribute('data-horosa-babylon', '1');
+		el.onload = ()=>resolve();
+		el.onerror = ()=>{ el.remove(); reject(new Error('babylon.js 没有取到')); };
+		doc.head.appendChild(el);
+	});
+}
+let preloading = null;
+export function preload(){
+	if(!preloading){
+		preloading = loadBabylonScript()
+			.then(()=>import(/* webpackChunkName: "planetarium-babylon" */ '../../components/planetarium/PlanetariumBabylon'))
+			.catch((e)=>{ preloading = null; throw e; });
+	}
+	return preloading;
+}
 // 名牌纹理按 4 倍画(补丁里的 HOROSA_LABEL_SUPERSAMPLE):头显浏览器报 dpr = 1,天文馆按 2 倍画字;
 // 沉浸里名牌按视角放大好几倍(见 labelPref),2 倍画的字放大着看发糊。名牌只在建时画,所以在本模块载入时
 // (天文馆渲染核心按需载入之前)就设好。不能在这里静态引天文馆的渲染模块:它载入时就要 window.BABYLON
@@ -248,8 +277,8 @@ function PlanetariumPane({ height, fields }, ref){
 			};
 		},
 		async enterXR(opts){
-			const { enterBabylonXR } = await import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/babylonXR');
-			const { planetariumInspect } = await import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumInspect');
+			const { enterBabylonXR } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/babylonXR'));
+			const { planetariumInspect } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumInspect'));
 			const scene = findPlanetariumScene();
 			if(!scene){
 				throw new Error('天文馆还没画好');
