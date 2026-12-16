@@ -268,6 +268,7 @@ export function createSessionKeeper({
 	onLost = null,       // 停着(换模块加载中)时会话被系统结束了(按系统键退出等)
 	onTimeout = null,    // 停太久没人接手,已真结束
 	onCrash = null,      // 引擎连着很多帧画不出来
+	onLeave = null,      // 应用自己要真结束会话(不是系统收走)
 	makePainter = null,  // 加载画面的画法(启动脚本那份:星空 + 进度牌);没有就画三个加载点
 } = {}){
 	let state = 'none';
@@ -478,10 +479,14 @@ export function createSessionKeeper({
 			if(parkArmed && state === 'live' && session === s){
 				return softEnd();
 			}
+			leave();
 			return o.end.call(s);
 		};
 		o.addEventListener.call(s, 'end', onRealEnd, { once: true });
 	};
+
+	// 应用自己要结束会话(退出、起不来):说一声,免得被当成「系统收走了」又自动回来(见 site/xr-boot.js)
+	const leave = ()=>{ if(typeof onLeave === 'function'){ try{ onLeave(); }catch(e){ /* 不影响结束 */ } } };
 
 	const handOver = ()=>{
 		releasePainter();
@@ -558,6 +563,7 @@ export function createSessionKeeper({
 			if(!s){
 				return Promise.resolve();
 			}
+			leave();
 			try{
 				const p = orig ? orig.end.call(s) : s.end();
 				return p && typeof p.catch === 'function' ? p.catch(()=>{}) : Promise.resolve();

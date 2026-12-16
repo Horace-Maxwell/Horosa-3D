@@ -12,6 +12,7 @@
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
 import { reuseLayerTargets } from './layerTargets';
+import { createHandGestures, lensZoom, insideTurn, orbTurn } from './handGestures';
 import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames } from './xrSupport';
 import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
@@ -453,6 +454,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 	let pointerObs = null;
 	let offRecenter = null;
 	let offInputs = null;
+	let gestures = null;       // 空手的动作(双手缩放、单手拖动)
 	// 窗口的逐帧回调由头显帧循环代为推进(沉浸时窗口那边不跑;名牌重画、模块补间靠它)
 	const winFrames = pumpWindowFrames();
 	const dispose = ()=>{
@@ -466,6 +468,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		if(cleanup){ try{ cleanup(); }catch(e){ /* 已随场景释放 */ } }
 		if(offRecenter){ offRecenter(); }
 		if(offInputs){ offInputs(); }
+		if(gestures){ gestures.dispose(); gestures = null; }
 		if(pointerObs && scene.onPrePointerObservable){ scene.onPrePointerObservable.remove(pointerObs); }
 		meshes.forEach((m)=>{
 			try{
@@ -1058,6 +1061,12 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			rs.P = add(add(h, vscale(fh, OUT_DIST)), v3(0, -OUT_DROP, 0));
 			if(typeof sceneMode === 'function'){ try{ sceneMode('orbit'); }catch(e){ /* 场景切不过去:照样从外面看 */ } }
 		};
+		// 从外面看时改天球大小:球心不动;放大到球面离脸只剩 OUT_CLEAR 为止
+		const sizeOutside = (k)=>{
+			const room = Math.max(OUT_MIN_M, vlen(sub(rs.P, headV())) - OUT_CLEAR);
+			rs.outM = Math.min(OUT_MAX_M, room, Math.max(OUT_MIN_M, rs.outM * k));
+			rs.S = outScale();
+		};
 		const enterGround = ()=>{
 			rs.S = 1;
 			rs.P = v3(0, 0, 0);
@@ -1338,6 +1347,11 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 在天空里按下的指针:按下那一刻指着谁(与射线),松手时按它点(交给查看状态机,不交给天文馆自己的点选)
 		const skyDowns = new Map();
 		let activePid = null;
+		// 只认按在天空里的那一捏;按在面板 / 把手 / 卡片上的照旧是点按钮
+		gestures = createHandGestures({
+			session,
+			onSky: (src)=>[...skyDowns.keys()].some((pid)=>sourceOf(pid) === src),
+		});
 		const presses = xrPressTracker(scene);
 		if(scene.onPrePointerObservable && B && B.PointerEventTypes){
 			const T = B.PointerEventTypes;
@@ -1406,10 +1420,13 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				if(pi.type === T.POINTERUP && isXr && skyDowns.has(pid)){
 					const d = skyDowns.get(pid);
 					skyDowns.delete(pid);
+					pi.skipOnPointerObservable = true;
+					if(gestures && gestures.suppressed(sourceOf(pid))){   // 这一捏是在拖天空 / 缩放,不是点星
+						return;
+					}
 					const did = ins.trigger(d.obj, d.ray);
 					if(did === 'select' || did === 'same' || did === 'close'){ pulse(sourceOf(pid), 0.3, 20); }
 					if(did === 'lock' || did === 'unlock'){ pulse(sourceOf(pid), 0.6, 40); }
-					pi.skipOnPointerObservable = true;
 					return;
 				}
 				// 截下抬起,Babylon 就不再为它生成轻点 / 双击(那两样也一并截,保险);
@@ -1621,15 +1638,25 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					turnContent(qyaw(dz(s.x) * dt * 1.6));
 				}
 				if(dz(s.y)){
-					// 前推放大天球:球心不动;放大到球面离脸只剩 OUT_CLEAR 为止
-					const room = Math.max(OUT_MIN_M, vlen(sub(rs.P, headV())) - OUT_CLEAR);
-					rs.outM = Math.min(OUT_MAX_M, room, Math.max(OUT_MIN_M, rs.outM * Math.exp(-dz(s.y) * dt * 1.2)));
-					rs.S = outScale();
+					sizeOutside(Math.exp(-dz(s.y) * dt * 1.2));   // 前推放大
 				}
 				// 人走进球里:回到地面(站在天球中心)
 				if(headReady() && vlen(sub(headV(), rs.P)) < rs.outM * WALK_IN){
 					setView(VIEW_GROUND);
 					pulse(s.src, 0.4, 30);
+				}
+			}
+			// 空手的动作。会话参考空间是右手系,Babylon 是左手系:转的方向反过来
+			const g = gestures ? gestures.frame(xrFrame, sm.baseReferenceSpace || sm.referenceSpace, dt) : null;
+			if(g && g.turn){
+				if(ins){ ins.unlock(); }
+				turnContent(qyaw(-(rs.view === VIEW_GROUND ? insideTurn(g.turn, rs.lens) : orbTurn(g.turn))));
+			}
+			if(g && g.zoom !== 1){
+				if(rs.view === VIEW_GROUND){
+					rs.lens = Math.min(LENS_MAX, Math.max(1, rs.lens * lensZoom(g.zoom)));
+				}else{
+					sizeOutside(g.zoom);
 				}
 			}
 			if(recentered){
@@ -1652,7 +1679,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			}
 			ctl.tick(dt);
 			if(ins){
-				const t = aimNow();
+				const t = g && g.mode ? null : aimNow();   // 正在拖 / 缩放:不沿途点亮名牌
 				if(ins.aim(t) && t){
 					pulse(aimedBy && aimedBy.inputSource, 0.08, 8);   // 震指着它的那只手(还没按过扳机也震)
 				}

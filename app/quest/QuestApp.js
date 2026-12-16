@@ -30,6 +30,7 @@ import { registerQuestPwa, subscribePwa, applyPwaUpdate, askContentVersion } fro
 import AboutPanel from './AboutPanel';
 import { immersiveSupported } from './xr/xrSupport';
 import { createSessionKeeper } from './xr/sessionKeeper';
+import { installGlPool } from './xr/glPool';
 import { buildXrPanelState, runXrAction, launchedAsApp } from './questXrBridge';
 import XrEntry from './XrEntry';
 import { L, LANGS, getLang, setLang, onLangChange } from './questI18n';
@@ -205,11 +206,15 @@ export default function QuestApp(){
 	const keeperRef = useRef(null);
 	const keeper = ()=>{
 		if(!keeperRef.current && typeof navigator !== 'undefined' && navigator.xr){
+			const b0 = xrBoot();
 			keeperRef.current = createSessionKeeper({
+				// 申请会话经启动脚本记一笔(见 site/xr-boot.js):它管着「会话没了自动回来」与「别的页面来要会话」
+				...(b0 && b0.request ? { xr: { isSessionSupported: (...a)=>navigator.xr.isSessionSupported(...a), requestSession: (...a)=>b0.request(...a) } } : {}),
 				// 换模块加载中用户按系统键退出了:不再自动进
-				onLost: ()=>{ xrSwitchRef.current = null; if(mountedRef.current){ setXrWant(null); } },
+				onLost: ()=>{ xrSwitchRef.current = null; if(mountedRef.current){ setXrWant(null); } freshPane(); },
 				// 新模块迟迟接不上(载入失败等):会话已结束,改弹入口
 				onTimeout: ()=>{ if(mountedRef.current){ setXrWant(null); setEntryOpen(true); } },
+				onLeave: ()=>{ const b = xrBoot(); if(b){ b.leaving = true; } },
 				onCrash: ()=>{ if(leaveBrokenRef.current()){ xrExitRef.current(); } },
 				makePainter: xrBoot() ? xrBoot().createPainter : null,
 			});
@@ -218,6 +223,14 @@ export default function QuestApp(){
 	};
 	// 停着的会话没人接了(作废 / 失败 / 卸载):真结束,不把人困在加载画面里
 	const dropParked = ()=>{ const k = keeperRef.current; if(k && k.state === 'parked'){ k.endForReal(); } };
+	const glPoolRef = useRef(null);
+	// 会话真没了、这一页却是在会话里挂上的:画布借的是回收池的上下文,平面窗口里是空白的 —— 重新挂一次才看得见
+	const freshPane = ()=>{
+		window.setTimeout(()=>{
+			const k = keeperRef.current;
+			if(mountedRef.current && glPoolRef.current && (!k || k.state === 'none') && glPoolRef.current.onPage()){ setPaneTry((n)=>n + 1); }
+		}, 0);
+	};
 	const stageRef = useRef(null);
 	// 沉浸期间画面高度定住:进出头显时容器高度可能一闪为 0 或抖动,那会把 3D 画面卸掉 / 改尺寸(沉浸中改渲染尺寸三维库会拒绝)
 	const stageHLive = useStageHeight(stageRef);
@@ -243,6 +256,12 @@ export default function QuestApp(){
 		applyScale(readScalePref());
 		LOAD[initialModule()]().catch(()=>{});   // 引擎启动的同时先取第一个模块的脚本,引擎一好就能画
 		const boot = xrBoot();
+		// 会话期间换模块,显卡上下文与画面图层循环用(见 xr/glPool.js):头显浏览器不归还图层占的显存,换几次就被系统关掉
+		glPoolRef.current = installGlPool(()=>{
+			const k = keeperRef.current;
+			if(k && k.state !== 'none'){ return k.session; }
+			return boot && boot.state === 'live' ? boot.session : null;
+		});
 		immersiveSupported().then(async (ok)=>{
 			// 启动脚本一打开就申请了会话(见 site/xr-boot.js):等它有结果,有会话就接过来,第一个模块画好后交给它的引擎
 			const early = ok && boot && boot.promise ? await boot.promise : null;
@@ -446,6 +465,8 @@ export default function QuestApp(){
 							if(next === module){ setPaneBroken(null); setPaneTry((n)=>n + 1); }   // 重来同一页:重新挂一次
 							setModule(next);
 							setXrWant(next);
+						}else{
+							freshPane();
 						}
 					}, 0);
 				},
@@ -466,6 +487,7 @@ export default function QuestApp(){
 				return;
 			}
 			setXrOn(false);
+			freshPane();
 			if(inside){
 				giveUpAuto();   // 人还在头显里:换一页,或说明原因再退出
 				return;

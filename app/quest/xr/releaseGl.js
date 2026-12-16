@@ -21,6 +21,8 @@ export function releaseWhenDetached(canvas, lose, { setTimer = (f, ms)=>setTimeo
 	if(!canvas || typeof lose !== 'function'){
 		return ()=>{};
 	}
+	const pool = typeof window !== 'undefined' ? window.__horosaGlPool : null;
+	if(pool){ pool.leaving(canvas); }
 	let tries = 0;
 	let t = null;
 	const tick = ()=>{

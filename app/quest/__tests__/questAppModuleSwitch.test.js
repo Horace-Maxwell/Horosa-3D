@@ -154,6 +154,32 @@ test('加载途中用户按系统键退出(停着的会话被系统结束):不�
 	expect(xr.requestSession).toHaveBeenCalledTimes(1);
 });
 
+test('换模块途中退出:新的一页是在会话里挂上的(画布借的是回收池的),回到平面窗口要重新挂一次才看得见;没借的不重挂', async ()=>{
+	for(const leased of [true, false]){
+		const onPage = jest.fn(()=>leased && mockPanes.planetarium.mounts === 1);
+		window.__horosaGlPool = { onPage, leaving(){}, owns: ()=>false };
+		const proto = { HTMLCanvasElement: window.HTMLCanvasElement, XRWebGLBinding: window.XRWebGLBinding, WebGL2RenderingContext: window.WebGL2RenderingContext };
+		window.XRWebGLBinding = class { createProjectionLayer(){ return {}; } };
+		window.WebGL2RenderingContext = window.WebGL2RenderingContext || class {};
+		try{
+			mockPanes.planetarium = { ready: false, failed: false, entered: [], sessions: [] };
+			mockPanes.chart3d = { ready: false, failed: false, entered: [], sessions: [] };
+			const s1 = fakeSession('s1');
+			const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };
+			const opts = await startIn('chart3d', xr);
+			bindEngineExit(opts, s1);
+			await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
+			expect(mockPanes.planetarium.mounts).toBe(1);
+			await act(async ()=>{ s1.fire('end'); await tick(); });
+			expect(mockPanes.planetarium.mounts).toBe(leased ? 2 : 1);
+			act(()=>{ ReactDOM.unmountComponentAtNode(host); });
+		}finally{
+			delete window.__horosaGlPool;
+			Object.assign(window, proto);
+		}
+	}
+});
+
 test('天文馆载入失败、原来的模块也回不去:原因在加载画面上留几秒给人看,再真结束会话、改弹入口', async ()=>{
 	const s1 = fakeSession('s1');
 	const xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) };

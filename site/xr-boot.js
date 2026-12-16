@@ -7,6 +7,7 @@
 //   promise    申请的结果:会话,或 null(没申请 / 没申请到)
 //   session / painter
 //   setStatus({ text, sub, frac })   加载画面上的字与进度(0–1);换模块时的加载画面共用
+//   leaving    应用自己决定退出(不是系统收走会话):不再自动回来
 //   createPainter(session, opts)     往会话里画加载画面 → { ready, release(), stop() }(会话管家换模块时也用它)
 (function(win){
 	'use strict';
@@ -18,7 +19,9 @@
 	var PAINTER_READY_MS = 1000;
 	var PAINTER_RELEASE_MS = 10000;
 	var LOSE_CONTEXT_MS = 8000;
-	var RETRY_MS = [250, 700, 1500];     // 页面刚打开、还没拿到焦点时可能被拒:隔一会儿再试
+	// 页面刚打开、还没拿到焦点时可能被拒;刚退出就重开时,上一个会话还没收完,也会被拒(报「不支持」):隔一会儿再试
+	var RETRY_MS = [250, 400, 400, 400, 400, 400, 400, 400, 400, 400, 500, 1000, 2000, 3000];
+	var NO_TAP_TRIES = 5;   // 报「要用户点一下」(普通网页带 ?xr 打开):再试几次就作罢,把「进入天球」入口给出来
 	var PANEL_M = { w: 1.5, h: 0.9375, dist: 2 };
 	var PANEL_PX = { w: 1024, h: 640 };
 	var RING = { x: 512, y: 210, r: 118 };  // 圆环在画布上的位置(像素)
@@ -309,7 +312,10 @@
 						scene.draw(v.projectionMatrix, v.transform.inverse.matrix);
 					}
 					if(binding){ gl.bindFramebuffer(gl.FRAMEBUFFER, null); }
-					if(views.length){ api.frames += 1; }
+					if(views.length){
+						if(!api.frames && boot.painter === api){ boot.marks.first = clock(); }
+						api.frames += 1;
+					}
 				};
 				rafId = raf(frame);
 			})().catch(function(e){ api.error = e; done(); });
@@ -327,9 +333,12 @@
 			var g = gl;
 			gl = null;
 			if(g){
-				setTimer(function(){
+				var lose = function(){
 					try{ var ext = g.getExtension('WEBGL_lose_context'); if(ext){ ext.loseContext(); } }catch(e){ /* 不支持 */ }
-				}, LOSE_CONTEXT_MS);
+				};
+				// 上下文是回收池里的(见 app/quest/xr/glPool.js):还回去不影响正挂着的图层,马上还,下一份加载画面接着用同一套
+				var pool = win.__horosaGlPool;
+				if(pool && pool.owns(g)){ lose(); }else{ setTimer(lose, LOSE_CONTEXT_MS); }
 			}
 		};
 		return api;
@@ -343,28 +352,140 @@
 		}catch(e){ return false; }
 	}
 
-	var boot = { state: 'idle', session: null, painter: null, promise: null, error: null, setStatus: setStatus, getStatus: function(){ return Object.assign({}, status); }, createPainter: createPainter, INIT: INIT };
+	var clock = function(){ return win.performance && win.performance.now ? Math.round(win.performance.now()) : 0; };
+	// marks:申请 / 拿到会话 / 加载画面第一帧的时刻(毫秒,从网页打开算起),真机核对「4 秒内出画面」用
+	var boot = { marks: {}, state: 'idle', session: null, painter: null, promise: null, error: null, leaving: false, setStatus: setStatus, getStatus: function(){ return Object.assign({}, status); }, createPainter: createPainter, INIT: INIT };
 	win.HorosaXrBoot = boot;
 
+	// 会话已经结束、页面却又摆在人面前:头显浏览器会把还活着的旧页面接给新一次打开(从主页回来、重开得快时都见过),
+	// 启动脚本早跑过了,不管的话人看到的就是一个平面窗口。重新载入 = 当成一次新的打开,照样直接进沉浸。
+	// 应用内正常退出时系统随即关掉应用,等不到这一步;一分钟内至多自动回来两次,不会来回折腾
+	var BACK_MS = 1500;
+	var BACK_KEY = 'horosa.quest.xrBack.v1';
+	var backTimer = null;
+	function mayComeBack(now){
+		var past = [];
+		try{ past = JSON.parse(win.sessionStorage.getItem(BACK_KEY) || '[]'); }catch(e){ past = []; }
+		past = (Array.isArray(past) ? past : []).filter(function(t){ return now - t < 60000 && t <= now; });
+		if(past.length >= 2){ return false; }
+		past.push(now);
+		try{ win.sessionStorage.setItem(BACK_KEY, JSON.stringify(past)); }catch(e){ return false; }   // 记不住次数就不自动回来
+		return true;
+	}
+	function comeBack(ms){
+		if(backTimer !== null){ clearTimeout(backTimer); }
+		backTimer = setTimeout(function(){
+			backTimer = null;
+			if(boot.state !== 'ended' || asking || boot.leaving || doc.visibilityState !== 'visible' || (doc.hasFocus && !doc.hasFocus()) || !launchedAsApp()){ return; }
+			if(mayComeBack(Date.now())){ win.location.reload(); }
+		}, ms || BACK_MS);
+	}
+
+	// 头显浏览器同一时刻只许一个沉浸会话。上一次打开的页面没真关掉、还占着会话(按 Home 后又点图标、外壳被系统收掉)时,
+	// 新页面怎么申请都被拒,人就停在平面窗口里。被拒了就喊一声,占着的那一页把会话交出来。
+	// 头显浏览器收掉那个会话时,有时把新开的窗口也一并关了,剩下旧窗口摆在人面前(头显实测):
+	// 所以交出会话的那一页先等着 —— 听到新页面进去了才作罢,等不到就自己回到头显里
+	var YIELD_MS = 5000;   // 要比对方两次申请之间最长的间隔(3 秒,加申请本身)长
+	var myId = String(Math.random()).slice(2);
+	var line = null;
+	try{ line = typeof win.BroadcastChannel === 'function' ? new win.BroadcastChannel('horosa-quest-xr') : null; }catch(e){ line = null; }
+	if(line){
+		line.onmessage = function(ev){
+			var d = ev && ev.data;
+			if(!d || d.id === myId || (boot.state !== 'live' && boot.state !== 'ended')){ return; }
+			if(d.type === 'live'){
+				if(boot.state === 'ended'){ boot.leaving = true; }
+				return;
+			}
+			if(d.type !== 'takeover' || (boot.state === 'ended' && boot.leaving)){ return; }
+			boot.yieldSession();
+			comeBack(YIELD_MS);   // 对方还在试,每喊一声就从头等起
+		};
+	}
+	function tell(type){
+		if(line){ try{ line.postMessage({ type: type, id: myId }); }catch(e){ /* 不影响重试 */ } }
+	}
+
+	// 页面被藏着时申请必被拒:等露面再申请,不耗次数
+	function whenVisible(){
+		if(doc.visibilityState !== 'hidden'){ return null; }
+		return new Promise(function(r){
+			var on = function(){
+				if(doc.visibilityState === 'hidden'){ return; }
+				doc.removeEventListener('visibilitychange', on);
+				r();
+			};
+			doc.addEventListener('visibilitychange', on);
+		});
+	}
+
+	// 开着的会话都在这里记一笔 —— 启动时申请的、后来在平面窗口里点「进入天球」开的都算:
+	// 不记的话,人在头显里,这边却以为会话早没了,会把页面重新载入;别的页面来要,也交不出来
+	var asking = 0;
+	var endNow = null;
+	function track(session){
+		// 会话管家会换掉 session.end(换模块时不真结束):先记下原本的
+		var end = session.end;
+		if(backTimer !== null){ clearTimeout(backTimer); backTimer = null; }
+		boot.session = session;
+		boot.state = 'live';
+		boot.leaving = false;
+		boot.yielding = false;
+		endNow = function(){ if(typeof end === 'function'){ try{ Promise.resolve(end.call(session)).catch(function(){}); }catch(e){ /* 已结束 */ } } };
+		session.addEventListener('end', function(){
+			if(boot.session !== session){ return; }
+			boot.state = 'ended';
+			endNow = null;
+			if(boot.painter){ boot.painter.stop(); }
+			if(!boot.yielding){ comeBack(); }
+		}, { once: true });
+		tell('live');
+	}
+	boot.yieldSession = function(){ if(boot.state === 'live' && endNow){ boot.yielding = true; endNow(); } };
+	// 应用自己申请会话走这里(在点按的当场调,不能隔一拍)
+	boot.request = function(mode, init){
+		asking += 1;
+		var done = function(){ asking -= 1; };
+		var p;
+		try{ p = nav.xr.requestSession(mode, init); }catch(e){ p = Promise.reject(e); }
+		return p.then(function(s){ done(); track(s); return s; }, function(e){ done(); throw e; });
+	};
+
 	function attempt(i){
-		return nav.xr.requestSession('immersive-vr', INIT).catch(function(e){
+		var go = function(){ return nav.xr.requestSession('immersive-vr', INIT); };
+		var wait = whenVisible();
+		return (wait ? wait.then(go) : go()).catch(function(e){
 			boot.error = e;
-			if(i >= RETRY_MS.length || (e && e.name === 'NotSupportedError')){ throw e; }
-			return new Promise(function(r){ setTimeout(r, RETRY_MS[i]); }).then(function(){ return attempt(i + 1); });
+			var noTap = !!e && e.name === 'SecurityError';   // 不是别人占着,别去惊动
+			if(i >= (noTap ? NO_TAP_TRIES : RETRY_MS.length)){ throw e; }
+			if(!noTap){ tell('takeover'); }
+			// 真不支持(不是头显)就别等了;问不出来也照样再试
+			var ask = e && e.name === 'NotSupportedError' && nav.xr.isSessionSupported ? nav.xr.isSessionSupported('immersive-vr').catch(function(){ return true; }) : Promise.resolve(true);
+			return ask.then(function(ok){
+				if(!ok){ throw e; }
+				return new Promise(function(r){ setTimeout(r, RETRY_MS[i]); }).then(function(){ return attempt(i + 1); });
+			});
 		});
 	}
 	if(nav && nav.xr && typeof nav.xr.requestSession === 'function' && launchedAsApp()){
 		boot.state = 'requesting';
+		boot.marks.ask = clock();
 		boot.promise = attempt(0).then(function(session){
-			boot.session = session;
-			boot.state = 'live';
-			session.addEventListener('end', function(){ boot.state = 'ended'; if(boot.painter){ boot.painter.stop(); } }, { once: true });
+			boot.marks.live = clock();
+			boot.error = null;
+			track(session);
 			boot.painter = createPainter(session);
 			return session;
 		}, function(){
 			boot.state = 'failed';
 			return null;
 		});
+		// 藏起来过再露面 = 又打开了一次:连「自己退出的」也回来
+		doc.addEventListener('visibilitychange', function(){
+			if(doc.visibilityState !== 'visible'){ boot.leaving = false; }else if(boot.state === 'ended'){ comeBack(); }
+		});
+		win.addEventListener('focus', function(){ if(boot.state === 'ended'){ comeBack(); } });
+		win.addEventListener('pageshow', function(e){ if(e && e.persisted && boot.state === 'ended'){ comeBack(); } });
 		// 应用脚本没下载下来(断网):加载牌上说清楚,不让人一直干等
 		win.addEventListener('error', function(e){
 			var el = e && e.target;

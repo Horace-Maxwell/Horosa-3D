@@ -13,6 +13,7 @@
 // 走进捧在面前的球里(头进到球内):自动换成站在球心。
 // 头显里看得清(模块交 target.legible 时):1 像素的细线换成按像素定宽的粗线、淡线托亮、小字放大。
 import * as THREE from 'three';
+import { createHandGestures, lensZoom, insideTurn, orbTurn } from './handGestures';
 import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, XR_FOVEATION } from './xrSupport';
 import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
@@ -654,7 +655,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			const hit0 = pick(c);
 			const hit = hit0 && hit0.target === 'card' && !(ins && onCardBody(ins.layout, cardUv(hit0.uv).v)) ? null : hit0;
 			// 没落在板上:记下按下这一刻指着的星(与射线),松手时按它点
-			c.userData.down = hit || (ins ? { target: 'sky', obj: aimAt(c), ray: c.userData.ray || null } : null);
+			c.userData.down = hit || { target: 'sky', obj: ins ? aimAt(c) : null, ray: c.userData.ray || null };
 			activeHand = c;
 			if(!hit && c.userData.ray){ lastAimOrigin = c.userData.ray.origin; holo.sideKey = null; }   // 卡片按扣扳机的这只手重新判边
 		}
@@ -670,6 +671,9 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			return;
 		}
 		if(hit.target === 'sky'){
+			if(!ins || gestures.suppressed(c.userData.src)){   // 这一捏是在拖天球 / 缩放,不是点星
+				return;
+			}
 			const did = ins.trigger(hit.obj, hit.ray);
 			if(did === 'select' || did === 'same' || did === 'close'){ pulse(c.userData.src, 0.3, 20); }
 			if(did === 'lock' || did === 'unlock'){ pulse(c.userData.src, 0.6, 40); }
@@ -800,6 +804,11 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 	};
 	session.addEventListener('inputsourceschange', onInputsChange);
+	// 空手的动作(双手拉开 / 合拢、单手拖动):只认按在天空里的那一捏,按在面板上的照旧是点按钮
+	const gestures = createHandGestures({
+		session,
+		onSky: (src)=>controllers.some((c)=>c.userData.src === src && c.userData.down && c.userData.down.target === 'sky'),
+	});
 
 	// —— 锁定 / 准星 / 信息卡 / 放大镜:每帧 ——
 	const camV = ()=>{ const h = headNow(); return v3(h.x, h.y, h.z); };
@@ -1025,6 +1034,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		if(resume){ resume(); }
 		offScript();
 		session.removeEventListener('inputsourceschange', onInputsChange);
+		gestures.dispose();
 		if(refSpace && refSpace.removeEventListener){ refSpace.removeEventListener('reset', onRecenter); }
 		controllers.forEach((c)=>{
 			c.removeEventListener('selectstart', onSelectStart);
@@ -1275,6 +1285,18 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			}
 			state.userScale = Math.min(v.scaleMax, Math.max(v.scaleMin, state.userScale * (1 - dz(s.y) * dt * 1.2)));
 		}
+		const g = gestures.frame(xrFrame, refSpace, dt);
+		if(g.turn){
+			if(ins){ ins.unlock(); }
+			state.q = qnorm(qmul(qyaw(state.view === VIEW_INSIDE ? insideTurn(g.turn, state.lens) : orbTurn(g.turn)), state.q));
+		}
+		if(g.zoom !== 1){
+			if(state.view === VIEW_INSIDE){
+				state.lens = Math.min(LENS_MAX, Math.max(1, state.lens * lensZoom(g.zoom)));
+			}else{
+				state.userScale = Math.min(v.scaleMax, Math.max(v.scaleMin, state.userScale * g.zoom));
+			}
+		}
 		// 头位:开场头两帧 XR 相机位姿还没更新,之后取一次实测值(坐着用也能正好在球心),只取一次,免得球跟着头晃
 		if(!headMeasured && frames >= measureFrom && renderer.xr.getCamera){
 			const cam = renderer.xr.getCamera();
@@ -1354,7 +1376,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			// 射线落在卡片透明的下半截:不算点在卡上(穿过去照样指星)
 			const hit = hit0 && hit0.target === 'card' && !(ins && onCardBody(ins.layout, cardUv(hit0.uv).v)) ? null : hit0;
 			// 没落在板上:看它指着哪颗星(按过扳机的那只手优先)
-			const star = !hit ? aimAt(c) : null;
+			const star = !hit && !g.mode ? aimAt(c) : null;   // 正在拖 / 缩放:不沿途点亮名牌
 			if(star && (!aimed || c === activeHand)){
 				aimed = star;
 				aimedBy = c;

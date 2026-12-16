@@ -351,7 +351,8 @@ export const HINT_M = { width: 1.2, height: 0.15 };
 // 开场提示随输入方式与视角换:手势(没有按键与摇杆)/ 手柄;球心 / 捧在面前;天文馆(sticks:false 时摇杆另有用途,见 extra)
 export function hintText({ hands = false, sticks = true, inside = true, extra = '' } = {}){
 	if(hands){
-		return L('指向星体一捏看详情、连捏两下锁定;点视线下方的「调整」打开面板', 'Pinch on a star for details, pinch twice to lock · tap "Menu" below for the panel');
+		return L('双手捏住拉开放大、合拢缩小 · 单手捏住拖动转天球 · 对着星一捏看详情、连捏两下锁定 · 捏下方「调整」打开面板',
+			'Pinch both hands, pull apart: zoom · Pinch and drag: turn · Pinch a star: details, twice: lock · Pinch "Menu": panel');
 	}
 	const base = L('扳机指向星体看详情 · 连按两下或握把锁定 · B / Y 面板', 'Trigger on a star: details · Double-trigger or grip: lock · B / Y: menu');
 	if(extra){

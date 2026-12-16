@@ -116,6 +116,77 @@ export function holdPlaybackState(inst, memo, now){
 	}
 }
 
+// 沉浸里打开星官:天文馆自己的分片是按平面页面定的(一片几毫秒、一帧一片),头显每帧只有 13.9 毫秒,建的那三秒只剩十几帧。
+// 这里分得更细;另外建名牌时每设一次材质属性,引擎都把场景里所有网格查一遍(几百个名牌越建越慢)——
+// 新材质还没有网格在用,这一查没有意义,建的时候关掉。
+// 名牌的贴图也先不传显卡:露出后马上合进一张大图(见 xr/labelBundle),单张的那份用不上,逐张传却要占三秒;
+// 过一阵还没被合并的(合并没装上、退出沉浸)再补传
+// 名牌的画布也放内存里画:头显浏览器给每张小画布都开一块显卡画布,三百多张一起开占掉大半时间
+export const ASTERISM_XR_SLICE_MS = 3;
+export const ASTERISM_XR_PER_FRAME = 2;
+export const LABEL_FLUSH_FRAMES = 120;
+export function calmAsterismBuild(r, { now = ()=>(typeof performance !== 'undefined' ? performance.now() : Date.now()), raf = (f)=>requestAnimationFrame(f), slice = ASTERISM_XR_SLICE_MS, perFrame = ASTERISM_XR_PER_FRAME, B = (typeof window !== 'undefined' ? window.BABYLON : null) } = {}){
+	if(!r || typeof r.beginChineseAsterisms !== 'function' || typeof r.buildChineseAsterismAt !== 'function' || typeof r.ensureChineseAsterismsBuilt !== 'function'){
+		return ()=>{};
+	}
+	const Tex = B && B.DynamicTexture && B.DynamicTexture.prototype;
+	const unsent = new Map();   // 还没传过显卡的名牌贴图 → 当时的上传参数
+	const defer = (f)=>{
+		const send = Tex && Tex.update;
+		if(typeof send !== 'function'){ return f(); }
+		const Canvas = typeof HTMLCanvasElement !== 'undefined' ? HTMLCanvasElement.prototype : null;
+		const getContext = Canvas && Canvas.getContext;
+		Tex.update = function(...a){ unsent.set(this, a); };
+		if(Canvas){ Canvas.getContext = function(type, attrs){ return getContext.call(this, type, type === '2d' ? { ...(attrs || {}), willReadFrequently: true } : attrs); }; }
+		try{ return f(); }finally{
+			Tex.update = send;
+			if(Canvas){ Canvas.getContext = getContext; }
+		}
+	};
+	// 合进大图的那些:update 被合并那边接管了(自有属性),显卡副本随后释放,不用补
+	const flush = (all)=>{
+		unsent.forEach((a, t)=>{
+			if(t._texture && (all || !Object.prototype.hasOwnProperty.call(t, 'update'))){
+				try{ Tex.update.apply(t, a); }catch(e){ /* 已释放 */ }
+			}
+		});
+		unsent.clear();
+	};
+	const mine = function(){
+		if(r._asterismsBuilt){ return; }
+		r._asterismsBuilt = true;
+		const token = (r._asterismBuildToken = (r._asterismBuildToken || 0) + 1);
+		const job = r.beginChineseAsterisms((r.lastData && r.lastData.observer) || {});
+		r._asterismBuildJob = job;
+		job.group.setEnabled(false);
+		// 走这个只拨开关的入口:公开的那个属性一放开就把全部材质标成要重算(一千七百个,每帧一遍,头显实测只剩一两帧)
+		const hold = (v)=>{ if(typeof r.scene._forceBlockMaterialDirtyMechanism === 'function'){ r.scene._forceBlockMaterialDirtyMechanism(v); } };
+		const pump = ()=>{
+			if(token !== r._asterismBuildToken || r.disposed || !r.scene){ return; }
+			const started = now();
+			const held = r.scene.blockMaterialDirtyMechanism;
+			let more = true;
+			hold(true);
+			try{
+				defer(()=>{ for(let n = 0; more && n < perFrame && now() - started < slice; n += 1){ more = r.buildChineseAsterismAt(job); } });
+			}finally{ hold(held); }
+			if(more){ raf(pump); return; }
+			r._asterismBuildJob = null;
+			r.applyLayerVisibility();
+			r.reprojectStarsToDisplayTime();   // 建的那几秒天可能转过了:露出前摆到当前时刻(与天文馆自己的一致)
+			let left = LABEL_FLUSH_FRAMES;
+			const later = ()=>{ if(unsent.size && (left -= 1) > 0){ raf(later); }else{ flush(false); } };
+			raf(later);
+		};
+		pump();
+	};
+	r.ensureChineseAsterismsBuilt = mine;
+	return ()=>{
+		if(r.ensureChineseAsterismsBuilt === mine){ delete r.ensureChineseAsterismsBuilt; }
+		flush(true);
+	};
+}
+
 // 进沉浸前的两处准备,返回还原函数(可重复调用,只还原一次):
 // ① 平面画面停在「天球外观」:先无动画切回地表观测。沉浸是站在地面上看(地面、大气、折射都按地表口径);
 //    且退出时 Babylon 会把头显位置写回进入前的那台相机,写到外观相机上它会缩进球心。退出后再切回外观(存的偏好本就没动)
@@ -151,12 +222,15 @@ export function prepareForXR(inst, scene){
 	if(inst && typeof inst.setPlaybackFrameSource === 'function' && scene && scene.onBeforeRenderObservable){
 		let turn = null;
 		let turnOf = null;
+		let uncalm = ()=>{};
 		const memo = {};
 		// 一进沉浸就装、每帧先分好哪些随天转(赶在连线与名牌合并之前,见 skyTurn);渲染器换了(页面重建画布)给新的装上
 		const ensureTurn = ()=>{
 			if(turnOf !== inst.renderer){
 				if(turn){ turn.dispose(); }
+				uncalm();
 				turnOf = inst.renderer;
+				uncalm = calmAsterismBuild(turnOf);
 				turn = installSkyTurn(typeof window !== 'undefined' ? window.BABYLON : null, turnOf);
 			}else if(turn){ turn.sync(); }
 		};
@@ -172,6 +246,7 @@ export function prepareForXR(inst, scene){
 		undo.push(()=>{
 			scene.onBeforeRenderObservable.remove(obs);
 			if(turn){ try{ turn.dispose(); }catch(e){ /* 已随场景释放 */ } turn = null; }
+			uncalm();
 			if(!inst._isUnmounted){
 				inst.setPlaybackFrameSource(null);   // 播放中就从最后一帧接着用浏览器逐帧播
 			}

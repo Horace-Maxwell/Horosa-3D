@@ -148,6 +148,19 @@ test('unpark 撤销换模块:之后的 end() 真结束;endForReal 停着时直�
 	await expect(c.xr.requestSession('immersive-vr', {})).rejects.toMatchObject({ name: 'NotSupportedError' });
 });
 
+test('应用自己结束会话时说一声(系统收走的、换模块的不说)', async ()=>{
+	const onLeave = jest.fn();
+	const a = await liveKeeper({ onLeave });
+	a.k.park();
+	await a.s.end();          // 换模块:不算
+	expect(onLeave).not.toHaveBeenCalled();
+	await a.k.endForReal();
+	expect(onLeave).toHaveBeenCalledTimes(1);
+	const b = await liveKeeper({ onLeave });
+	await b.s.end();          // 面板里点退出
+	expect(onLeave).toHaveBeenCalledTimes(2);
+});
+
 test('停着时管家挂自己的图层画黑底 + 加载点(先试 baseLayer,开了 layers 功能被拒就改投影层);新引擎接手时停画,上下文晚几秒才丢', async ()=>{
 	const calls = [];
 	const ext = { loseContext: jest.fn() };

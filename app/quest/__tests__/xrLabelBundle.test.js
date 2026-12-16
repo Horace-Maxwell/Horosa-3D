@@ -280,3 +280,20 @@ test('拿不到牌面顶点 / 没有画布可拷的名牌不藏(宿主照旧画)
 	expect(labels.slice(2).every((m)=>m.layerMask === 0)).toBe(true);
 	lb.dispose();
 });
+
+test('整组还关着、名牌一片一片地建(中间有几帧没新增):不提前合并;露出来才合成一次、整张图只传一次', ()=>{
+	const { scene, group } = world(12);
+	group.setEnabled(false);
+	const lb = installLabelBundles(B, scene, { makeAtlas: makeAtlas(scene), stableFrames: 3 });
+	for(let i = 12; i < 40; i += 1){
+		label(scene, group, i);
+		frame(scene, 6);
+	}
+	expect(lb.count).toBe(0);
+	expect(atlases).toHaveLength(0);
+	group.setEnabled(true);
+	frame(scene, 8);
+	expect(lb.count).toBe(40);
+	expect(atlases.reduce((n, a)=>n + a.upload.mock.calls.length, 0)).toBe(atlases.length);
+	lb.dispose();
+});

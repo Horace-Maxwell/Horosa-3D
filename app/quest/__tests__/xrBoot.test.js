@@ -19,18 +19,21 @@ function gl(){
 	});
 	return { g, calls };
 }
-function boot({ standalone = true, search = '', session = null, fail = 0, stored = null } = {}){
+function boot({ standalone = true, search = '', session = null, fail = 0, failName = 'SecurityError', supported = true, stored = null, channel = undefined, visibility = 'visible' } = {}){
 	const G = gl();
 	const ctx2d = new Proxy({ texts: [] }, { get(t, k){ if(k in t){ return t[k]; } if(k === 'fillText'){ return (s)=>t.texts.push(s); } if(k === 'measureText'){ return (s)=>({ width: s.length * 20 }); } return ()=>{}; }, set(){ return true; } });
 	let left = fail;
-	const requestSession = jest.fn(()=>(left-- > 0 ? Promise.reject(Object.assign(new Error('no'), { name: 'SecurityError' })) : Promise.resolve(session)));
+	const requestSession = jest.fn(()=>(left-- > 0 ? Promise.reject(Object.assign(new Error('no'), { name: failName })) : Promise.resolve(session)));
 	const win = {
-		location: { search },
+		location: { search, reload: jest.fn() },
+		sessionStorage: { m: {}, getItem(k){ return this.m[k] || null; }, setItem(k, v){ this.m[k] = v; } },
 		matchMedia: (q)=>({ matches: standalone && /standalone/.test(q) }),
 		localStorage: { getItem: ()=>stored },
-		navigator: { xr: { requestSession } },
-		document: { createElement: ()=>({ getContext: (k)=>(k === '2d' ? ctx2d : G.g) }) },
-		addEventListener(){},
+		navigator: { xr: { requestSession, isSessionSupported: ()=>Promise.resolve(supported) } },
+		BroadcastChannel: channel,
+		document: { visibilityState: visibility, on: {}, ons: {}, addEventListener(t, f){ this.on[t] = f; (this.ons[t] = this.ons[t] || []).push(f); }, removeEventListener(t, f){ this.ons[t] = (this.ons[t] || []).filter((g)=>g !== f); }, createElement: ()=>({ getContext: (k)=>(k === '2d' ? ctx2d : G.g) }) },
+		ons: {},
+		addEventListener(t, f){ (this.ons[t] = this.ons[t] || []).push(f); },
 	};
 	// eslint-disable-next-line no-new-func
 	new Function('window', 'XRWebGLLayer', 'XRWebGLBinding', SRC)(win, win.Layer, undefined);
@@ -78,10 +81,10 @@ test('刚打开时被拒:隔一会儿再试;一直被拒就交给应用(结果�
 	const a = boot({ session: s, fail: 1 });
 	expect(await a.b.promise).toBe(s);
 	expect(a.requestSession).toHaveBeenCalledTimes(2);
-	const z = boot({ session: s, fail: 9 });
+	const z = boot({ session: s, fail: 99 });
 	expect(await z.b.promise).toBe(null);
 	expect(z.b.state).toBe('failed');
-});
+}, 20000);
 
 test('加载画面:按头的位姿画两只眼、牌上有字;交接后等新图层换上才停', async ()=>{
 	const s = fakeSession();
@@ -109,3 +112,196 @@ test('加载画面:按头的位姿画两只眼、牌上有字;交接后等新图
 	tick(64);
 	expect(s.rafs).toHaveLength(0);
 });
+
+describe('会话没了、页面却还摆在人面前(头显浏览器把旧页面接给了新一次打开)', ()=>{
+	const ended = async (opt)=>{
+		const s = fakeSession();
+		const r = boot({ session: s, ...opt });
+		await r.b.promise;
+		return { ...r, s };
+	};
+	afterEach(()=>jest.useRealTimers());
+	test('一秒半后还看得见:重新载入,直接回到头显里', async ()=>{
+		const { win, s } = await ended();
+		jest.useFakeTimers();
+		s.on_end();
+		expect(win.location.reload).not.toHaveBeenCalled();
+		jest.advanceTimersByTime(1600);
+		expect(win.location.reload).toHaveBeenCalledTimes(1);
+	});
+	test('应用随即被系统关掉(页面藏起来)、或是应用自己退出的:不动', async ()=>{
+		const a = await ended();
+		const b = await ended();
+		jest.useFakeTimers();
+		a.s.on_end();
+		a.win.document.visibilityState = 'hidden';
+		b.b.leaving = true;
+		b.s.on_end();
+		jest.advanceTimersByTime(5000);
+		expect(a.win.location.reload).not.toHaveBeenCalled();
+		expect(b.win.location.reload).not.toHaveBeenCalled();
+		// 之后又打开:回来
+		a.win.document.visibilityState = 'visible';
+		a.win.document.on.visibilitychange();
+		jest.advanceTimersByTime(1600);
+		expect(a.win.location.reload).toHaveBeenCalledTimes(1);
+	});
+	test('一分钟内最多自动回来两次', async ()=>{
+		const { win, s } = await ended();
+		jest.useFakeTimers();
+		s.on_end();
+		for(let i = 0; i < 4; i += 1){
+			jest.advanceTimersByTime(1600);
+			win.document.on.visibilitychange();
+		}
+		expect(win.location.reload).toHaveBeenCalledTimes(2);
+	});
+});
+
+test('刚退出就重开:上一个会话没收完时报「不支持」,隔一会儿再试就进得去;设备真不支持则立刻作罢', async ()=>{
+	const s = fakeSession();
+	const a = boot({ session: s, fail: 2, failName: 'NotSupportedError' });
+	expect(await a.b.promise).toBe(s);
+	expect(a.requestSession).toHaveBeenCalledTimes(3);
+	const b = boot({ session: s, fail: 9, failName: 'NotSupportedError', supported: false });
+	expect(await b.b.promise).toBe(null);
+	expect(b.requestSession).toHaveBeenCalledTimes(1);
+	expect(b.b.state).toBe('failed');
+});
+
+describe('别的页面还占着会话', ()=>{
+	// 同一个名字的频道互相听得见,自己发的自己听不见
+	const channels = ()=>{
+		const all = [];
+		return class { constructor(){ all.push(this); this.onmessage = null; } postMessage(data){ all.filter((c)=>c !== this && c.onmessage).forEach((c)=>c.onmessage({ data })); } };
+	};
+	const fakeEnd = (s)=>{ s.end = jest.fn(()=>{ s.on_end(); return Promise.resolve(); }); return s; };
+
+	test('新打开的被拒:请占着的那一页交出来,隔一会儿就进得去;旧的那页不再自己回来', async ()=>{
+		const BC = channels();
+		const old = fakeEnd(fakeSession());
+		const end = old.end;
+		const a = boot({ session: old, channel: BC });
+		await a.b.promise;
+		old.end = ()=>Promise.reject(new Error('管家接管了 end,换模块时不真结束'));
+		const b = boot({ session: fakeSession(), fail: 1, failName: 'NotSupportedError', channel: BC });
+		await b.b.promise;
+		expect(end).toHaveBeenCalledTimes(1);
+		expect(a.b.state).toBe('ended');
+		expect(a.b.leaving).toBe(true);
+		expect(b.b.state).toBe('live');
+	});
+
+	test('一次就进去了的不打扰别人', async ()=>{
+		const BC = channels();
+		const old = fakeEnd(fakeSession());
+		await boot({ session: old, channel: BC }).b.promise;
+		await boot({ session: fakeSession(), channel: BC }).b.promise;
+		expect(old.end).not.toHaveBeenCalled();
+	});
+
+	test('交出来之后新页面却没了(浏览器把它一并关了):等几秒,自己回到头显里', async ()=>{
+		const BC = channels();
+		const old = fakeEnd(fakeSession());
+		const a = boot({ session: old, channel: BC });
+		await a.b.promise;
+		jest.useFakeTimers();
+		try{
+			const line = new BC();
+			line.postMessage({ type: 'takeover', id: 'x' });
+			jest.advanceTimersByTime(4000);
+			line.postMessage({ type: 'takeover', id: 'x' });   // 还在试:从头等起
+			jest.advanceTimersByTime(4900);
+			expect(a.win.location.reload).not.toHaveBeenCalled();
+			jest.advanceTimersByTime(200);
+			expect(a.win.location.reload).toHaveBeenCalledTimes(1);
+		}finally{ jest.useRealTimers(); }
+	});
+
+	test('交出来之后听到新页面进去了:不回来抢', async ()=>{
+		const BC = channels();
+		const a = boot({ session: fakeEnd(fakeSession()), channel: BC });
+		await a.b.promise;
+		jest.useFakeTimers();
+		try{
+			const line = new BC();
+			line.postMessage({ type: 'takeover', id: 'x' });
+			line.postMessage({ type: 'live', id: 'x' });
+			jest.advanceTimersByTime(20000);
+			expect(a.win.location.reload).not.toHaveBeenCalled();
+		}finally{ jest.useRealTimers(); }
+	});
+});
+
+test('页面还被藏着:等露面再申请,不耗次数', async ()=>{
+	const s = fakeSession();
+	const { win, b, requestSession } = boot({ session: s, visibility: 'hidden' });
+	await Promise.resolve();
+	expect(requestSession).not.toHaveBeenCalled();
+	win.document.visibilityState = 'visible';
+	win.document.ons.visibilitychange.slice().forEach((f)=>f());
+	expect(await b.promise).toBe(s);
+	expect(requestSession).toHaveBeenCalledTimes(1);
+});
+
+describe('后来在平面窗口里点「进入天球」开的会话', ()=>{
+	const second = async (opt = {})=>{
+		const first = fakeSession();
+		const r = boot({ session: first, ...opt });
+		await r.b.promise;
+		const s = fakeSession();
+		s.end = jest.fn(()=>{ s.on_end(); return Promise.resolve(); });
+		r.requestSession.mockImplementation(()=>Promise.resolve(s));
+		return { ...r, first, s };
+	};
+	afterEach(()=>jest.useRealTimers());
+
+	test('进去之后,先前排着的重新载入作废;得到焦点、藏起再露面也不重新载入', async ()=>{
+		const { win, b, first, s } = await second();
+		first.on_end();
+		expect(await b.request('immersive-vr', {})).toBe(s);
+		expect(b.state).toBe('live');
+		jest.useFakeTimers();
+		win.ons.focus.forEach((f)=>f());
+		win.document.visibilityState = 'hidden';
+		win.document.ons.visibilitychange.forEach((f)=>f());
+		win.document.visibilityState = 'visible';
+		win.document.ons.visibilitychange.forEach((f)=>f());
+		jest.advanceTimersByTime(10000);
+		expect(win.location.reload).not.toHaveBeenCalled();
+	});
+
+	test('还在申请的时候不重新载入;没申请到则照旧回来', async ()=>{
+		const { win, b, first, requestSession } = await second();
+		let refuse = null;
+		requestSession.mockImplementation(()=>new Promise((r, j)=>{ refuse = j; }));
+		jest.useFakeTimers();
+		first.on_end();
+		const asked = b.request('immersive-vr', {}).catch(()=>'refused');
+		jest.advanceTimersByTime(3000);
+		expect(win.location.reload).not.toHaveBeenCalled();
+		refuse(new Error('no'));
+		expect(await asked).toBe('refused');
+		win.ons.focus.forEach((f)=>f());
+		jest.advanceTimersByTime(1600);
+		expect(win.location.reload).toHaveBeenCalledTimes(1);
+	});
+
+	test('别的页面来要:同样交得出来', async ()=>{
+		const { b, first, s } = await second();
+		first.on_end();
+		await b.request('immersive-vr', {});
+		b.yieldSession();
+		expect(s.end).toHaveBeenCalledTimes(1);
+		expect(b.state).toBe('ended');
+	});
+});
+
+test('只是要用户点一下(普通网页):不去惊动别的窗口,试几次就作罢', async ()=>{
+	const said = [];
+	const BC = class { postMessage(d){ said.push(d.type); } };
+	const { b, requestSession } = boot({ standalone: false, search: '?xr', session: fakeSession(), fail: 99, channel: BC });
+	expect(await b.promise).toBe(null);
+	expect(requestSession).toHaveBeenCalledTimes(6);
+	expect(said).toEqual([]);
+}, 10000);

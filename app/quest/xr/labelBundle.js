@@ -363,6 +363,13 @@ export function installLabelBundles(B, scene, { min = LABEL_BUNDLE_MIN, size = A
 				waiting.delete(parent);
 				return;
 			}
+			// 整组还关着:可能是天文馆正一片一片地建(星官几百个名牌,建完才露出)。这时按「数目稳住了」去合并会合早 ——
+			// 之后每来一个名牌就重传一次整张大图,显卡队列堵上几十秒(头显实测只剩一两帧)。露出来了再从头数
+			if(typeof parent.isEnabled === 'function' && !parent.isEnabled()){
+				w.n = -1;
+				w.at = frame;
+				return;
+			}
 			const sib = siblingsOf(parent, w.rg);
 			if(sib.length !== w.n){
 				w.n = sib.length;

@@ -23,7 +23,7 @@
 
 主限法天球:把主限推运画在天球上,0 至 100 岁的时间轴上逐条点开,顺向、逆向一目了然。
 
-沉浸为先:一打开就站在天球正中、脚踩地面环视四周。要调时间、换命盘、开关星座连线与二十八宿,点视线下方的「调整」(或按 B / Y 键),面板浮在视线下方,不挡天空。手柄与手势都能用:扳机或食指拇指一捏就是点选。
+沉浸为先:一打开就站在天球正中、脚踩地面环视四周。要调时间、换命盘、开关星座连线与二十八宿,点视线下方的「调整」(或按 B / Y 键),面板浮在视线下方,不挡天空。手柄与手势都能用:扳机或食指拇指一捏就是点选;徒手时捏住拖动转动视角,双手捏住拉开、合拢就是放大、缩小。
 
 全部计算都在头显本机完成:不注册、不联网、不上传。命盘只存在这台头显上,最多可存 200 个。
 
@@ -37,7 +37,7 @@ Planetarium: pick any date, time and place between 1200 and 2999 and see the rea
 
 Primary-direction sphere: primary directions drawn on the sphere, with a 0 to 100 year timeline you can step through; direct and converse at a glance.
 
-Immersive first: the app opens with you standing on the ground at the centre of the sky. To change the time, switch charts or toggle constellation lines and the lunar mansions, point at the "Menu" tab below your line of sight (or press B / Y); the panel floats low so it never blocks the sky. Works with controllers or hand tracking: pull the trigger or pinch to select.
+Immersive first: the app opens with you standing on the ground at the centre of the sky. To change the time, switch charts or toggle constellation lines and the lunar mansions, point at the "Menu" tab below your line of sight (or press B / Y); the panel floats low so it never blocks the sky. Works with controllers or hand tracking: pull the trigger or pinch to select; with bare hands, pinch and drag to turn, or pinch with both hands and pull apart or together to zoom in or out.
 
 Everything is computed on the headset: no account, no network, no uploads. Charts stay on this headset; up to 200 can be saved.
 

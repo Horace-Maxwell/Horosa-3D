@@ -1,5 +1,5 @@
 // 天文馆进沉浸前的准备与还原:「天球外观」先无动画切回地表观测、退出后切回;播放改由渲染前观察者驱动、退出后换回
-import { prepareForXR, observationNow } from '../panes/PlanetariumPane';
+import { prepareForXR, observationNow, calmAsterismBuild } from '../panes/PlanetariumPane';
 
 const observable = ()=>{
 	const fns = [];
@@ -121,4 +121,93 @@ describe('沉浸里播放的逐帧来源', ()=>{
 		}
 		expect(writes).toBe(3);
 	});
+});
+
+describe('沉浸里分片建星官', ()=>{
+	const host = (n)=>{
+		const r = {
+			scene: { b: false, get blockMaterialDirtyMechanism(){ return this.b; }, set blockMaterialDirtyMechanism(v){ throw new Error('这个入口一放开就全部重算'); }, _forceBlockMaterialDirtyMechanism(v){ this.b = v; } }, lastData: { observer: { a: 1 } }, seen: [],
+			beginChineseAsterisms: (o)=>({ o, index: 0, group: { on: true, setEnabled(v){ this.on = v; } } }),
+			buildChineseAsterismAt(job){ job.index += 1; clock += 2; this.seen.push(this.scene.blockMaterialDirtyMechanism); return job.index < n; },
+			applyLayerVisibility: jest.fn(), reprojectStarsToDisplayTime: jest.fn(),
+		};
+		Object.setPrototypeOf(r, { ensureChineseAsterismsBuilt(){ this.hostRan = true; } });
+		return r;
+	};
+	let clock = 0;
+	const frames = [];
+	const opts = { now: ()=>clock, raf: (f)=>frames.push(f), slice: 3 };
+	beforeEach(()=>{ clock = 0; frames.length = 0; });
+
+	test('每帧只建一小片,建的时候不逐个检查全场材质;建完露出并摆到当前时刻,只建一次', ()=>{
+		const r = host(7);
+		calmAsterismBuild(r, opts);
+		r.ensureChineseAsterismsBuilt();
+		expect(r.seen.length).toBe(2);
+		const { group } = r._asterismBuildJob;
+		expect(group.on).toBe(false);
+		expect(r.scene.blockMaterialDirtyMechanism).toBe(false);
+		while(frames.length){ frames.shift()(); }
+		expect(r.seen).toEqual(Array(7).fill(true));
+		expect(r.applyLayerVisibility).toHaveBeenCalledTimes(1);
+		expect(r.reprojectStarsToDisplayTime).toHaveBeenCalledTimes(1);
+		r.ensureChineseAsterismsBuilt();
+		expect(r.seen.length).toBe(7);
+	});
+
+	test('建到一半场景换了:旧的不再往下建;撤掉之后用回天文馆自己的', ()=>{
+		const r = host(9);
+		const undo = calmAsterismBuild(r, opts);
+		r.ensureChineseAsterismsBuilt();
+		r._asterismBuildToken += 1;
+		while(frames.length){ frames.shift()(); }
+		expect(r.seen.length).toBe(2);
+		undo();
+		r.ensureChineseAsterismsBuilt();
+		expect(r.hostRan).toBe(true);
+	});
+});
+
+test('引擎里确有那个只拨开关、不触发全部重算的入口', ()=>{
+	// eslint-disable-next-line global-require
+	const B = require(require('path').resolve(__dirname, '../../../node_modules/babylonjs/babylon.max.js'));
+	const scene = new B.Scene(new B.NullEngine());
+	const all = jest.spyOn(scene, 'markAllMaterialsAsDirty');
+	scene._forceBlockMaterialDirtyMechanism(true);
+	expect(scene.blockMaterialDirtyMechanism).toBe(true);
+	scene._forceBlockMaterialDirtyMechanism(false);
+	expect(scene.blockMaterialDirtyMechanism).toBe(false);
+	expect(all).not.toHaveBeenCalled();
+});
+
+test('建星官时名牌贴图先不逐张传显卡;过一阵没被合并的补传,撤掉时全补', ()=>{
+	const sent = [];
+	class Tex { constructor(n){ this.n = n; this._texture = {}; } }
+	Tex.prototype.update = function(flip){ sent.push([this.n, flip]); };
+	const B = { DynamicTexture: Tex };
+	const mk = ()=>{
+		const texs = [];
+		return { texs, scene: {}, beginChineseAsterisms: ()=>({ index: 0, group: { setEnabled(){} } }), buildChineseAsterismAt(job){ const t = new Tex(job.index); t.update(true); texs.push(t); job.index += 1; return job.index < 3; }, applyLayerVisibility(){}, reprojectStarsToDisplayTime(){}, ensureChineseAsterismsBuilt(){} };
+	};
+	const frames = [];
+	const opts = { now: ()=>0, raf: (f)=>frames.push(f), B, perFrame: 9 };
+	const a = mk();
+	const undoA = calmAsterismBuild(a, opts);
+	a.ensureChineseAsterismsBuilt();
+	expect(sent).toEqual([]);
+	a.texs[0].update = ()=>{};                  // 合进大图的:合并那边接管了
+	a.texs[1]._texture = null;                  // 显卡副本已释放的
+	while(frames.length){ frames.shift()(); }
+	expect(sent).toEqual([[2, true]]);
+	undoA();
+	expect(sent.length).toBe(1);
+	new Tex(9).update(false);
+	expect(sent.pop()).toEqual([9, false]);      // 别的贴图照常传
+
+	const b = mk();
+	const undoB = calmAsterismBuild(b, opts);
+	b.ensureChineseAsterismsBuilt();
+	b.texs[0].update = ()=>{};
+	undoB();
+	expect(sent.slice(1).map((x)=>x[0])).toEqual([0, 1, 2]);
 });

@@ -293,8 +293,14 @@ describe('面板文字与提示', ()=>{
 		expect(hintText({ hands: false, sticks: true, extra: '某某' })).toMatch(/ · 某某$/);
 		// 两行以内
 		expect(hintLines(inside, 38, 1520).length).toBeLessThanOrEqual(2);
+		// 空手的提示:两种语言都整句放得下,不截尾
+		const { textWidth } = require('../xr/xrPanel');
+		const fits = ()=>hintLines(hintText({ hands: true }), 38, 1520).forEach((ln)=>expect(textWidth(ln, 38)).toBeLessThanOrEqual(1520));
+		expect(hintText({ hands: true })).toMatch(/双手.*放大.*拖动/);
+		fits();
 		// 英文界面
 		setLang('en');
+		fits();
 		expect(hintText({ hands: false, sticks: true, inside: true })).toMatch(/Trigger.*details.*lock.*B \/ Y: menu/);
 		setLang('zh');
 	});
