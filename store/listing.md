@@ -62,12 +62,12 @@ Everything is computed on the headset: no account, no network, no uploads. Chart
 | `cover-portrait-1008x1440.png` | 竖版封面(中文字) | 1008×1440 |
 | `hero-3000x900.png` | 头图(10:3,中文字) | 3000×900 |
 | `universal-2560x1440.png` | 通用底图(后台 Universal basic asset,Meta 自动裁四种封面;标题居中、四种裁法的安全区都留得住) | 2560×1440 |
-| `en/` 下同名五张 | 英文版封面 / 头图(Horosa 3D + 英文副标题),填 English (US) 时用 | 同上 |
-| `icon-512.png` | 应用图标(24 位、实心、直角) | 512 |
+| `en/` 下同名五张 | 英文版封面 / 头图(图标 + Horosa 3D),填 English (US) 时用 | 同上 |
+| `icon-512.png` | **应用图标**(24 位、实心、直角、不带字):传后台的 **Icon** 一栏,头显应用库与商店显示的就是它;别拿方版封面或通用底图顶替 | 512 |
 | `screenshots/01..05*.png` | 截图(3D 场景,不带文字说明,中英共用) | 2560×1440 |
 
 `icon-1024.png` 会被 `assemble_site.py` 换成站点用的带透明圆角图标,不要拿它传商店。
 
-封面只放图标 + 名称,不加副标题 / 标语(VRC.Quest.Asset.2);文字不进四边出血区(Asset.3),字号不小于 24pt(Asset.8)。
+封面以图标为主体、名称小字在下,不加副标题 / 标语(VRC.Quest.Asset.2);除 Icon 外每张都必须带应用全名(资产指南);文字不进四边出血区(Asset.3),字号不小于 24pt(Asset.8)。
 
 尺寸依据 Meta 资产指南与开发者博客;上传前以后台预览框给的尺寸与安全区为准(封面上下各 20% 不放文字,生成脚本已遵守)。

@@ -194,6 +194,9 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 
 从打开页面到第一帧沉浸画面约 0.8 秒。稳定状态最低帧数:天文馆 72,星官全开 72,星官 + 3600 倍播放 66,专业星图 72,专业星图 + 3600 倍 65,3D 星盘 72,主限法 72;换模块的那一秒会掉。
 
+- 正式包 0.1.3 装到头显后复核(2026-12-15):退出重开、Home 后点图标、外壳进程被收掉、强行停止共 22 次全部进得去,不崩;帧率与上面一致(专业星图 + 3600 倍最低 63)。
+- **头显截图用 `adb shell am startservice -n com.oculus.metacam/.capture.CaptureService -a TAKE_SCREENSHOT`**(存到 `/sdcard/Oculus/Screenshots`,用完删):`screencap` 在切过主界面之后常常整张全黑,而人眼看到的画面是正常的。
+
 ## 6. 商店材料
 
 | 件 | 位置 / 生成 |
