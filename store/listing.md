@@ -52,6 +52,7 @@ Everything is computed on the headset: no account, no network, no uploads. Chart
 - 输入:手柄 + 手势追踪(真机把手势点选验过再勾手势)
 - 内容分级问卷:无暴力、无用户交流、无应用内购买、无数据收集
 - 隐私政策地址:站点下的 `privacy.html`(站点地址定下后填)
+- 支持邮箱:同 `config/quest_release.json` 的 `supportEmail`
 
 ## 素材(由 `make_store_art.py` / `store_shots.mjs` 生成到 `build/store/`)
 

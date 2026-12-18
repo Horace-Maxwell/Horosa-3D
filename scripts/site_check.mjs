@@ -11,6 +11,8 @@ const { chromium } = await import(pathToFileURL(path.join(pwDir, 'node_modules/p
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const context = await browser.newContext({ viewport: { width: Number(w), height: Number(h) } });
 const page = await context.newPage();
+// 界面缺省英文;下面按中文按钮名找模块,先把界面语言存成中文(questI18n.js 的 LANG_KEY)
+await page.addInitScript(()=>{ try{ localStorage.setItem('horosa.quest.lang.v1', 'zh'); }catch(e){} });
 const errors = [];
 page.on('console', (m)=>{ if(m.type() === 'error'){ errors.push(m.text().slice(0, 300)); } });
 page.on('pageerror', (e)=>errors.push(`pageerror: ${e.message.slice(0, 300)}`));

@@ -202,7 +202,7 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 | 件 | 位置 / 生成 |
 |---|---|
 | 商店文案(中英)、后台勾选建议 | `store/listing.md` |
-| 隐私政策 | `site/privacy.html`,随站点发布在 `<站点>/privacy.html` |
+| 隐私政策 | `site/privacy.html`,随站点发布在 `<站点>/privacy.html`;页末「联系」里的邮箱是写死的,换支持邮箱时和 `config/quest_release.json` 的 `supportEmail`(「关于」面板显示它)一起改 |
 | 截图 / 封面 / 头图 / 图标 | `bash scripts/store_assets.sh <playwright-core 目录> <chrome-headless-shell>` → `build/store/`(截图用固定示例盘,每次一样;商店上传 `screenshots/` 五张场景图,横 / 方 / 竖封面 2560×1440 / 1440×1440 / 1008×1440,图标 24 位实心直角) |
 | 应用内法律声明 | 顶栏「关于」:AGPL 声明、许可全文、第三方组件 |
 | 打包前自检 | `bash scripts/package_store.sh <站点 https 地址/>` |
