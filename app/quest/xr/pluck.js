@@ -2,7 +2,7 @@
 //   对着一颗星捏住(或扣住扳机),往怀里一拉 → 它飞到手上变成发光小球、旁边浮出信息卡;
 //   松开 → 小球飞回天上原位。
 // 判定:按下那一刻指着星的那只手,掌心离头的距离比按下以来最远时近了 PULL_M 就算「拉」。
-// 往旁边拖(转天)先成立的让给拖动:手势那边报这只手已在拖,就不再等它拉。
+// 两只手一起捏住是在缩放:手势那边报这只手在缩放,就不再等它拉。
 // 坐标一律在会话参考空间里算(右手系、米),引擎自己换算。
 import { palmOf } from './handGestures';
 
@@ -58,10 +58,10 @@ export function createPluck({ session }){
 			const p = src ? arms.get(src) : null;
 			return !!(p && p.held);
 		},
-		// 每帧一次;dragging(src) = 这只手是不是已经在拖着转天。返回这一帧的事件(数组逐帧复用):
+		// 每帧一次;busy(src) = 这只手是不是已经另作他用(两手缩放)。返回这一帧的事件(数组逐帧复用):
 		//   { type: 'pluck', src, target }  摘下来了
 		//   { type: 'drop', src, target }   松手了(该飞回去)
-		frame(frame, space, { dragging = null } = {}){
+		frame(frame, space, { busy = null } = {}){
 			out.length = 0;
 			while(queue.length){ out.push(queue.shift()); }
 			if(session && session.visibilityState && session.visibilityState !== 'visible'){
@@ -81,8 +81,8 @@ export function createPluck({ session }){
 				if(p.held){
 					return;
 				}
-				if(dragging && dragging(src)){
-					arms.delete(src);   // 成了拖动:是在转天,不是摘星
+				if(busy && busy(src)){
+					arms.delete(src);   // 成了两手缩放:不是摘星
 					return;
 				}
 				const palm = palmOf(frame, src, space);

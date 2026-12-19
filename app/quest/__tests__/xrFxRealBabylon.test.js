@@ -38,15 +38,15 @@ function world(S = 1){
 	return { scene, rig, ui, camera, tip, hand };
 }
 
-test('三样都建得出来;捏合闪光亮在两指尖中间(人节点转过、放大过也在手上),扩开淡掉后灭', ()=>{
+test('两样都建得出来(不再有防晕暗角);捏合闪光亮在两指尖中间(人节点转过、放大过也在手上),扩开淡掉后灭', ()=>{
 	const w = world(2);
-	const fx = babylonFx(B, w.scene, w.ui, w.camera);
+	const fx = babylonFx(B, w.scene, w.ui);
 	const flash = w.scene.getMeshByName('quest-xr-flash-right');
 	expect(flash).toBeTruthy();
 	expect(w.scene.particleSystems.length).toBe(2);
-	expect(w.scene.getMeshByName('quest-xr-vignette').parent).toBe(w.camera);
+	expect(w.scene.getMeshByName('quest-xr-vignette')).toBe(null);
 	fx.flash('right', w.hand);
-	fx.step(1 / 72, ()=>null, 2, 0, true);
+	fx.step(1 / 72, ()=>null, 2);
 	expect(flash.isEnabled()).toBe(true);
 	// 两指尖中点的世界位置(公告板网格的真实落点,不靠全局的 BillboardUseParentOrientation)
 	B.TransformNode.BillboardUseParentOrientation = false;
@@ -58,7 +58,7 @@ test('三样都建得出来;捏合闪光亮在两指尖中间(人节点转过、
 	expect(at.z).toBeCloseTo(mid.z, 4);
 	expect(flash.scaling.x).toBeGreaterThan(2);   // 人放大 2 倍:闪光跟着放大
 	expect(flash.material.alpha).toBeGreaterThan(0);
-	for(let i = 0; i < 30; i += 1){ fx.step(1 / 72, ()=>null, 2, 0, true); }
+	for(let i = 0; i < 30; i += 1){ fx.step(1 / 72, ()=>null, 2); }
 	expect(flash.isEnabled()).toBe(false);
 	fx.dispose();
 	expect(w.scene.particleSystems.length).toBe(0);
@@ -68,12 +68,12 @@ test('三样都建得出来;捏合闪光亮在两指尖中间(人节点转过、
 test('指尖星尘:手不动不撒,挥起来才撒;发射点 = 指尖的世界位置(人节点转过、放大 S 倍也对);粒子大小随 S', ()=>{
 	const S = 200;
 	const w = world(S);
-	const fx = babylonFx(B, w.scene, w.ui, w.camera);
+	const fx = babylonFx(B, w.scene, w.ui);
 	const ps = w.scene.particleSystems.find((p)=>p.name === 'quest-xr-dust-right');
 	const handOf = (h)=>(h === 'right' ? w.hand : null);
-	for(let i = 0; i < 10; i += 1){ fx.step(1 / 72, handOf, S, 0, false); }
+	for(let i = 0; i < 10; i += 1){ fx.step(1 / 72, handOf, S); }
 	expect(ps.emitRate).toBe(0);
-	for(let i = 0; i < 20; i += 1){ w.tip.position.x += 1.5 / 72; fx.step(1 / 72, handOf, S, 0, false); }
+	for(let i = 0; i < 20; i += 1){ w.tip.position.x += 1.5 / 72; fx.step(1 / 72, handOf, S); }
 	expect(ps.emitRate).toBeGreaterThan(0);
 	const want = B.Vector3.TransformCoordinates(w.tip.position, w.ui.getWorldMatrix());
 	expect(ps.emitter.x).toBeCloseTo(want.x, 3);
@@ -83,18 +83,3 @@ test('指尖星尘:手不动不撒,挥起来才撒;发射点 = 指尖的世界�
 	fx.dispose();
 });
 
-test('防晕暗角:站在地面、天空转得快才出,眼前 0.3 米(相机本地按人的缩放);从外面看不出', ()=>{
-	const w = world(1);
-	const fx = babylonFx(B, w.scene, w.ui, w.camera);
-	const vig = w.scene.getMeshByName('quest-xr-vignette');
-	for(let i = 0; i < 30; i += 1){ fx.step(1 / 72, ()=>null, 1, 2, false); }
-	expect(vig.isEnabled()).toBe(false);
-	for(let i = 0; i < 30; i += 1){ fx.step(1 / 72, ()=>null, 1, 2, true); }
-	expect(vig.isEnabled()).toBe(true);
-	expect(vig.material.alpha).toBeGreaterThan(0.5);
-	expect(vig.position.z).toBeCloseTo(0.3, 9);
-	expect(vig.renderingGroupId).toBe(6);
-	for(let i = 0; i < 200; i += 1){ fx.step(1 / 72, ()=>null, 1, 0, true); }
-	expect(vig.isEnabled()).toBe(false);
-	fx.dispose();
-});

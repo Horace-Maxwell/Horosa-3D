@@ -82,7 +82,7 @@ export function createStrings(overlay, res = ()=>[0, 0]){
 					live.delete(key);
 					return;
 				}
-				// 天球这时可能还在转(甩出去的惯性):两端按线此刻的世界位置算
+				// 天球这时可能刚转过(拇指划、摇杆):两端按线此刻的世界位置算
 				const ends = lineEnds(e.item.line);
 				if(ends){
 					e.item.a = ends.a;

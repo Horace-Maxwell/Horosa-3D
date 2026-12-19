@@ -45,11 +45,11 @@ describe('把星星摘下来', ()=>{
 		p.dispose();
 		expect(r.on.selectend).toBeUndefined();
 	});
-	test('先成了拖动(转天)就不摘;另作他用(拖太阳)就不等;没指着星不等;系统菜单盖上把手上的放回去', ()=>{
+	test('先成了两手缩放就不摘;另作他用(拖太阳)就不等;没指着星不等;系统菜单盖上把手上的放回去', ()=>{
 		const r = rig();
 		const p = createPluck({ session: r.session });
 		p.begin(r.hand, star);
-		p.frame(r.frame, {}, { dragging: ()=>true });
+		p.frame(r.frame, {}, { busy: ()=>true });
 		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.2 };
 		expect(p.frame(r.frame, {}).length).toBe(0);
 
@@ -296,32 +296,33 @@ describe('拨响相位线', ()=>{
 });
 
 describe('与已有手势的衔接', ()=>{
-	test('别的动作接走这一捏:不再拿它转天;claim(用掉)的松手不当点选;引擎的按下先到、系统的捏合后到也不再接', ()=>{
+	test('别的动作接走这一捏:不再拿它缩放;claim(用掉)的松手不当点选;引擎的按下先到、系统的捏合后到也不再接', ()=>{
 		const on = {};
 		const session = { visibilityState: 'visible', addEventListener(t, f){ on[t] = f; }, removeEventListener(t){ delete on[t]; } };
+		const L = { hand: {}, gripSpace: { p: { x: -0.1, y: 1.3, z: -0.4 } } };
 		const R = { hand: {}, gripSpace: { p: { x: 0.1, y: 1.3, z: -0.4 } } };
 		const frame = { getViewerPose: ()=>({ transform: { position: { x: 0, y: 1.6, z: 0 } } }), getPose: (sp)=>(sp.p ? { transform: { position: sp.p } } : null) };
 		const g = createHandGestures({ session });
+		const pull = ()=>{
+			let zoom = 1;
+			g.frame(frame, {}, 1 / 72);
+			for(let i = 1; i <= 40; i += 1){
+				R.gripSpace.p = { x: 0.1 + 0.4 * i / 40, y: 1.3, z: -0.4 };
+				zoom *= g.frame(frame, {}, 1 / 72).zoom;
+			}
+			R.gripSpace.p = { x: 0.1, y: 1.3, z: -0.4 };
+			return zoom;
+		};
 		g.claim(R, true);   // 先接走
 		on.selectstart({ inputSource: R });   // 系统的捏合事件后到
-		g.frame(frame, {}, 1 / 72);
-		let turn = 0;
-		for(let i = 1; i <= 40; i += 1){
-			R.gripSpace.p = { x: 0.1 + 0.4 * i / 40, y: 1.3, z: -0.4 };
-			turn += g.frame(frame, {}, 1 / 72).turn;
-		}
-		expect(turn).toBe(0);
+		on.selectstart({ inputSource: L });
+		expect(pull()).toBe(1);   // 另一只手也捏着,R 拉开也不缩放
 		expect(g.suppressed(R)).toBe(true);
 		on.selectend({ inputSource: R });
 		on.selectstart({ inputSource: R });   // 下一捏照常
 		expect(g.suppressed(R)).toBe(false);
-		g.frame(frame, {}, 1 / 72);
-		for(let i = 1; i <= 40; i += 1){
-			R.gripSpace.p = { x: 0.5 - 0.4 * i / 40, y: 1.3, z: -0.4 };
-			turn += g.frame(frame, {}, 1 / 72).turn;
-		}
-		expect(turn).not.toBe(0);
-		expect(g.dragging(R)).toBe(true);
+		expect(pull()).toBeGreaterThan(1.5);
+		expect(g.zooming(R)).toBe(true);
 		g.dispose();
 	});
 	test('手柄被接走一下(摘星 / 拨弦)不会从此点不了星;两手缩放中的手算「忙着」(摘星 / 拖太阳让给它)', ()=>{
@@ -342,10 +343,10 @@ describe('与已有手势的衔接', ()=>{
 		on.selectstart({ inputSource: R });
 		g.frame(frame, {}, 1 / 72);
 		g.frame(frame, {}, 1 / 72);
-		expect(g.dragging(L)).toBe(true);
+		expect(g.zooming(L)).toBe(true);
 		on.selectend({ inputSource: L });
 		on.selectstart({ inputSource: L });
-		expect(g.dragging(L)).toBe(false);
+		expect(g.zooming(L)).toBe(false);
 		g.dispose();
 	});
 	test('拨过正抖着的相位线(原线暂时藏起)还在相位线表里:能再拨、扫回来也响', ()=>{

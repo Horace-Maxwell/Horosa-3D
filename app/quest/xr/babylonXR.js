@@ -12,7 +12,7 @@
 // 指向与查看:射线指着天体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡;连按两下或握把 → 锁定
 // (地面:转身把它摆到正前方并一直跟着,放大镜也跟着它;外面:天球转过来让它正对着人)。点空处读出那片天区的坐标。
 import { reuseLayerTargets } from './layerTargets';
-import { createHandGestures, lensZoom, insideTurn, orbTurn } from './handGestures';
+import { createHandGestures, lensZoom } from './handGestures';
 import { readSticks, pulse, sessionVisible, dz, pumpWindowFrames } from './xrSupport';
 import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
@@ -26,8 +26,9 @@ import { createAngleDrag, skyPointDir, sunHours, moonDays, shiftText } from './s
 import { mansionFigures, createTrace, pickFigure } from './mansionTrace';
 import { babylonTraceView } from './traceView';
 import { createMicroGestures, countMicro, hasMicro, playToggle } from './microGestures';
+import { xrProbe, attachProbe } from './xrProbe';
 import { magnetPick } from './magnet';
-import { createSounds, readSoundPref, writeSoundPref, createFlash, createDust, createVignette, dustRate, drawVignette, drawGlow, drawRing, DUST_LIFE, traceNote } from './xrFx';
+import { createSounds, readSoundPref, writeSoundPref, createFlash, createDust, dustRate, drawGlow, drawRing, DUST_LIFE, traceNote } from './xrFx';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
@@ -61,6 +62,7 @@ const CLOCK_START_HAND_DEG = 3;  // 空手(已停住抓着之后)挪过这么多
 const CLOCK_HOLD_S = 0.35;       // 空手捏住太阳 / 月亮停这么久 = 抓住
 const CLOCK_HOLD_SLOP_COS = Math.cos(2.5 * Math.PI / 180);   // 停的时候手可以抖这么多
 const TRACE_R = 786;             // 描二十八宿的星与线所在的半径(与天文馆星官那层同,见 planetariumSky.js 的 TRACE_RADIUS)
+const TRACE_MIN_ALT = 2;         // 挑要描的宿:地面视角下每颗星至少高出地平线这么多度
 const OUT_RADIUS_M = 0.6;
 const OUT_MIN_M = 0.25;
 const OUT_MAX_M = 1.6;
@@ -241,11 +243,11 @@ function trimmer(B, mesh){
 	};
 }
 
-// 手势的声光反馈里要画的三样(见 xrFx.js):捏合闪光、指尖星尘、防晕暗角。哪样建不出来就没有那样。
+// 手势的声光反馈里要画的(见 xrFx.js):捏合闪光、指尖星尘。哪样建不出来就没有那样。
 // 位置一律用挂在 ui 节点下的本地坐标(= 真实房间里的米,左手系):手部关节点也挂在 ui 下(见 enableHandJoints),
 // 关节网格的 position 就是这个坐标
 const FX_HANDS = ['left', 'right'];
-export function babylonFx(B, scene, ui, camera){
+export function babylonFx(B, scene, ui){
 	const made = [];
 	const tex = (name, size, paint)=>{
 		try{
@@ -321,26 +323,6 @@ export function babylonFx(B, scene, ui, camera){
 			dusts[h] = { ps, speed: createDust(1), size: -1 };
 		}catch(e){ /* 没有星尘 */ }
 	});
-	// —— 防晕暗角:挂在头显相机下、眼前 0.3 米 ——
-	let vig = null;
-	const vigTex = camera && B.MeshBuilder && B.MeshBuilder.CreatePlane ? tex('quest-xr-vignette-tex', 256, (g, s)=>drawVignette(g, s, { inner: 0.32, outer: 0.78 })) : null;
-	if(vigTex){
-		try{
-			vig = B.MeshBuilder.CreatePlane('quest-xr-vignette', { size: 1.6 }, scene);
-			vig.material = plain('quest-xr-vignette-mat', new B.Color3(0, 0, 0), vigTex, false);
-			vig.material.alpha = 0;
-			vig.material.transparencyMode = 2;
-			vig.renderingGroupId = FADE_GROUP;
-			vig.alphaIndex = 0;   // 同组里先画,渐暗黑幕(缺省最大值)盖在它上面
-			vig.isPickable = false;
-			vig.parent = camera;
-			vig.setEnabled(false);
-			made.push(vig);
-		}catch(e){
-			vig = null;
-		}
-	}
-	const vigLevel = createVignette();
 	const tmp = B.Vector3 ? new B.Vector3() : null;
 	// —— 摘下来的星:一颗发光小球(实心核 + 外面一圈光晕),世界坐标,用到才建 ——
 	const orbs = {};
@@ -429,8 +411,8 @@ export function babylonFx(B, scene, ui, camera){
 			const w = B.Vector3.TransformCoordinates(tmp, ui.getWorldMatrix());
 			return { x: w.x, y: w.y, z: w.z };
 		},
-		// 每帧。handOf(h) → Babylon 的 WebXRHand(没追踪到 = null);S = 人的缩放(ui 的缩放,外视角时很大);rate / inside 给暗角
-		step(dt, handOf, S, rate, inside){
+		// 每帧。handOf(h) → Babylon 的 WebXRHand(没追踪到 = null);S = 人的缩放(ui 的缩放,外视角时很大)
+		step(dt, handOf, S){
 			if(ui){ ui.computeWorldMatrix(true); }   // 这一帧人节点刚转过:按新的换算
 			for(let i = 0; i < flashList.length; i += 1){
 				const f = flashList[i];
@@ -464,18 +446,6 @@ export function babylonFx(B, scene, ui, camera){
 					d.ps.gravity = new B.Vector3(0, -0.02 * S, 0);
 				}
 			}
-			const lv = vigLevel.step(dt, rate, inside);
-			if(vig){
-				const on = lv > 0.004;
-				if(vig.isEnabled() !== on){ vig.setEnabled(on); }
-				if(on){
-					vig.material.alpha = lv;
-					const k = Math.max(1e-6, S);
-					vig.position.set(0, 0, 0.3 * k);   // 相机本地坐标按人的缩放走(与渐暗黑幕同)
-					vig.scaling.set(k, k, k);
-				}
-			}
-			return lv;
 		},
 		dispose(){
 			made.forEach((o)=>{ try{ o.dispose(); }catch(e){ /* 已随场景释放 */ } });
@@ -714,7 +684,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 	let pointerObs = null;
 	let offRecenter = null;
 	let offInputs = null;
-	let gestures = null;       // 空手的动作(双手缩放、单手拖动)
+	let gestures = null;       // 空手的动作(双手缩放)
 	const handTrack = { meshes: [], feature: null };   // 手部关节点网格与手势追踪特性(见 enableHandJoints):搭好 ui 节点后挂上去
 	// 窗口的逐帧回调由头显帧循环代为推进(沉浸时窗口那边不跑;名牌重画、模块补间靠它)
 	const winFrames = pumpWindowFrames();
@@ -1068,6 +1038,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		let moreHinted = false;
 		const hint = ()=>(banner && bannerLeft > 0 ? banner : hintPage === 2 ? moreHintText('planetarium') : hintPage === 1 ? microHintText('play') : hintText({
 			hands,
+			micro: hands && microShown(),
 			sticks: true,
 			extra: rs.view === VIEW_GROUND
 				? L('摇杆左右转身、前后放大镜 · A / X 从外面看天球', 'Stick ←→ turn, ↑↓ magnifier · A / X: view from outside')
@@ -1597,12 +1568,17 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 换输入方式(放下手柄用手 / 拿起手柄):提示换成对应的说法,再显示一会儿。
 		// 悬停不在这里一刀切(另一只手还稳稳指着按钮,清掉会闪一下、白震一下):走掉的那只手由帧循环按「还在不在」剔除
 		if(session && typeof session.addEventListener === 'function'){
+			let microWas = false;
 			const onInputs = ()=>{
 				const next = usingHands(session);
+				const m = microShown();
 				if(next !== hands){
 					hands = next;
 					repaintHint(true);
+				}else if(m !== microWas && hintPage === 0){
+					repaintHint(false);   // 手先连上、微手势按钮后报:「转身环顾」换成「拇指左右划转向」
 				}
+				microWas = m;
 			};
 			session.addEventListener('inputsourceschange', onInputs);
 			offInputs = ()=>session.removeEventListener('inputsourceschange', onInputs);
@@ -1687,7 +1663,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 声光反馈(见 xrFx.js 与上面的 babylonFx)
 		let fx = null;
 		try{
-			fx = B ? babylonFx(B, scene, ui, exp.camera) : null;
+			fx = B ? babylonFx(B, scene, ui) : null;
 			if(fx){ extras.unshift(fx); }   // 排在人节点之前释放
 		}catch(e){
 			fx = null;   // 反馈只是辅助:建不出来照常沉浸
@@ -1774,7 +1750,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			}
 		};
 		const stepPluck = (xrFrame, space, dt)=>{
-			const evs = pluck.frame(xrFrame, space, { dragging: (src)=>!!(gestures && gestures.dragging(src)) });
+			const evs = pluck.frame(xrFrame, space, { busy: (src)=>!!(gestures && gestures.zooming(src)) });
 			for(let i = 0; i < evs.length; i += 1){
 				const e = evs[i];
 				if(e.type === 'pluck'){
@@ -1843,8 +1819,8 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				return;
 			}
 			// 门槛按射线在人节点里转过的角度算(不按赤经:天极附近赤经变得飞快;不按世界方向:摇杆转身不算手挪了)
-			// 手柄:按住就抓着(手柄不拿来转天)。空手:捏住太阳 / 月亮先不动停一下(CLOCK_HOLD_S)才抓住 ——
-			// 不停就照旧是转天 / 缩放 / 点选,天文馆里捏着太阳附近转天不会被抢走
+			// 手柄:按住就抓着。空手:捏住太阳 / 月亮先不动停一下(CLOCK_HOLD_S)才抓住 ——
+			// 不停就照旧是摘星(往怀里拉)/ 两手缩放 / 点选:往怀里拉时射线也会挪,不先停一下就分不清是摘还是拖
 			const hand = !!(src && src.hand);
 			const cd = { pid, src, kind, f0, hand, d0: dirToLocal(ray.direction), t0: performance.now() / 1000, grabbed: !hand,
 				startCos: Math.cos((hand ? CLOCK_START_HAND_DEG : CLOCK_START_DEG) * Math.PI / 180),
@@ -1871,8 +1847,8 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			if(released){
 				return;   // 拖着松的手:等补发的抬起落定
 			}
-			if(!cd.grabbed && gestures && cd.src && gestures.dragging(cd.src)){
-				clockDrag = null;   // 先成了转天 / 两手缩放:不是在拖太阳
+			if(!cd.grabbed && gestures && cd.src && gestures.zooming(cd.src)){
+				clockDrag = null;   // 先成了两手缩放:不是在拖太阳
 				return;
 			}
 			const ray = rayOf(controllerOf(cd.pid));
@@ -1889,13 +1865,13 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const moved = dn.x * cd.d0.x + dn.y * cd.d0.y + dn.z * cd.d0.z;
 			if(!cd.grabbed){
 				if(moved < CLOCK_HOLD_SLOP_COS){
-					clockDrag = null;   // 没停住就挪开了:是在转天 / 点选,不抓
+					clockDrag = null;   // 没停住就挪开了:是在摘星 / 点选,不抓
 					return;
 				}
 				if(performance.now() / 1000 - cd.t0 >= CLOCK_HOLD_S){
 					cd.grabbed = true;
 					cd.d0 = dn;
-					if(gestures && cd.src){ gestures.claim(cd.src); }   // 抓住了:这只手不再转天(松手前没拖就仍是点选)
+					if(gestures && cd.src){ gestures.claim(cd.src); }   // 抓住了:这只手不再参加缩放(松手前没拖就仍是点选)
 					cd.drag.reset(clockAngle(cd, ray));
 					sounds.play('tick');
 					say(cd.kind === 'sun' ? L('抓住太阳了 · 沿天空拖:改时刻', 'Holding the Sun · drag along the sky to change the time')
@@ -2024,11 +2000,12 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const centre = (fig)=>{
 				const pts = f ? fig.stars.map((st)=>skyApi.project(st, f)).filter(Boolean) : [];
 				const n = pts.length || 1;
-				return pts.reduce((a, p)=>({ x: a.x + p.x / n, y: a.y + p.y / n, z: a.z + p.z / n, alt: a.alt + p.alt / n }), { x: 0, y: 0, z: 0, alt: 0 });
+				return pts.reduce((a, p)=>({ x: a.x + p.x / n, y: a.y + p.y / n, z: a.z + p.z / n, low: Math.min(a.low, p.alt) }), { x: 0, y: 0, z: 0, low: pts.length ? Infinity : -Infinity });
 			};
 			const cs = figs.map(centre);
 			const idx = pickFigure(figs, trace.done, {
-				above: (i)=>rs.view !== VIEW_GROUND || cs[i].alt > 3,
+				// 站在地面:每颗都在地平线上 2° 以上才挑(地平线下的点不中,描不完;留 2° 是描的这几分钟里天还在转)
+				above: (i)=>rs.view !== VIEW_GROUND || cs[i].low > TRACE_MIN_ALT,
 				score: (i)=>{
 					const d = norm(v3(cs[i].x, cs[i].y, cs[i].z));
 					return fw ? d.x * fw.x + d.y * fw.y + d.z * fw.z : 0;
@@ -2092,7 +2069,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				), 3);
 			}
 		};
-		// 天空里按下:指着这一宿的星就是在描(这一捏不转天、不点星);返回是否接下了
+		// 天空里按下:指着这一宿的星就是在描(这一捏不点星);返回是否接下了
 		const traceDown = (pid, src, ray)=>{
 			if(!trace.on || !trace.fig || trace.celebrate > 0){
 				return false;
@@ -2152,6 +2129,53 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		};
 		// 拇指微手势(见 microGestures.js):左右划 = 转一步、前后划 = 放大 / 缩小、点一下 = 播放 / 暂停、点两下 = 开合面板
 		const micro = createMicroGestures();
+		// 测试探针(见 xrProbe.js):只有离屏模拟头显放了探针对象才挂
+		extras.push({ dispose: attachProbe(xrProbe(), {
+			engine: 'babylon',
+			adapter,
+			sounds,
+			// 参考空间是右手系,人本地(ui 下、米)是左手系:z 取反
+			toWorldRay: (d)=>({ origin: toWorld(headV()), direction: norm(qrot(rs.q, v3(d.x, d.y, -d.z))) }),
+			toRefPos: (w)=>{
+				const v = toLocal(v3(w.x, w.y, w.z));
+				return { x: v.x, y: v.y, z: -v.z };
+			},
+			head: ()=>{ const h = headV(); return { x: h.x, y: h.y, z: -h.z }; },
+			read: ()=>{
+				const f = skyApi ? skyApi.frame() : null;
+				return {
+					view: rs.view, q: { ...rs.q }, lens: rs.lens, S: rs.S,
+					held: held.key, selected: ins && ins.selected ? ins.selected.key : null, locked: !!(ins && ins.locked), hover: ins && ins.hover ? ins.hover.key : null,
+					clock: clockDrag ? { kind: clockDrag.kind, grabbed: clockDrag.grabbed, live: clockDrag.live, amount: clockDrag.amount } : null,
+					jd: f ? f.jd : null,
+					banner: banner && bannerLeft > 0 ? banner : '', hintPage, hint: hint(), hands, panel: !!ctl.open,
+					trace: { on: trace.on, fig: trace.fig ? trace.fig.name : null, done: trace.done.size, celebrate: trace.celebrate },
+					zoom: gestures ? gestures.active : false,
+				};
+			},
+			extra: {
+				setTrace: (on)=>setTrace(on),   // 同面板「显示」页「描二十八宿」
+				closeCard: ()=>{ if(ins){ ins.close(); } },   // 同信息卡右上角的 ×
+				// 正在描的这一宿:各星的方向(参考空间)、连线、下一颗该连哪颗
+				traceInfo: ()=>{
+					traceNow();
+					if(!trace.fig || !trace.t){
+						return null;
+					}
+					return {
+						name: trace.fig.name, lines: trace.fig.lines, drawn: [...trace.t.drawn], current: trace.t.current, next: trace.t.next(),
+						dirs: trace.pos.map((p)=>{
+							if(!p){
+								return null;
+							}
+							const v = sub(toLocal(v3(p.x, p.y, p.z)), headV());
+							const l = Math.hypot(v.x, v.y, v.z) || 1;
+							return { x: v.x / l, y: v.y / l, z: -v.z / l, alt: p.alt };
+						}),
+					};
+				},
+			},
+		}) });
 		const LENS_STEP = 1.6;     // 前划一下放大镜放大这么多倍(从关着划一下 = 1.6 倍)
 		const OUT_STEP = 1.25;     // 从外面看:前划一下天球放大这么多
 		let lastPlaySpeed = 0;     // 上次在播的倍速:点一下停,再点一下按它接着播
@@ -2297,7 +2321,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 						return;
 					}
 					const usrc = sourceOf(pid);
-					if((gestures && gestures.suppressed(usrc)) || pluck.suppressed(usrc)){   // 这一捏是在拖天空 / 缩放 / 摘星,不是点星
+					if((gestures && gestures.suppressed(usrc)) || pluck.suppressed(usrc)){   // 这一捏挪远了 / 在缩放 / 摘了星,不是点星
 						return;
 					}
 					const did = ins.trigger(d.obj, d.ray);
@@ -2532,16 +2556,8 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					pulse(s.src, 0.4, 30);
 				}
 			}
-			// 空手的动作。会话参考空间是右手系,Babylon 是左手系:转的方向反过来
+			// 空手的动作(双手缩放)
 			const g = gestures ? gestures.frame(xrFrame, sm.baseReferenceSpace || sm.referenceSpace, dt) : null;
-			let skyRate = 0;   // 站在地面时天空这一帧连续转了多快(弧度 / 秒;给防晕暗角)
-			if(g && g.turn){
-				if(ins){ ins.unlock(); }
-				const a = rs.view === VIEW_GROUND ? insideTurn(g.turn, rs.lens) : orbTurn(g.turn);
-				turnContent(qyaw(-a));
-				if(dt > 0){ skyRate = a / dt; }
-			}
-			if(gestures && (s.b || s.a || s.squeeze || dz(s.x) || dz(s.y))){ gestures.stop(); }   // 动了手柄:甩出去还在转的天球停下
 			doMicro(micro.frame(session, now));
 			if(g && g.zoom !== 1){
 				if(rs.view === VIEW_GROUND){
@@ -2568,7 +2584,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			stepClock();
 			stepTrace(dt);
 			stepBanner(dt);
-			if(fx){ fx.step(dt, handOf, rs.S, skyRate, rs.view === VIEW_GROUND); }
+			if(fx){ fx.step(dt, handOf, rs.S); }
 			if(hintMesh){
 				const hintWas = hintLeft;
 				hintLeft -= dt;
@@ -2599,7 +2615,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			}
 			ctl.tick(dt);
 			if(ins){
-				const t = g && g.mode ? null : aimNow();   // 正在拖 / 缩放:不沿途点亮名牌
+				const t = g && g.mode ? null : aimNow();   // 两手正在缩放:不沿途点亮名牌
 				if(ins.aim(t) && t){
 					pulse(aimedBy && aimedBy.inputSource, 0.08, 8);   // 震指着它的那只手(还没按过扳机也震)
 				}

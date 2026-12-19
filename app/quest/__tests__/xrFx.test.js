@@ -1,5 +1,5 @@
 // 手势的声光反馈:音效合成(不带文件、不联网、可关)、捏合闪光、指尖星尘、防晕暗角;射线吸附
-import { createSounds, createFlash, createDust, dustRate, createVignette, TONES, FLASH_S, DUST_MIN_SPEED, VIGNETTE_MAX, readSoundPref, writeSoundPref, SOUND_KEY } from '../xr/xrFx';
+import { createSounds, createFlash, createDust, dustRate, TONES, FLASH_S, DUST_MIN_SPEED, readSoundPref, writeSoundPref, SOUND_KEY } from '../xr/xrFx';
 import { magnetPick, HAND_WIDEN, STICK_WIDEN } from '../xr/magnet';
 import { QUEST_STORAGE_KEYS } from '../questStorageKeys';
 
@@ -105,29 +105,6 @@ describe('指尖星尘', ()=>{
 		d.step(0.014, { x: 1, y: 0, z: 0 });
 		expect(d.speed).toBe(0);
 		expect(Array.from(d.life).every((l)=>l === 0)).toBe(true);
-	});
-});
-
-describe('防晕暗角', ()=>{
-	const run = (v, rate, inside, n = 60)=>{ let l = 0; for(let i = 0; i < n; i += 1){ l = v.step(1 / 72, rate, inside); } return l; };
-	test('站在球心、天空转得快:压暗,最多到上限;停了淡回去', ()=>{
-		const v = createVignette();
-		expect(run(v, 0.1, true)).toBe(0);
-		const hi = run(v, 3, true);
-		expect(hi).toBeGreaterThan(VIGNETTE_MAX * 0.95);
-		expect(hi).toBeLessThanOrEqual(VIGNETTE_MAX);
-		expect(run(v, 0, true, 300)).toBe(0);
-	});
-	test('从外面看:转得再快也不压', ()=>{
-		expect(run(createVignette(), 3, false)).toBe(0);
-	});
-	test('往哪边转都一样;慢慢起、更慢落', ()=>{
-		const a = createVignette();
-		const b = createVignette();
-		expect(run(a, -2, true, 5)).toBeCloseTo(run(b, 2, true, 5), 9);
-		const up = run(createVignette(), 3, true, 9);   // 0.125 秒
-		expect(up).toBeGreaterThan(0.3);
-		expect(up).toBeLessThan(VIGNETTE_MAX);
 	});
 });
 

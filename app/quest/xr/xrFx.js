@@ -2,7 +2,6 @@
 //   · 音效:WebAudio 当场合成几声短音,不带音频文件、不联网;面板「显示」页可关(存在头显本机)
 //   · 捏合闪光:捏下去那一刻,拇指与食指尖之间亮一下、往外扩着淡掉
 //   · 指尖星尘:食指尖挥得快时拖出一串金色小光点,很快淡掉
-//   · 防晕暗角:站在球心、天空在连续转(拖、甩、摇杆平滑转、高倍速播放)时视野四周压暗,停下就淡出
 import '../questStorageKeys';
 import { safeLocalStorageSet } from '../../utils/safeStorage';
 
@@ -325,40 +324,6 @@ export function createDust(cap = 36, rand = Math.random){
 			speed = 0;
 		},
 	};
-}
-
-// —— 防晕暗角 ——
-// 站在球心时天空绕人转得越快,四周压得越暗(人没动、眼里的世界在转最容易晕)。分段转身一步到位,不算;
-// 从外面看天球是个摆在面前的物件,转它不晕,也不算。rate = 这一帧天空转了多少(弧度)/ dt
-export const VIGNETTE_FROM = 0.25;   // 弧度 / 秒:慢于这个不压
-export const VIGNETTE_FULL = 1.2;    // 快于这个压到最暗
-export const VIGNETTE_MAX = 0.85;
-export function createVignette({ rise = 0.12, fall = 0.35 } = {}){
-	let level = 0;
-	return {
-		get level(){ return level; },
-		step(dt, rate, inside = true){
-			const d = Math.max(0, Math.min(0.1, dt || 0));
-			const r = inside && Number.isFinite(rate) ? Math.abs(rate) : 0;
-			const target = VIGNETTE_MAX * Math.min(1, Math.max(0, (r - VIGNETTE_FROM) / (VIGNETTE_FULL - VIGNETTE_FROM)));
-			const tau = target > level ? rise : fall;
-			level += (target - level) * (d > 0 ? 1 - Math.exp(-d / tau) : 0);
-			if(level < 0.003 && target === 0){ level = 0; }
-			return level;
-		},
-	};
-}
-
-// 暗角贴图:中间透明、往外渐黑(圆;size 像素见方)。inner / outer 是半径占半边长的比例
-export function drawVignette(g, size, { inner = 0.42, outer = 0.92 } = {}){
-	const c = size / 2;
-	g.clearRect(0, 0, size, size);
-	const grad = g.createRadialGradient(c, c, c * inner, c, c, c * outer);
-	grad.addColorStop(0, 'rgba(0,0,0,0)');
-	grad.addColorStop(0.6, 'rgba(0,0,0,0.75)');
-	grad.addColorStop(1, 'rgba(0,0,0,1)');
-	g.fillStyle = grad;
-	g.fillRect(0, 0, size, size);
 }
 
 // 闪光 / 星尘的小圆点贴图:中心亮、边缘透明(白色,颜色由材质给)

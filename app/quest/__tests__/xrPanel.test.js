@@ -295,8 +295,12 @@ describe('面板文字与提示', ()=>{
 		expect(hintLines(inside, 38, 1520).length).toBeLessThanOrEqual(2);
 		// 空手的提示:两种语言都整句放得下,不截尾
 		const { textWidth } = require('../xr/xrPanel');
-		const fits = ()=>hintLines(hintText({ hands: true }), 38, 1520).forEach((ln)=>expect(textWidth(ln, 38)).toBeLessThanOrEqual(1520));
-		expect(hintText({ hands: true })).toMatch(/双手.*放大.*拖动/);
+		const fits = ()=>[true, false].forEach((micro)=>hintLines(hintText({ hands: true, micro }), 38, 1520).forEach((ln)=>expect(textWidth(ln, 38)).toBeLessThanOrEqual(1520)));
+		// 单手捏住拖动不再转天:头显报了微手势就教拇指左右划,没报就只能自己转身
+		expect(hintText({ hands: true, micro: true })).toMatch(/双手.*放大.*拇指.*左右划.*转向/);
+		expect(hintText({ hands: true })).toMatch(/双手.*放大.*转身环顾/);
+		expect(hintText({ hands: true })).not.toMatch(/拇指/);
+		expect(hintText({ hands: true, micro: true })).not.toMatch(/拖动/);
 		fits();
 		// 英文界面
 		setLang('en');
