@@ -149,6 +149,17 @@ export function createInspector(adapter, { clock } = {}){
 			select(tg);
 			return 'select';
 		},
+		// 直接选中并打开信息卡(摘星时用;已选中的不动、不切锁定)
+		show(target){
+			if(!target){
+				return 'none';
+			}
+			if(keyOf(selected) === keyOf(target)){
+				return 'same';
+			}
+			select(target);
+			return 'select';
+		},
 		// 握把:有选中的就锁 / 解锁;没有选中但指着一个,就选中并锁定
 		grip(){
 			if(selected){

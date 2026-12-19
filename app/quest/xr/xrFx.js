@@ -30,7 +30,53 @@ export const TONES = {
 	toggle: [{ f: 659.3, t: 0.06, g: 0.04 }, { f: 987.8, t: 0.09, g: 0.04, at: 0.06 }],
 	play: [{ f: 523.3, t: 0.07, g: 0.04 }, { f: 784, t: 0.1, g: 0.04, at: 0.06 }],
 	pause: [{ f: 784, t: 0.07, g: 0.04 }, { f: 523.3, t: 0.1, g: 0.04, at: 0.06 }],
+	grab: [{ f: 523.3, f2: 1568, t: 0.22, g: 0.05 }, { f: 2093, t: 0.18, g: 0.02, at: 0.16 }],   // 摘下一颗星:往上一滑
+	drop: [{ f: 1568, f2: 523.3, t: 0.3, g: 0.04 }],                                              // 放回天上:往下一滑
+	tick: [{ f: 1975.5, t: 0.025, g: 0.03 }],                                                     // 拖太阳每过一个整点 / 拖月亮每过一天
 };
+
+// 描星宿:每连对一段升一个音(五声音阶 C D E G A,一轮五段升八度);连完奏一个和弦
+const PENTA = [0, 2, 4, 7, 9];
+export const TRACE_BASE_HZ = 523.25;
+export function traceNote(step){
+	const i = Math.max(0, Math.floor(Number(step) || 0));
+	const oct = Math.min(2, Math.floor(i / PENTA.length));
+	return TRACE_BASE_HZ * Math.pow(2, (PENTA[i % PENTA.length] + 12 * oct) / 12);
+}
+
+// 拨响相位线:按开普勒《世界的和谐》的弦长分法 —— 相位把整圈分成 a 与 360 − a,剩下那段弦与整弦之比就是音程:
+// 对冲 1/2 → 八度、三分 2/3 → 纯五度、四分 3/4 → 纯四度、六合 5/6 → 小三度、合相 → 同音
+export const STRING_BASE_HZ = 196;   // 拨弦的底音(G3);相位那一声 = 底音 × aspectRatio
+export function aspectRatio(asp){
+	const a = Math.abs(Number(asp) || 0) % 360;
+	const k = Math.min(a, 360 - a);
+	return 360 / (360 - k);
+}
+
+// 拨弦(Karplus–Strong):一段噪声在延迟环里反复平均,就是一根拨响后慢慢静下来的弦。返回 Float32Array(-1 ~ 1)
+export function pluckSamples(freq, rate, seconds = 1.4, rand = Math.random){
+	const n = Math.max(2, Math.round(rate / Math.max(20, freq)));
+	const len = Math.max(n, Math.round(rate * seconds));
+	const out = new Float32Array(len);
+	const ring = new Float32Array(n);
+	for(let i = 0; i < n; i += 1){ ring[i] = rand() * 2 - 1; }
+	let j = 0;
+	let peak = 1e-9;
+	for(let i = 0; i < len; i += 1){
+		const a = ring[j];
+		const nx = j + 1 < n ? j + 1 : 0;
+		ring[j] = (a + ring[nx]) * 0.4985;
+		out[i] = a;
+		if(Math.abs(a) > peak){ peak = Math.abs(a); }
+		j = nx;
+	}
+	const fade = Math.min(len, Math.round(rate * 0.05));   // 尾巴淡出,不咔哒
+	for(let i = 0; i < len; i += 1){
+		const k = i >= len - fade ? (len - i) / fade : 1;
+		out[i] = out[i] / peak * k;
+	}
+	return out;
+}
 const MIN_GAP_S = 0.05;   // 同一声连着响:隔不到这么久的只响一次(两只手同时捏、一帧里来两下)
 
 // enabled() 每次响之前现读(面板上关掉立刻生效);makeContext 给单测换掉
@@ -38,6 +84,7 @@ export function createSounds({ enabled = ()=>true, makeContext = null } = {}){
 	let ctx = null;
 	let broken = false;
 	const lastAt = {};
+	const strings = new Map();   // 拨弦的波形按频率缓存(同一根弦再拨不再重算)
 	const make = makeContext || (()=>{
 		const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
 		return AC ? new AC() : null;
@@ -100,10 +147,81 @@ export function createSounds({ enabled = ()=>true, makeContext = null } = {}){
 				return false;
 			}
 		},
+		// 一声钟音(描星宿):基音加一个钟的泛音(2.76 倍),慢慢衰减
+		note(f, { g = 0.05, t = 0.7, at = 0 } = {}){
+			if(!enabled() || !(f > 0)){
+				return false;
+			}
+			const c = ensure();
+			if(!c){
+				return false;
+			}
+			try{
+				if(c.state === 'suspended' && typeof c.resume === 'function'){ c.resume().catch(()=>{}); }
+				const t0 = (c.currentTime || 0) + at;
+				[[f, g], [f * 2.76, g * 0.25]].forEach(([hz, amp])=>{
+					const osc = c.createOscillator();
+					const gain = c.createGain();
+					osc.type = 'sine';
+					osc.frequency.setValueAtTime(hz, t0);
+					gain.gain.setValueAtTime(0.0001, t0);
+					gain.gain.exponentialRampToValueAtTime(amp, t0 + 0.01);
+					gain.gain.exponentialRampToValueAtTime(0.0001, t0 + t);
+					osc.connect(gain);
+					gain.connect(c.destination);
+					osc.start(t0);
+					osc.stop(t0 + t + 0.02);
+				});
+				return true;
+			}catch(e){
+				return false;
+			}
+		},
+		// 拨弦(相位线):freqs 几根弦一起拨,前后错开一点像扫弦;key 相同的隔不到 MIN_GAP_S 只响一次
+		strum(freqs, key = ''){
+			if(!enabled() || !freqs || !freqs.length){
+				return false;
+			}
+			const c = ensure();
+			if(!c || typeof c.createBuffer !== 'function' || typeof c.createBufferSource !== 'function'){
+				return false;
+			}
+			const t0 = c.currentTime || 0;
+			const k = `strum:${key}`;
+			if(lastAt[k] !== undefined && t0 - lastAt[k] < MIN_GAP_S){
+				return false;
+			}
+			lastAt[k] = t0;
+			try{
+				if(c.state === 'suspended' && typeof c.resume === 'function'){ c.resume().catch(()=>{}); }
+				const rate = c.sampleRate || 48000;
+				freqs.forEach((hz, i)=>{
+					const id = `${Math.round(hz * 10)}@${rate}`;
+					let buf = strings.get(id);
+					if(!buf){
+						const data = pluckSamples(hz, rate);
+						buf = c.createBuffer(1, data.length, rate);
+						if(typeof buf.copyToChannel === 'function'){ buf.copyToChannel(data, 0); }else{ buf.getChannelData(0).set(data); }
+						strings.set(id, buf);
+					}
+					const src = c.createBufferSource();
+					const gain = c.createGain();
+					src.buffer = buf;
+					gain.gain.setValueAtTime(0.09, t0);
+					src.connect(gain);
+					gain.connect(c.destination);
+					src.start(t0 + i * 0.018);
+				});
+				return true;
+			}catch(e){
+				return false;
+			}
+		},
 		dispose(){
 			const c = ctx;
 			ctx = null;
 			broken = true;
+			strings.clear();
 			if(c && typeof c.close === 'function'){
 				c.close().catch(()=>{});
 			}

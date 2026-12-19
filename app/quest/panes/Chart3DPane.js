@@ -28,6 +28,7 @@ function Chart3DPane({ height, fields, chartObj, onChange }, ref){
 			const { enterThreeXR } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/threeXR'));
 			const { shadowMethods } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/xrSupport'));
 			const { chart3dInspect, chart3dInsideHide } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/paneInspect'));
+			const { chartAspects } = await retrying(()=>import(/* webpackChunkName: "quest-xr" */ '../xr/aspectStrum'));
 			const { repaintTextSprites } = await import('../../components/astro3d/labelSprite');
 			return enterThreeXR({
 				renderer: a.renderer, scene: a.scene, camera: a.camera, radius: a.radius, wake: (n)=>a.wake && a.wake(n),
@@ -38,6 +39,8 @@ function Chart3DPane({ height, fields, chartObj, onChange }, ref){
 				suspend: ()=>shadowMethods(a, { render: ()=>{}, canMorph: ()=>false }),
 				// 指向星体看详情 / 锁定(桌面版提示卡同一出处);头显里线加粗、小字放大;站在球心时藏起球心的地球
 				inspect: ()=>chart3dInspect(a),
+				// 拨响相位线:星盘此刻画着的相位线(两端对回行星、查出相位)
+				strings: ()=>chartAspects(a),
 				legible: { widthPx: 2.6, opacityFloor: 0.5 },
 				insideHide: ()=>chart3dInsideHide(a),
 				// 沉浸里换语言:窗口的逐帧回调可能不走(经事件的重画要等退出),当场重画名牌,头显帧循环接着画

@@ -373,6 +373,18 @@ export function microHintText(tap){
 		`Thumb on the side of your index finger: swipe ←→ turn · swipe ↑↓ zoom · tap: ${t} · double-tap: menu`);
 }
 
+// 第三页提示:各模块的招牌动作(微手势那页之后、或没有微手势时捏合那页之后,每次沉浸一次)
+export function moreHintText(module){
+	const grab = L('对着星捏住往怀里拉:摘下来看,松手放回去', 'Pinch a star, pull it in to hold it; let go to return it');
+	if(module === 'planetarium'){
+		return `${grab} · ${L('捏住太阳 / 月亮停一下再拖:改时刻 / 日期 · 面板「显示」里可描二十八宿', 'Hold Sun / Moon, then drag to shift time · Panel: trace mansions')}`;
+	}
+	if(module === 'chart3d'){
+		return `${grab} · ${L('对着相位线一捏:拨响它的音程 · 捏着扫过几条:像扫弦', 'Pinch an aspect line to hear it · Sweep across lines to strum')}`;
+	}
+	return grab;
+}
+
 // 按「 · 」分段、按估算字宽排成至多两行
 export function hintLines(text, size, maxW){
 	const parts = `${text || ''}`.split(' · ');

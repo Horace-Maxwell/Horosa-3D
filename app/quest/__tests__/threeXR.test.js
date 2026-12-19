@@ -1113,6 +1113,30 @@ describe('天文馆沉浸(Babylon)', ()=>{
 		await done;
 	});
 
+	test('天文馆交了天空几何与星官数据:有手在场、逐帧跑摘星 / 拖太阳 / 描星宿的判定不出错;退出照常', async ()=>{
+		installBabylon();
+		const node = ()=>({ position: { set: jest.fn() }, scaling: { set: jest.fn() }, rotationQuaternion: null, computeWorldMatrix: noop, dispose: jest.fn() });
+		Object.assign(window.BABYLON, {
+			TransformNode: function TN(){ return node(); },
+			Quaternion: function Q(){ this.set = function(x, y, z, w){ Object.assign(this, { x, y, z, w }); }; },
+		});
+		const { scene, exp } = fakeScene(()=>Promise.resolve());
+		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0 };
+		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: 1 });
+		const sky = { frame: jest.fn(()=>null), project: jest.fn(()=>null), angles: jest.fn(()=>null), clock: { begin: jest.fn(), preview: jest.fn(), commit: jest.fn(), cancel: jest.fn() } };
+		const asterisms = require('../../data/chineseAsterisms.json');
+		const done = enterBabylonXR(scene, { sky: ()=>sky, asterisms });
+		await new Promise((r)=>setTimeout(r, 0));
+		const hand = { hand: {}, handedness: 'right', profiles: ['oculus-hand'], gamepad: { axes: [], buttons: Array.from({ length: 10 }, ()=>({ pressed: false })) } };
+		for(let i = 0; i < 5; i += 1){
+			exp.sessionManager.session.inputSources = [hand];
+			exp.sessionManager.onXRFrameObservable.fire();
+		}
+		exp.onStateChangedObservable.fire(3);
+		await done;
+		expect(sky.clock.cancel).not.toHaveBeenCalled();   // 没拖过:退出不动天文馆的时刻
+	});
+
 	test('进不去:当场释放这一套沉浸体验并把错误抛给调用方', async ()=>{
 		const { scene, xr } = fakeScene(()=>Promise.reject(new Error('被拒')));
 		await expect(enterBabylonXR(scene)).rejects.toThrow('被拒');
@@ -1244,6 +1268,49 @@ describe('调整面板(three.js)', ()=>{
 		expect(x.scene.scale.x).toBeCloseTo(0.55 / 400, 8);
 		x.session.end();
 		await x.done;
+	});
+
+	test('拨响相位线:没指着星、指着相位线按下 = 拨(不点星、不转天,读的是此刻的相位线);没指着线照常摘星 / 点选;退出把正抖着的线放回来', async ()=>{
+		const scene = new THREE.Scene();
+		const renderer = fakeRenderer();
+		const session = fakeSession();
+		const line = { visible: true };
+		const strings = jest.fn(()=>[{ key: 'Sun-Moon-0', line, ids: ['Sun', 'Moon'], asp: 180, freqs: [196, 392], a: { x: -1, y: 1.5, z: -3 }, b: { x: 1, y: 1.5, z: -3 } }]);
+		const select = jest.fn();
+		const inspect = ()=>({ pick: ()=>null, label: (t)=>t.key, detail: ()=>[], position: ()=>({ x: 0, y: 1.5, z: -3 }), select });
+		const proto = THREE.Raycaster.prototype;
+		const orig = proto.setFromXRController;
+		let aim = { x: 0, y: 1.5, z: -3 };
+		proto.setFromXRController = function set(c){ this.c = c; this.ray = { origin: { x: 0, y: 1.5, z: 0 }, direction: { x: aim.x, y: aim.y - 1.5, z: aim.z } }; };
+		try{
+			const done = enterThreeXR({ renderer, scene, camera: new THREE.PerspectiveCamera(), radius: 400, inspect, strings }, { xr: { requestSession: ()=>Promise.resolve(session) }, onEnd: jest.fn() });
+			await new Promise((r)=>setTimeout(r, 0));
+			const c0 = renderer.xr.getController(0);
+			c0.dispatchEvent({ type: 'connected', data: { handedness: 'right', gamepad: { axes: [], buttons: [] } } });
+			let t = 1000;
+			const go = ()=>{ t += 16; renderer.loop(t); };
+			go(); go();
+			c0.dispatchEvent({ type: 'selectstart' });
+			expect(strings).toHaveBeenCalled();
+			aim = { x: 0, y: 3, z: -3 };   // 捏着扫开
+			go(); go();
+			c0.dispatchEvent({ type: 'select' });
+			c0.dispatchEvent({ type: 'selectend' });
+			go();
+			expect(select).not.toHaveBeenCalled();
+			// 指着别处按下:不是拨弦
+			const calls = strings.mock.calls.length;
+			c0.dispatchEvent({ type: 'selectstart' });
+			expect(strings.mock.calls.length).toBe(calls + 1);   // 现读一次,没指着线
+			c0.dispatchEvent({ type: 'select' });
+			c0.dispatchEvent({ type: 'selectend' });
+			go();
+			session.end();
+			await done;
+			expect(line.visible).toBe(true);
+		}finally{
+			proto.setFromXRController = orig;
+		}
 	});
 
 	test('开场:地面在脚下、面板收着;B 打开 / 再按收起,不退出;面板开着时把手藏起来', async ()=>{

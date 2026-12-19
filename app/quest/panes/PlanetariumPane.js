@@ -12,6 +12,8 @@ import { clockIn } from '../questProfile';
 import { L } from '../questI18n';
 import { retrying } from '../xrLoading';
 import { skyStepArgs } from '../questXrBridge';
+// 星官数据(天文馆本来就载入的那份):头显里「描二十八宿」用其中二十八宿的星与连线
+import CHINESE_ASTERISMS from '../../data/chineseAsterisms.json';
 
 const noopDispatch = ()=>{};
 
@@ -354,6 +356,7 @@ function PlanetariumPane({ height, fields }, ref){
 		async enterXR(opts){
 			const { enterBabylonXR } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/babylonXR'));
 			const { planetariumInspect } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumInspect'));
+			const { planetariumSky } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumSky'));
 			const scene = findPlanetariumScene();
 			if(!scene){
 				throw new Error('天文馆还没画好');
@@ -372,6 +375,9 @@ function PlanetariumPane({ height, fields }, ref){
 					...(opts || {}),
 					// 指向星体看详情 / 锁定 / 点空处读天区(详情与平面画面详情卡同一出处,选中同步到平面画面)
 					inspect: ()=>planetariumInspect(inst),
+					// 拖太阳 / 月亮改时间、描二十八宿:天空几何与时钟(天文馆自己的换算与投影),星宿图形用画星官的那份数据
+					sky: ()=>planetariumSky(inst),
+					asterisms: CHINESE_ASTERISMS,
 					// 「从外面看」:天文馆切到天球外观的场景(不动相机;沉浸里的视角由头显那边的人节点管)
 					sceneMode: (mode)=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.setSceneMode === 'function'){ inst.renderer.setSceneMode(mode); } },
 					// 沉浸里换语言:当场重画名牌(经事件的重画靠窗口逐帧回调,沉浸时未必跑)

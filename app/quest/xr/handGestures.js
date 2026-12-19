@@ -27,8 +27,8 @@ function wrapPi(a){
 
 const p3 = (p)=>(p ? { x: p.x, y: p.y, z: p.z } : null);
 
-// 掌心位置;系统没给 gripSpace 时用手腕关节
-function palmOf(frame, src, space){
+// 掌心位置;系统没给 gripSpace 时用手腕关节(摘星也用它量手往怀里收了多少)
+export function palmOf(frame, src, space){
 	try{
 		const pose = src.gripSpace && frame.getPose ? frame.getPose(src.gripSpace, space) : null;
 		if(pose){
@@ -46,6 +46,7 @@ function palmOf(frame, src, space){
 export function createHandGestures({ session, onSky = ()=>true }){
 	const pinches = new Map();      // 输入源 → { pos, az, el, az0, el0, dragged }
 	const spent = new WeakSet();    // 这一捏已经当动作用掉:松手不再点选(到下一次捏下为止)
+	let claimed = new WeakSet();    // 这一捏被别的动作接走了(摘星、拖太阳……):到松手为止不拿它转天 / 缩放
 	const out = { zoom: 1, turn: 0, mode: null, coasting: false };
 	let gap = null;                 // { ref, last, on }
 	let coast = null;               // 松手后还在转:{ vel }
@@ -58,15 +59,19 @@ export function createHandGestures({ session, onSky = ()=>true }){
 		if(!src || !src.hand){
 			return;
 		}
+		if(claimed.has(src)){
+			return;   // 保险:这一捏已被别的动作接走(两种引擎里系统的捏合事件都先到,正常走不到这里)
+		}
 		spent.delete(src);
 		if(coast){
 			coast = null;
 			spent.add(src);   // 这一捏是刹住转动的天球,松手不再当点星
 		}
-		pinches.set(src, { pos: null, az: null, el: null, az0: null, el0: null, dragged: false, vel: 0 });
+		pinches.set(src, { pos: null, az: null, el: null, az0: null, el0: null, dragged: false, zoomed: false, vel: 0 });
 		gap = null;
 	};
 	const onEnd = (ev)=>{
+		if(ev && ev.inputSource){ claimed.delete(ev.inputSource); }
 		const p = ev ? pinches.get(ev.inputSource) : null;
 		if(p && p.dragged && pinches.size === 1 && Math.abs(p.vel) > COAST_MIN){
 			coast = { vel: Math.max(-COAST_MAX, Math.min(COAST_MAX, p.vel)) };
@@ -77,7 +82,7 @@ export function createHandGestures({ session, onSky = ()=>true }){
 		}
 	};
 	const onSources = (ev)=>{
-		((ev && ev.removed) || []).forEach((src)=>{ if(pinches.delete(src)){ gap = null; } });
+		((ev && ev.removed) || []).forEach((src)=>{ claimed.delete(src); if(pinches.delete(src)){ gap = null; } });
 	};
 	function anchor(p){
 		p.az0 = p.az;
@@ -89,6 +94,7 @@ export function createHandGestures({ session, onSky = ()=>true }){
 		session.addEventListener('inputsourceschange', onSources);
 	}
 
+	let anyClaim = false;
 	const reset = ()=>{
 		pinches.forEach((p, src)=>{ spent.add(src); });   // 被系统菜单打断的那一捏也作废
 		pinches.clear();
@@ -107,6 +113,10 @@ export function createHandGestures({ session, onSky = ()=>true }){
 			out.coasting = false;
 			if(session.visibilityState && session.visibilityState !== 'visible'){
 				if(pinches.size || coast){ reset(); }
+				if(anyClaim){
+					claimed = new WeakSet();   // 系统菜单盖上时可能收不到松手:接走的记号一并作废,回来后的下一捏照常
+					anyClaim = false;
+				}
 				return out;
 			}
 			if(!pinches.size){
@@ -153,7 +163,7 @@ export function createHandGestures({ session, onSky = ()=>true }){
 			if(live.length >= 2){
 				const [a, b] = [live[0][1].pos, live[1][1].pos];
 				const d = Math.max(MIN_GAP_M, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
-				live.forEach(([src, p])=>{ spent.add(src); p.dragged = false; anchor(p); });   // 两只手一起捏住就不是在点星
+				live.forEach(([src, p])=>{ spent.add(src); p.dragged = false; p.zoomed = true; anchor(p); });   // 两只手一起捏住就不是在点星(也不是摘星)
 				if(!gap){
 					gap = { ref: d, last: d, on: false };
 				}
@@ -190,6 +200,23 @@ export function createHandGestures({ session, onSky = ()=>true }){
 			return out;
 		},
 		stop(){ coast = null; },
+		// 这一捏另有用处(摘星、抓太阳 / 月亮、描星宿;拨相位线不接走):不再拿它转天 / 缩放。used = 松手也不当点选
+		claim(src, used = false){
+			if(src){
+				claimed.add(src);
+				anyClaim = true;
+			}
+			if(src && pinches.delete(src)){
+				gap = null;
+				pinches.forEach(anchor);
+			}
+			if(src && used && src.hand){ spent.add(src); }   // 只记手的(手柄的捏合事件不清它;手柄松手不当点选由各动作自己管)
+		},
+		// 这只手是不是已经在拖着转天、或在两手缩放里(摘星、拖太阳要让给它们)
+		dragging(src){
+			const p = src ? pinches.get(src) : null;
+			return !!(p && (p.dragged || p.zoomed));
+		},
 		dispose(){
 			pinches.clear();
 			coast = null;

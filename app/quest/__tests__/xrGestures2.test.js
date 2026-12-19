@@ -1,0 +1,417 @@
+// 手势第二批:摘星、拖太阳 / 月亮、描二十八宿、拨响相位线 —— 与引擎无关的判定部分
+import CHINESE_ASTERISMS from '../../data/chineseAsterisms.json';
+import { createPluck, createBallFlight, PULL_M, FLY_IN_S, FLY_OUT_S, easeOut } from '../xr/pluck';
+import { skyPointDir, createAngleDrag, sunHours, moonDays, shiftText, DRAG_START_DEG, SUN_DEG_PER_HOUR, MOON_DEG_PER_DAY } from '../xr/skyDrag';
+import { mansionFigures, createTrace, pickFigure, startStar, SU28_ORDER } from '../xr/mansionTrace';
+import { chartAspects, aspectBetween, nearestAspect, raySegmentDeg, pickAspect, wobble, wobbleSide, stringPoints, lineEnds, STRING_S, STRING_SEGS } from '../xr/aspectStrum';
+import { aspectRatio, traceNote, pluckSamples, createSounds, TRACE_BASE_HZ, STRING_BASE_HZ, TONES } from '../xr/xrFx';
+import { createHandGestures } from '../xr/handGestures';
+import { createInspector } from '../xr/inspector';
+import { moreHintText, hintLines, textWidth, HINT_W } from '../xr/xrPanel';
+
+// —— 一个假会话:一只手的掌心位置可以挪,头在 (0, 1.6, 0) ——
+function rig(){
+	const on = {};
+	const session = { visibilityState: 'visible', addEventListener(t, f){ on[t] = f; }, removeEventListener(t){ delete on[t]; } };
+	const hand = { hand: {}, gripSpace: { p: { x: 0, y: 1.3, z: -0.4 } } };
+	const frame = {
+		getViewerPose: ()=>({ transform: { position: { x: 0, y: 1.6, z: 0 } } }),
+		getPose: (sp)=>(sp && sp.p ? { transform: { position: sp.p } } : null),
+	};
+	return { on, session, hand, frame };
+}
+
+describe('把星星摘下来', ()=>{
+	const star = { key: 'b:Mars' };
+	test('指着星捏住、往怀里拉 10 厘米:摘下来;松手:飞回去;这一捏不再当点选', ()=>{
+		const r = rig();
+		const p = createPluck({ session: r.session });
+		p.begin(r.hand, star);
+		expect(p.frame(r.frame, {}).length).toBe(0);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.5 };   // 先往外伸:按伸得最远处起量
+		p.frame(r.frame, {});
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.5 + PULL_M * 0.6 };
+		expect(p.frame(r.frame, {}).length).toBe(0);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.5 + PULL_M * 1.5 }   // 掌心到头的距离(带上下的落差)收近 12 厘米;
+		const ev = p.frame(r.frame, {});
+		expect(ev).toEqual([{ type: 'pluck', src: r.hand, target: star }]);
+		expect(p.holding(r.hand)).toBe(true);
+		expect(p.suppressed(r.hand)).toBe(true);
+		r.on.selectend({ inputSource: r.hand });
+		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star }]);
+		expect(p.holding(r.hand)).toBe(false);
+		p.begin(r.hand, null);   // 下一捏重新算
+		expect(p.suppressed(r.hand)).toBe(false);
+		p.dispose();
+		expect(r.on.selectend).toBeUndefined();
+	});
+	test('先成了拖动(转天)就不摘;另作他用(拖太阳)就不等;没指着星不等;系统菜单盖上把手上的放回去', ()=>{
+		const r = rig();
+		const p = createPluck({ session: r.session });
+		p.begin(r.hand, star);
+		p.frame(r.frame, {}, { dragging: ()=>true });
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.2 };
+		expect(p.frame(r.frame, {}).length).toBe(0);
+
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.4 };
+		p.begin(r.hand, star);
+		p.frame(r.frame, {});
+		p.forget(r.hand);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.2 };
+		expect(p.frame(r.frame, {}).length).toBe(0);
+
+		p.begin(r.hand, null);
+		expect(p.frame(r.frame, {}).length).toBe(0);
+
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.4 };
+		p.begin(r.hand, star);
+		p.frame(r.frame, {});
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.25 };
+		expect(p.frame(r.frame, {})[0].type).toBe('pluck');
+		r.session.visibilityState = 'visible-blurred';
+		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star }]);
+		expect(p.holding(r.hand)).toBe(false);
+	});
+	test('手走了(换输入源)也飞回去', ()=>{
+		const r = rig();
+		const p = createPluck({ session: r.session });
+		p.begin(r.hand, star);
+		p.frame(r.frame, {});
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.25 };
+		p.frame(r.frame, {});
+		r.on.inputsourceschange({ removed: [r.hand] });
+		expect(p.frame(r.frame, {})[0].type).toBe('drop');
+	});
+	test('小球:飞进、拿着、飞回;没飞到手上就松了,从当时的进度往回飞,不跳', ()=>{
+		const f = createBallFlight();
+		expect(f.step(0)).toBe(0);
+		expect(f.step(FLY_IN_S + 0.01)).toBe(1);
+		expect(f.phase).toBe('hold');
+		f.back();
+		expect(f.step(FLY_OUT_S / 2)).toBeCloseTo(1 - easeOut(0.5), 6);
+		expect(f.step(FLY_OUT_S)).toBe(0);
+		expect(f.phase).toBe('done');
+
+		const g = createBallFlight();
+		const k0 = g.step(FLY_IN_S * 0.4);
+		g.back();
+		expect(g.step(0)).toBeCloseTo(k0, 6);
+		const k1 = g.step(0.05);
+		expect(k1).toBeLessThan(k0);
+		expect(k1).toBeGreaterThan(0);
+	});
+});
+
+describe('拖着太阳 / 月亮走', ()=>{
+	test('射线落在天球上:球里取前方、球外取近侧、没碰到取最近点', ()=>{
+		const inside = skyPointDir({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 2 } }, 100);
+		expect(inside.z).toBeCloseTo(1, 6);
+		const outside = skyPointDir({ origin: { x: 0, y: 0, z: -300 }, direction: { x: 0, y: 0, z: 1 } }, 100);
+		expect(outside.z).toBeCloseTo(-1, 6);
+		const miss = skyPointDir({ origin: { x: 0, y: 200, z: -300 }, direction: { x: 0, y: 0, z: 1 } }, 100);
+		expect(miss.y).toBeCloseTo(1, 6);
+		expect(skyPointDir({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 } }, 100)).toBe(null);
+	});
+	test('挪过门槛才算拖;跨 0° / 360° 按最短弧累计;一帧跳太多(追踪跳了)不跟', ()=>{
+		const d = createAngleDrag();
+		d.reset(359);
+		expect(d.move(359 + DRAG_START_DEG * 0.5).live).toBe(false);
+		const r = d.move(1.5);
+		expect(r.started).toBe(true);
+		expect(r.total).toBeCloseTo(2.5, 6);
+		expect(d.move(2).started).toBe(false);
+		expect(d.move(90).total).toBeCloseTo(3, 6);   // 跳 88°:不跟
+		expect(d.move(NaN).total).toBeCloseTo(3, 6);
+	});
+	test('角度 → 时间:太阳每 15° 一小时(到分钟),月亮每 12.19° 一天(整天);显示文字', ()=>{
+		expect(sunHours(SUN_DEG_PER_HOUR * 3 + 5)).toBeCloseTo(3 + 20 / 60, 6);
+		expect(moonDays(MOON_DEG_PER_DAY * 2.4)).toBe(2);
+		expect(moonDays(-MOON_DEG_PER_DAY * 2.6)).toBe(-3);
+		expect(shiftText('sun', 3 + 20 / 60)).toBe('+3 时 20 分');
+		expect(shiftText('sun', -0.25)).toBe('−15 分');
+		expect(shiftText('moon', -2)).toBe('−2 天');
+		expect(shiftText('moon', 1, (zh, en)=>en)).toBe('+1 d');
+	});
+});
+
+describe('描二十八宿', ()=>{
+	const figs = mansionFigures(CHINESE_ASTERISMS);
+	test('天文馆的星官数据里取出整整二十八宿,按角亢氐房…排好,每宿都有连线、星的坐标齐全', ()=>{
+		expect(figs.map((f)=>f.name[0]).join('')).toBe(SU28_ORDER.join(''));
+		figs.forEach((f)=>{
+			expect(f.lines.length).toBeGreaterThan(0);
+			f.lines.forEach(([a, b])=>{
+				expect(Number.isFinite(f.stars[a].ra)).toBe(true);
+				expect(Number.isFinite(f.stars[b].decl)).toBe(true);
+			});
+		});
+		expect(mansionFigures(null)).toEqual([]);
+	});
+	test('一笔笔连:起笔、连段升音、走回连过的线不加分、跳到不相连的星另起、最后一段连完', ()=>{
+		const fig = { name: 'X', stars: [{}, {}, {}, {}], lines: [[0, 1], [1, 2], [2, 3]] };
+		const t = createTrace(fig);
+		expect(t.next()).toBe(startStar(fig));
+		expect(t.touch(0)).toEqual({ type: 'start', star: 0 });
+		expect(t.touch(0)).toBe(null);
+		expect(t.next()).toBe(1);
+		expect(t.touch(1)).toEqual({ type: 'segment', line: 0, step: 1, star: 1 });
+		expect(t.touch(0)).toEqual({ type: 'move', star: 0 });
+		expect(t.touch(3)).toEqual({ type: 'start', star: 3 });
+		expect(t.touch(2)).toEqual({ type: 'segment', line: 2, step: 2, star: 2 });
+		expect(t.next()).toBe(1);
+		expect(t.touch(1)).toEqual({ type: 'complete', line: 1, step: 3, star: 1 });
+		expect(t.done).toBe(true);
+		expect(t.touch(0)).toBe(null);
+		expect(t.next()).toBe(null);
+		expect(createTrace(fig).touch(9)).toBe(null);
+	});
+	test('每一宿照数据里的连线都能一笔笔描完', ()=>{
+		figs.forEach((f)=>{
+			const t = createTrace(f);
+			let guard = 0;
+			while(!t.done && guard < 200){
+				const n = t.next();
+				t.touch(n);
+				guard += 1;
+			}
+			expect(t.done).toBe(true);
+		});
+	});
+	test('挑下一宿:没描过、在地平线上、离视线最近;都在地平线下按次序', ()=>{
+		const list = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
+		expect(pickFigure(list, new Set(), { score: (i)=>[0.1, 0.9, 0.5][i] })).toBe(1);
+		expect(pickFigure(list, new Set(['b']), { score: (i)=>[0.1, 0.9, 0.5][i] })).toBe(2);
+		expect(pickFigure(list, new Set(), { above: ()=>false, after: 1 })).toBe(2);
+		expect(pickFigure(list, new Set(['a', 'b', 'c']))).toBe(-1);
+	});
+	test('连线的音:五声音阶往上走,一轮升八度,最多两个八度', ()=>{
+		expect(traceNote(0)).toBeCloseTo(TRACE_BASE_HZ, 6);
+		expect(traceNote(5)).toBeCloseTo(TRACE_BASE_HZ * 2, 6);
+		expect(traceNote(3) / traceNote(0)).toBeCloseTo(Math.pow(2, 7 / 12), 6);
+		expect(traceNote(40)).toBeLessThan(TRACE_BASE_HZ * 8);
+	});
+});
+
+describe('拨响相位线', ()=>{
+	test('开普勒的弦长分法:对冲八度、三分纯五度、四分纯四度、六合小三度、合相同音', ()=>{
+		expect(aspectRatio(180)).toBeCloseTo(2, 9);
+		expect(aspectRatio(120)).toBeCloseTo(1.5, 9);
+		expect(aspectRatio(90)).toBeCloseTo(4 / 3, 9);
+		expect(aspectRatio(60)).toBeCloseTo(6 / 5, 9);
+		expect(aspectRatio(0)).toBe(1);
+		expect(aspectRatio(240)).toBeCloseTo(1.5, 9);
+	});
+	test('拨弦波形:长度对、归一、尾巴淡到 0', ()=>{
+		let seed = 1;
+		const rand = ()=>{ seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+		const s = pluckSamples(196, 8000, 0.5, rand);
+		expect(s.length).toBe(4000);
+		expect(Math.max(...s.map(Math.abs))).toBeCloseTo(1, 6);
+		expect(Math.abs(s[s.length - 1])).toBeLessThan(0.01);
+	});
+	test('合成:拨弦用缓存的波形,同一条隔太近只响一次;钟音两个音;没有缓冲区接口不报错', ()=>{
+		const made = { buf: 0, src: 0, osc: 0 };
+		const param = ()=>({ setValueAtTime: jest.fn(), exponentialRampToValueAtTime: jest.fn() });
+		const ctx = {
+			currentTime: 0, state: 'running', destination: {}, sampleRate: 8000,
+			createBuffer: (ch, n)=>{ made.buf += 1; return { getChannelData: ()=>new Float32Array(n) }; },
+			createBufferSource: ()=>{ made.src += 1; return { connect: jest.fn(), start: jest.fn() }; },
+			createOscillator(){ made.osc += 1; return { type: '', frequency: param(), connect: jest.fn(), start: jest.fn(), stop: jest.fn() }; },
+			createGain: ()=>({ gain: param(), connect: jest.fn() }),
+			close: jest.fn(()=>Promise.resolve()),
+		};
+		const s = createSounds({ makeContext: ()=>ctx });
+		expect(s.strum([196, 294], 'a')).toBe(true);
+		expect(made.src).toBe(2);
+		expect(s.strum([196, 294], 'a')).toBe(false);
+		expect(s.strum([196, 294], 'b')).toBe(true);
+		expect(made.buf).toBe(2);   // 两根弦的波形各算一次
+		expect(s.note(523)).toBe(true);
+		expect(made.osc).toBe(2);
+		expect(TONES.grab && TONES.drop && TONES.tick).toBeTruthy();
+		const bare = createSounds({ makeContext: ()=>({ currentTime: 0, createGain: ()=>({}) }) });
+		expect(bare.strum([196], 'x')).toBe(false);
+	});
+	test('射线与线段的角距:正对 0°;偏开按最近点算;在身后不算', ()=>{
+		const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: -1 } };
+		expect(raySegmentDeg(ray, { x: -1, y: 0, z: -5 }, { x: 1, y: 0, z: -5 })).toBeCloseTo(0, 6);
+		expect(raySegmentDeg(ray, { x: -1, y: 1, z: -5 }, { x: 1, y: 1, z: -5 })).toBeCloseTo(Math.atan(1 / 5) * 180 / Math.PI, 4);
+		expect(raySegmentDeg(ray, { x: -1, y: 0, z: 5 }, { x: 1, y: 0, z: 5 })).toBe(Infinity);
+		const list = [{ key: 'near', a: { x: -1, y: 0.05, z: -5 }, b: { x: 1, y: 0.05, z: -5 } }, { key: 'far', a: { x: -1, y: 2, z: -5 }, b: { x: 1, y: 2, z: -5 } }];
+		expect(pickAspect(ray, list).key).toBe('near');
+		expect(pickAspect({ ...ray, direction: { x: 0, y: -1, z: 0 } }, list)).toBe(null);
+	});
+	// 仿 Astro3D:相位线组 = 一条两点线 + 符号;两端就是两颗行星的位置;整组摆在场景里(有父节点的平移)
+	function fakeChart(){
+		const pt = (x, y, z)=>({ x, y, z });
+		const posAttr = (a, b)=>({ count: 2, getX: (i)=>[a, b][i].x, getY: (i)=>[a, b][i].y, getZ: (i)=>[a, b][i].z });
+		const ident = (tx = 0)=>({ elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, 0, 0, 1] });
+		const sun = pt(100, 0, 0);
+		const moon = pt(-100, 0, 0);
+		const mars = pt(0, 100, 0);
+		const mk = (a, b)=>({ isLine: true, visible: true, geometry: { attributes: { position: posAttr(a, b) } }, matrixWorld: ident(5), material: { color: { getHex: ()=>0xff0000 } } });
+		const l1 = mk(sun, moon);
+		const l2 = mk(sun, mars);
+		const l3 = mk(pt(1, 2, 3), moon);   // 一头对不上行星:不要
+		const grp = { visible: true, children: [{ children: [l1, {}] }, { children: [l2] }, { children: [l3] }] };
+		[l1, l2, l3].forEach((l, i)=>{ l.parent = grp.children[i]; grp.children[i].parent = grp; });
+		return {
+			radius: 100,
+			aspectGroup: grp,
+			planetMap: new Map([['Sun', { position: sun }], ['Moon', { position: moon }], ['Mars', { position: mars }]]),
+			chartObj: {
+				aspects: { normalAsp: { Sun: { Exact: [{ id: 'Moon', asp: 180 }], Applicative: [], Separative: [] } } },
+				chart: { objects: [{ id: 'Sun', lon: 10 }, { id: 'Mars', lon: 101 }, { id: 'Moon', lon: 190 }] },
+			},
+			lines: [l1, l2, l3],
+		};
+	}
+	test('读出星盘上的相位线:两端对回行星、查相位(表里没有就按黄经差折算),世界坐标带上父节点的变换', ()=>{
+		const a = fakeChart();
+		const list = chartAspects(a);
+		expect(list.map((x)=>[x.ids.join('-'), x.asp])).toEqual([['Sun-Moon', 180], ['Sun-Mars', 90]]);
+		expect(list[0].freqs).toEqual([STRING_BASE_HZ, STRING_BASE_HZ * 2]);
+		expect(list[1].freqs[1]).toBeCloseTo(STRING_BASE_HZ * 4 / 3, 6);
+		expect(list[0].a).toEqual({ x: 105, y: 0, z: 0 });
+		expect(lineEnds(a.lines[0]).b).toEqual({ x: -95, y: 0, z: 0 });
+		a.aspectGroup.visible = false;   // 相位线关着:不拨
+		expect(chartAspects(a)).toEqual([]);
+		expect(chartAspects(null)).toEqual([]);
+		expect(aspectBetween(a.chartObj, 'Moon', 'Sun')).toBe(180);
+		expect(nearestAspect(350, 52)).toBe(60);
+	});
+	test('弦的抖动:两端不动、中间抖得最多、随时间衰减;抖的方向垂直于线与视线', ()=>{
+		const A = { x: 0, y: 0, z: -2 };
+		const B = { x: 1, y: 0, z: -2 };
+		const side = wobbleSide(A, B, { x: 0.5, y: 0, z: 0 });
+		expect(Math.abs(side.y)).toBeCloseTo(1, 6);
+		const out = stringPoints(A, B, side, 1, new Float32Array((STRING_SEGS + 1) * 3));
+		expect(out[1]).toBeCloseTo(0, 6);
+		expect(out[STRING_SEGS * 3 + 1]).toBeCloseTo(0, 6);
+		expect(Math.abs(out[(STRING_SEGS / 2) * 3 + 1])).toBeCloseTo(0.045, 4);
+		expect(wobble(0)).toBe(1);
+		expect(Math.abs(wobble(1))).toBeLessThan(0.05);
+		expect(wobble(STRING_S + 0.1)).toBe(0);
+	});
+});
+
+describe('与已有手势的衔接', ()=>{
+	test('别的动作接走这一捏:不再拿它转天;claim(用掉)的松手不当点选;引擎的按下先到、系统的捏合后到也不再接', ()=>{
+		const on = {};
+		const session = { visibilityState: 'visible', addEventListener(t, f){ on[t] = f; }, removeEventListener(t){ delete on[t]; } };
+		const R = { hand: {}, gripSpace: { p: { x: 0.1, y: 1.3, z: -0.4 } } };
+		const frame = { getViewerPose: ()=>({ transform: { position: { x: 0, y: 1.6, z: 0 } } }), getPose: (sp)=>(sp.p ? { transform: { position: sp.p } } : null) };
+		const g = createHandGestures({ session });
+		g.claim(R, true);   // 先接走
+		on.selectstart({ inputSource: R });   // 系统的捏合事件后到
+		g.frame(frame, {}, 1 / 72);
+		let turn = 0;
+		for(let i = 1; i <= 40; i += 1){
+			R.gripSpace.p = { x: 0.1 + 0.4 * i / 40, y: 1.3, z: -0.4 };
+			turn += g.frame(frame, {}, 1 / 72).turn;
+		}
+		expect(turn).toBe(0);
+		expect(g.suppressed(R)).toBe(true);
+		on.selectend({ inputSource: R });
+		on.selectstart({ inputSource: R });   // 下一捏照常
+		expect(g.suppressed(R)).toBe(false);
+		g.frame(frame, {}, 1 / 72);
+		for(let i = 1; i <= 40; i += 1){
+			R.gripSpace.p = { x: 0.5 - 0.4 * i / 40, y: 1.3, z: -0.4 };
+			turn += g.frame(frame, {}, 1 / 72).turn;
+		}
+		expect(turn).not.toBe(0);
+		expect(g.dragging(R)).toBe(true);
+		g.dispose();
+	});
+	test('手柄被接走一下(摘星 / 拨弦)不会从此点不了星;两手缩放中的手算「忙着」(摘星 / 拖太阳让给它)', ()=>{
+		const on = {};
+		const session = { visibilityState: 'visible', addEventListener(t, f){ on[t] = f; }, removeEventListener(t){ delete on[t]; } };
+		const g = createHandGestures({ session });
+		const stick = { gripSpace: { p: { x: 0, y: 1, z: -0.4 } } };
+		on.selectstart({ inputSource: stick });
+		g.claim(stick, true);
+		on.selectend({ inputSource: stick });
+		on.selectstart({ inputSource: stick });
+		expect(g.suppressed(stick)).toBe(false);
+
+		const L = { hand: {}, gripSpace: { p: { x: -0.1, y: 1.3, z: -0.4 } } };
+		const R = { hand: {}, gripSpace: { p: { x: 0.1, y: 1.3, z: -0.4 } } };
+		const frame = { getViewerPose: ()=>({ transform: { position: { x: 0, y: 1.6, z: 0 } } }), getPose: (sp)=>(sp.p ? { transform: { position: sp.p } } : null) };
+		on.selectstart({ inputSource: L });
+		on.selectstart({ inputSource: R });
+		g.frame(frame, {}, 1 / 72);
+		g.frame(frame, {}, 1 / 72);
+		expect(g.dragging(L)).toBe(true);
+		on.selectend({ inputSource: L });
+		on.selectstart({ inputSource: L });
+		expect(g.dragging(L)).toBe(false);
+		g.dispose();
+	});
+	test('拨过正抖着的相位线(原线暂时藏起)还在相位线表里:能再拨、扫回来也响', ()=>{
+		const posAttr = { count: 2, getX: (i)=>[100, -100][i], getY: ()=>0, getZ: ()=>0 };
+		const line = { isLine: true, visible: false, userData: { questStrum: true }, geometry: { attributes: { position: posAttr } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } };
+		const grp = { visible: true, children: [line] };
+		line.parent = grp;
+		const a = {
+			radius: 100, aspectGroup: grp,
+			planetMap: new Map([['Sun', { position: { x: 100, y: 0, z: 0 } }], ['Moon', { position: { x: -100, y: 0, z: 0 } }]]),
+			chartObj: { aspects: { normalAsp: { Sun: { Exact: [{ id: 'Moon', asp: 180 }] } } } },
+		};
+		expect(chartAspects(a).length).toBe(1);
+		delete line.userData.questStrum;   // 真被关掉的线:不拨
+		expect(chartAspects(a).length).toBe(0);
+	});
+	test('拖太阳作废(系统菜单 / 退出 / 没挪动):画面回原时刻、原来在播的接着播;落定了就停在新时刻', ()=>{
+		// 天文馆的常量模块载入时要用 Babylon:借真的那份
+		const had = window.BABYLON;
+		// eslint-disable-next-line global-require
+		window.BABYLON = window.BABYLON || require(require('path').resolve(__dirname, '../../../node_modules/babylonjs/babylon.max.js'));
+		// eslint-disable-next-line global-require
+		const { planetariumSky } = require('../xr/planetariumSky');
+		window.BABYLON = had;
+		const time = { clone(){ return { ...this, add: jest.fn(), format: ()=>'2024-01-01 00:00' }; } };
+		const inst = {
+			state: { speed: 60, time, data: {} },
+			renderer: { updateProjectedTime: jest.fn(), _readoutJd: 2460000, _readoutObserver: { lat: 0, lon: 0 } },
+			changeSpeed: jest.fn((v)=>{ inst.state.speed = v; }),
+			stepTime: jest.fn(),
+			getEffectiveFields: ()=>({}),
+		};
+		const sky = planetariumSky(inst);
+		sky.clock.begin();
+		expect(inst.changeSpeed).toHaveBeenLastCalledWith(0);
+		sky.clock.cancel();
+		expect(inst.changeSpeed).toHaveBeenLastCalledWith(60);
+		sky.clock.begin();
+		expect(sky.clock.commit(0)).toBe(false);   // 没挪:同作废
+		expect(inst.changeSpeed).toHaveBeenLastCalledWith(60);
+		inst.changeSpeed.mockClear();
+		sky.clock.begin();
+		expect(sky.clock.commit(2)).toBe(true);
+		expect(inst.stepTime).toHaveBeenCalledWith(2, 'h');
+		sky.clock.cancel();
+		expect(inst.changeSpeed).toHaveBeenCalledTimes(1);   // 只有开头那次停播
+	});
+	test('信息卡直接打开某一颗(摘星):不切换锁定;已经开着的同一颗不重开', ()=>{
+		const ins = createInspector({ pick: ()=>null, label: (t)=>t.key, detail: ()=>[], position: ()=>({ x: 0, y: 0, z: -1 }) });
+		expect(ins.show(null)).toBe('none');
+		expect(ins.show({ key: 'b:Sun' })).toBe('select');
+		expect(ins.show({ key: 'b:Sun' })).toBe('same');
+		expect(ins.locked).toBe(false);
+	});
+	test('第三页提示:天文馆讲摘星、拖太阳与描二十八宿;星盘讲摘星与拨相位线', ()=>{
+		expect(moreHintText('planetarium')).toMatch(/太阳|Sun/);
+		expect(moreHintText('chart3d')).toMatch(/相位|aspect/i);
+		expect(moreHintText('').length).toBeGreaterThan(0);
+		// 两种语言都排得下两行(提示板按估算字宽排,超了会被截掉)
+		const { setLang } = require('../questI18n');   // eslint-disable-line global-require
+		['zh', 'en'].forEach((lang)=>{
+			setLang(lang);
+			['planetarium', 'chart3d', ''].forEach((m)=>{
+				hintLines(moreHintText(m), 38, HINT_W - 80).forEach((ln)=>expect(textWidth(ln, 38)).toBeLessThanOrEqual(HINT_W - 64));
+			});
+		});
+		setLang('en');
+	});
+});
