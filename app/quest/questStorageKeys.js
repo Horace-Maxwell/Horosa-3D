@@ -8,6 +8,7 @@ export const QUEST_STORAGE_KEYS = [
 	{ key: 'horosa.quest.uiScale.v1', kind: 'device-local', backup: false, label: '头显版界面大小' },
 	{ key: 'horosa.quest.xrLens.v1', kind: 'device-local', backup: false, label: '头显版沉浸放大镜大小' },
 	{ key: 'horosa.quest.xrLabel.v1', kind: 'device-local', backup: false, label: '头显版沉浸天文馆名牌大小' },
+	{ key: 'horosa.quest.xrSound.v1', kind: 'device-local', backup: false, label: '头显版沉浸手势音效开关' },
 	{ key: 'horosa.quest.lang.v1', kind: 'settings', backup: true, format: 'text', label: '头显版界面语言(英文 / 中文)' },
 ];
 

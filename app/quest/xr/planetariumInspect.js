@@ -34,7 +34,9 @@ export function planetariumInspect(inst){
 	const hidesBelow = (r)=>r.viewMode !== 'orbit' && !(r.layers && r.layers.ground === false);
 	const nameOf = planetariumName;
 	return {
-		pick(ray){
+		// widen = 角度门槛的倍数(吸附放宽用,见 magnet.js)
+		pick(ray, widen = 1){
+			const w = Number(widen) > 0 ? Number(widen) : 1;
 			const r = R();
 			const B = BAB();
 			if(!r || !ray || !B){
@@ -65,7 +67,7 @@ export function planetariumInspect(inst){
 			const outside = r.viewMode === 'orbit';
 			const facing = (p)=>p.x * ray.origin.x + p.y * ray.origin.y + p.z * ray.origin.z >= 0;
 			const near = outside ? items.filter((it)=>facing(it.pos)) : items;
-			const hb = angularPick(ray, near, 2.2) || (outside && near.length < items.length ? angularPick(ray, items, 2.2) : null);
+			const hb = angularPick(ray, near, 2.2 * w) || (outside && near.length < items.length ? angularPick(ray, items, 2.2 * w) : null);
 			if(hb){
 				return { key: hb.key, item: hb.item };
 			}
@@ -82,7 +84,7 @@ export function planetariumInspect(inst){
 			const o = B.Vector3.TransformCoordinates(new B.Vector3(ray.origin.x, ray.origin.y, ray.origin.z), inv);
 			const d = B.Vector3.TransformNormal(new B.Vector3(ray.direction.x, ray.direction.y, ray.direction.z), inv).normalize();
 			const wm = r.starMesh.getWorldMatrix();
-			const cosMax = Math.cos(1.6 * DEG);
+			const cosMax = Math.cos(1.6 * w * DEG);
 			let best = -1;
 			let bestScore = Infinity;
 			for(let i = 0; i < cat.length && i < parts.length; i += 1){

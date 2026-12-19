@@ -366,6 +366,13 @@ export function hintText({ hands = false, sticks = true, inside = true, extra = 
 		: `${base} · ${L('摇杆左右转、上下缩放 · A / X 或走进球里:站到球心', 'Stick ←→ rotate, ↑↓ resize · A / X or walk in: stand inside')}`;
 }
 
+// 拇指微手势的提示(手势提示之后接着显示一阵;头显支持微手势时才有)。tap = 点一下做什么(各模块不同)
+export function microHintText(tap){
+	const t = tap === 'play' ? L('播放 / 暂停', 'play / pause') : L('换视角', 'switch view');
+	return L(`拇指搭在食指侧面:左右划转身 · 前后划放大缩小 · 点一下${t} · 点两下开关面板`,
+		`Thumb on the side of your index finger: swipe ←→ turn · swipe ↑↓ zoom · tap: ${t} · double-tap: menu`);
+}
+
 // 按「 · 」分段、按估算字宽排成至多两行
 export function hintLines(text, size, maxW){
 	const parts = `${text || ''}`.split(' · ');

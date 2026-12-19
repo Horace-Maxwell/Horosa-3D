@@ -1060,6 +1060,59 @@ describe('天文馆沉浸(Babylon)', ()=>{
 		await done;
 	});
 
+	test('拇指微手势:左右划转一步;点一下播放 / 暂停(交给应用,再点回到上次那一档);点两下开合面板', async ()=>{
+		installBabylon();
+		const node = ()=>({ position: { set: jest.fn() }, scaling: { set: jest.fn() }, rotationQuaternion: null, computeWorldMatrix: noop, dispose: jest.fn() });
+		let q = null;
+		Object.assign(window.BABYLON, {
+			TransformNode: function TN(){ return node(); },
+			Quaternion: function Q(){ q = this; this.set = function(x, y, z, w){ Object.assign(this, { x, y, z, w }); }; },
+		});
+		const { scene, exp } = fakeScene(()=>Promise.resolve());
+		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0 };
+		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: 1 });
+		let speed = 0;
+		const app = {
+			getState: ()=>({ title: '天文馆', play: [0, 1, 60, 3600].map((v)=>({ id: `play:${v}`, label: `${v}`, active: v === speed })) }),
+			act: jest.fn((id)=>{ if(id.startsWith('play:')){ speed = Number(id.slice(5)); } }),
+		};
+		const done = enterBabylonXR(scene, { panel: app });
+		await new Promise((r)=>setTimeout(r, 0));
+		const hand = { hand: {}, handedness: 'left', profiles: ['oculus-hand'], gamepad: { axes: [], buttons: Array.from({ length: 10 }, ()=>({ pressed: false })) } };
+		let t = 1000;
+		const nowSpy = jest.spyOn(performance, 'now').mockImplementation(()=>t);
+		const go = (pressed = [], ms = 16)=>{
+			hand.gamepad.buttons.forEach((b, i)=>{ b.pressed = pressed.includes(i); });
+			exp.sessionManager.session.inputSources = [hand];
+			t += ms;
+			exp.sessionManager.onXRFrameObservable.fire();
+		};
+		const yaw = ()=>2 * Math.atan2(q.y, q.w);
+		go(); go(); go();
+		const y0 = yaw();
+		go([6]);
+		expect(Math.abs(yaw() - y0)).toBeCloseTo(Math.PI / 6, 6);
+		go(); go([5]);
+		expect(yaw() - y0).toBeCloseTo(0, 6);
+		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
+		expect(panel.isEnabled()).toBe(false);   // 左手 5 号键(左划)不当成 Y 开面板
+		go([4]);   // 左手 4 号(系统菜单)不当成 X 换视角
+		go();
+		const tap = ()=>{ go([9]); go(); for(let i = 0; i < 30; i += 1){ go(); } };
+		tap();
+		expect(app.act).toHaveBeenLastCalledWith('play:60');
+		speed = 3600;   // 面板上换成 3600 倍
+		tap();
+		expect(app.act).toHaveBeenLastCalledWith('play:0');
+		tap();
+		expect(app.act).toHaveBeenLastCalledWith('play:3600');
+		go([9]); go(); go([9], 100);
+		expect(panel.isEnabled()).toBe(true);
+		nowSpy.mockRestore();
+		exp.onStateChangedObservable.fire(3);
+		await done;
+	});
+
 	test('进不去:当场释放这一套沉浸体验并把错误抛给调用方', async ()=>{
 		const { scene, xr } = fakeScene(()=>Promise.reject(new Error('被拒')));
 		await expect(enterBabylonXR(scene)).rejects.toThrow('被拒');
@@ -1154,6 +1207,43 @@ describe('调整面板(three.js)', ()=>{
 		for(let i = 0; i < 40 && x.session.ends === 0; i++){ t += 16; x.renderer.loop(t); }
 		await Promise.resolve();
 		expect(x.session.ends).toBe(1);
+	});
+
+	test('拇指微手势:右划转一步(按着不连转)、左划转回;点两下开合面板;点一下换视角;手的按钮不当成 B / A', async ()=>{
+		const x = await enter({ getState: ()=>appState, act: jest.fn() });
+		const hand = { hand: {}, handedness: 'right', profiles: ['oculus-hand'], gamepad: { axes: [], buttons: Array.from({ length: 10 }, ()=>({ pressed: false })) } };
+		let t = 1000;
+		const go = (pressed = [], ms = 16)=>{
+			hand.gamepad.buttons.forEach((b, i)=>{ b.pressed = pressed.includes(i); });
+			x.session.inputSources = [hand];
+			t += ms;
+			x.renderer.loop(t);
+		};
+		go(); go(); go();
+		const y0 = yawOf(x.scene.quaternion);
+		go([6]);   // 右划
+		expect(yawOf(x.scene.quaternion) - y0).toBeCloseTo(Math.PI / 6, 6);   // 与摇杆往右推同向
+		go([6]);
+		expect(yawOf(x.scene.quaternion) - y0).toBeCloseTo(Math.PI / 6, 6);
+		go();
+		go([5]);   // 左划(左手系统菜单 / 手的 5 号键不当成 B 开面板)
+		expect(yawOf(x.scene.quaternion) - y0).toBeCloseTo(0, 6);
+		expect(x.panelMesh().visible).toBe(false);
+		go([4]);   // 手的 4 号键不当成 A 换视角
+		expect(x.scene.scale.x).toBeCloseTo(0.01, 6);
+		go();
+		// 点两下:开面板
+		go([9]); go(); go([9], 100);
+		expect(x.panelMesh().visible).toBe(true);
+		go(); go([9]); go(); go([9], 100);
+		expect(x.panelMesh().visible).toBe(false);
+		// 点一下:等过双击窗口才换到捧在面前
+		go(); go([9]); go();
+		expect(x.scene.scale.x).toBeCloseTo(0.01, 6);
+		for(let i = 0; i < 30; i += 1){ go(); }
+		expect(x.scene.scale.x).toBeCloseTo(0.55 / 400, 8);
+		x.session.end();
+		await x.done;
 	});
 
 	test('开场:地面在脚下、面板收着;B 打开 / 再按收起,不退出;面板开着时把手藏起来', async ()=>{

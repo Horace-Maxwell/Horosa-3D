@@ -1,0 +1,104 @@
+// 拇指微手势(两种引擎共用):手放松、拇指搭在食指侧面,拇指往左 / 右 / 前 / 后划一下,或在食指侧面点一下。
+// 识别是头显系统做的(Meta 的 XR_META_hand_tracking_microgestures),Quest 浏览器 38.1 起经手部输入源的 gamepad 交给网页:
+// 输入配置 oculus-hand(xr-standard 映射)的按钮 5 左划、6 右划、7 前划、8 后划、9 点一下(按钮 0 是捏合,左手 4 是系统菜单)。
+// 出处:webxr-input-profiles 的 profiles/oculus/oculus-hand.json;Babylon 8.31 的 WebXROculusHandController 用同一组序号。
+// 我们的 Babylon 是 7.54、three 也没封装,这里直接读按钮。手势结束那一刻按钮只亮很短一下:每帧比上一帧,按下的那一拍算一次。
+// 点一下与点两下共用按钮 9:点了先等 DOUBLE_MS,等不到第二下才算「点一下」(所以单点有这么一点延迟)。
+export const MICRO_BUTTONS = { left: 5, right: 6, forward: 7, backward: 8, tap: 9 };
+export const DOUBLE_MS = 350;
+const KINDS = ['left', 'right', 'forward', 'backward', 'tap'];
+
+// 这个输入源有没有微手势按钮(手、带 gamepad、按钮够 10 个)
+export function hasMicro(src){
+	const bt = src && src.hand && src.gamepad && src.gamepad.buttons;
+	return !!(bt && bt.length > MICRO_BUTTONS.tap);
+}
+
+// 返回 { frame(session, nowMs) → 事件数组, reset() };事件 { type: 'left'|'right'|'forward'|'backward'|'tap'|'double', src }
+export function createMicroGestures({ doubleMs = DOUBLE_MS } = {}){
+	const prev = new WeakMap();   // 输入源 → 上一帧各按钮按着没有(位掩码,逐帧不新建数组)
+	let pending = null;           // 点了一下、还在等第二下:{ src, t }
+	const out = [];               // 每帧复用
+	const read = (src)=>{
+		const bt = src.gamepad.buttons;
+		let m = 0;
+		for(let i = 0; i < KINDS.length; i += 1){
+			const b = bt[MICRO_BUTTONS[KINDS[i]]];
+			if(b && b.pressed){ m |= 1 << i; }
+		}
+		return m;
+	};
+	return {
+		frame(session, nowMs){
+			out.length = 0;
+			const t = Number(nowMs) || 0;
+			const visible = !session || !session.visibilityState || session.visibilityState === 'visible';
+			for(const src of (session && session.inputSources) || []){
+				if(!hasMicro(src)){
+					continue;
+				}
+				const now = read(src);
+				const was = prev.get(src);
+				prev.set(src, now);
+				// 系统菜单盖着时不发;回来时按「已按着」记下,不会把盖着时按的补发出来
+				if(!visible || was === undefined){
+					continue;
+				}
+				const rose = now & ~was;
+				if(!rose){
+					continue;
+				}
+				KINDS.forEach((k, i)=>{
+					if(!(rose & (1 << i))){
+						return;
+					}
+					if(k !== 'tap'){
+						out.push({ type: k, src });
+						return;
+					}
+					if(pending && pending.src === src && t - pending.t <= doubleMs){
+						pending = null;
+						out.push({ type: 'double', src });
+					}else{
+						if(pending){ out.push({ type: 'tap', src: pending.src }); }   // 另一只手先点过:那一下照算
+						pending = { src, t };
+					}
+				});
+			}
+			if(!visible){
+				pending = null;
+			}else if(pending && t - pending.t > doubleMs){
+				out.push({ type: 'tap', src: pending.src });
+				pending = null;
+			}
+			return out;
+		},
+		reset(){
+			pending = null;
+		},
+	};
+}
+
+// 一组事件里各种各几次(帧循环里按次执行)
+export function countMicro(events){
+	const n = { left: 0, right: 0, forward: 0, backward: 0, tap: 0, double: 0 };
+	(events || []).forEach((e)=>{ if(e && n[e.type] !== undefined){ n[e.type] += 1; } });
+	return n;
+}
+
+// 「点一下 = 播放 / 暂停」:面板「播放」一行的按钮(play:<倍速>,active 为当前档)→ 该点哪个。
+// 在播 → 停(play:0);停着 → 回到上次播的那一档(没播过 = resume 档)。返回 { id, speed } 或 null(这个模块不能播)
+export const RESUME_SPEED = 60;
+export function playToggle(items, lastSpeed){
+	const list = (items || []).map((it)=>({ id: it.id, v: Number(String(it.id).split(':')[1]), active: !!it.active })).filter((x)=>Number.isFinite(x.v));
+	if(!list.length){
+		return null;
+	}
+	const cur = list.find((x)=>x.active);
+	if(cur && cur.v !== 0){
+		const stop = list.find((x)=>x.v === 0);
+		return stop ? { id: stop.id, speed: 0, from: cur.v } : null;
+	}
+	const want = list.find((x)=>x.v === lastSpeed && x.v !== 0) || list.find((x)=>x.v === RESUME_SPEED) || list.find((x)=>x.v !== 0);
+	return want ? { id: want.id, speed: want.v } : null;
+}

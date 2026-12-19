@@ -11,6 +11,12 @@ export const ZOOM_START = 0.05;                        // 双手:间距变化超
 const MIN_GAP_M = 0.06;          // 两手贴在一起时间距按这个算(比值不发散)
 const SMOOTH_TAU = 0.05;         // 掌心位置的平滑(秒):去掉追踪的毫米级抖动
 const MAX_STEP_RAD = 0.35;       // 一帧里转得比这还多:追踪跳了一下,不跟
+// 甩一下松手:天球按松手前的转速接着转、慢慢停;再捏一下(任一只手)刹住。转速按掌心绕头转的角速度(弧度 / 秒,未乘各视角的倍数)
+const VEL_TAU = 0.08;            // 转速的平滑(秒):松手前最后这一小段的平均
+export const COAST_MIN = 0.35;   // 松手时慢于这个:是放下,不是甩
+export const COAST_MAX = 2.5;    // 甩得再猛也不超过这个
+export const COAST_TAU = 0.8;    // 惯性衰减的时间常数(秒)
+const COAST_STOP = 0.03;
 
 function wrapPi(a){
 	let x = a;
@@ -40,19 +46,31 @@ function palmOf(frame, src, space){
 export function createHandGestures({ session, onSky = ()=>true }){
 	const pinches = new Map();      // 输入源 → { pos, az, el, az0, el0, dragged }
 	const spent = new WeakSet();    // 这一捏已经当动作用掉:松手不再点选(到下一次捏下为止)
-	const out = { zoom: 1, turn: 0, mode: null };
+	const out = { zoom: 1, turn: 0, mode: null, coasting: false };
 	let gap = null;                 // { ref, last, on }
+	let coast = null;               // 松手后还在转:{ vel }
 
 	const onStart = (ev)=>{
 		const src = ev && ev.inputSource;
+		if(src && !src.hand && coast){
+			coast = null;   // 手柄扣扳机也刹住(那一下照常点选)
+		}
 		if(!src || !src.hand){
 			return;
 		}
 		spent.delete(src);
-		pinches.set(src, { pos: null, az: null, el: null, az0: null, el0: null, dragged: false });
+		if(coast){
+			coast = null;
+			spent.add(src);   // 这一捏是刹住转动的天球,松手不再当点星
+		}
+		pinches.set(src, { pos: null, az: null, el: null, az0: null, el0: null, dragged: false, vel: 0 });
 		gap = null;
 	};
 	const onEnd = (ev)=>{
+		const p = ev ? pinches.get(ev.inputSource) : null;
+		if(p && p.dragged && pinches.size === 1 && Math.abs(p.vel) > COAST_MIN){
+			coast = { vel: Math.max(-COAST_MAX, Math.min(COAST_MAX, p.vel)) };
+		}
 		if(ev && pinches.delete(ev.inputSource)){
 			gap = null;
 			pinches.forEach(anchor);   // 双手松了一只:剩下那只从现在的位置重新起算,天球不跳
@@ -75,6 +93,7 @@ export function createHandGestures({ session, onSky = ()=>true }){
 		pinches.forEach((p, src)=>{ spent.add(src); });   // 被系统菜单打断的那一捏也作废
 		pinches.clear();
 		gap = null;
+		coast = null;
 	};
 
 	return {
@@ -85,11 +104,19 @@ export function createHandGestures({ session, onSky = ()=>true }){
 			out.zoom = 1;
 			out.turn = 0;
 			out.mode = null;
-			if(!pinches.size){
+			out.coasting = false;
+			if(session.visibilityState && session.visibilityState !== 'visible'){
+				if(pinches.size || coast){ reset(); }
 				return out;
 			}
-			if(session.visibilityState && session.visibilityState !== 'visible'){
-				reset();
+			if(!pinches.size){
+				if(coast){
+					const d = Math.max(0, dt);
+					out.turn = coast.vel * d;
+					out.coasting = true;
+					coast.vel *= Math.exp(-d / COAST_TAU);
+					if(Math.abs(coast.vel) < COAST_STOP){ coast = null; }
+				}
 				return out;
 			}
 			const viewer = frame && space && frame.getViewerPose ? frame.getViewerPose(space) : null;
@@ -104,6 +131,7 @@ export function createHandGestures({ session, onSky = ()=>true }){
 				if(!now){
 					p.pos = null;   // 追踪断了:回来时从新位置重新起算
 					p.az = null;
+					p.vel = 0;      // 这时松手不甩(转速是断之前的)
 					return;
 				}
 				if(p.pos){
@@ -154,12 +182,17 @@ export function createHandGestures({ session, onSky = ()=>true }){
 					const step = wrapPi(p.az - p.prev);
 					out.mode = 'turn';
 					out.turn = Math.abs(step) > MAX_STEP_RAD ? 0 : step;
+					if(dt > 0){
+						p.vel += (out.turn / dt - p.vel) * (1 - Math.exp(-dt / VEL_TAU));
+					}
 				}
 			}
 			return out;
 		},
+		stop(){ coast = null; },
 		dispose(){
 			pinches.clear();
+			coast = null;
 			if(session && typeof session.removeEventListener === 'function'){
 				session.removeEventListener('selectstart', onStart);
 				session.removeEventListener('selectend', onEnd);

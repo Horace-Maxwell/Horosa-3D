@@ -10,6 +10,19 @@ export async function immersiveSupported(nav = typeof navigator !== 'undefined' 
 // 手柄输入:取 xr-standard 映射的拇指摇杆(axes[2], axes[3])与按键;两只手合并成一份。
 // 摇杆整根取推得最远的那只手(不把左手的 x 与右手的 y 拼成一根:一手微漂、一手缩放时天球不会跟着转);
 // src = 那只手的输入源(分段转向时给它震一下)
+// 手的输入源:有 hand;没授手势追踪时 hand 是空的,按输入配置认(Quest 的手是 oculus-hand / generic-hand)
+const HAND_PROFILES = ['oculus-hand', 'generic-hand', 'generic-hand-select'];
+function isHandSource(src){
+	const ps = src && src.profiles;
+	if(!ps || typeof ps.length !== 'number'){
+		return false;
+	}
+	for(let i = 0; i < ps.length; i += 1){
+		if(HAND_PROFILES.indexOf(ps[i]) >= 0){ return true; }
+	}
+	return false;
+}
+
 export function readSticks(session){
 	const out = { x: 0, y: 0, a: false, b: false, squeeze: false, src: null };
 	if(!session || !session.inputSources){
@@ -19,7 +32,8 @@ export function readSticks(session){
 	let pressSrc = null;
 	for(const src of session.inputSources){
 		const gp = src.gamepad;
-		if(!gp){
+		// 手也带 gamepad(Quest 的 oculus-hand):它的 4 号是左手系统菜单、5 号是拇指左划,不是 A / B 键;微手势另读(microGestures.js)
+		if(!gp || src.hand || isHandSource(src)){
 			continue;
 		}
 		const ax = gp.axes || [];

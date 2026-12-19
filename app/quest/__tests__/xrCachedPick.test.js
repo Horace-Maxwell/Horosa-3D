@@ -47,3 +47,14 @@ test('没找到(null)也留着用(指着空天区不每帧重扫星表)', ()=>{
 	expect(p(ray(0, 0, -1), 'L')).toBeNull();
 	expect(pick).toHaveBeenCalledTimes(1);
 });
+
+test('吸附放宽的倍数原样交给拾取,不同倍数各留各的结果', ()=>{
+	const { cachedPick: cp } = require('../xr/paneInspect');
+	const pick = jest.fn((ray, w = 1)=>({ key: `w${w}` }));
+	const f = cp(pick, { clock: ()=>0 });
+	const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: -1 } };
+	expect(f(ray, 'R', 1)).toEqual({ key: 'w1' });
+	expect(f(ray, 'R', 1.8)).toEqual({ key: 'w1.8' });
+	expect(f(ray, 'R', 1)).toEqual({ key: 'w1' });
+	expect(pick).toHaveBeenCalledTimes(2);
+});

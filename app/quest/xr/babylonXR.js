@@ -21,6 +21,9 @@ import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT
 import { readLabelSize, writeLabelSize, labelDeg, labelItems } from './labelPref';
 import { installEnabledCandidates } from './meshCandidates';
 import { cachedPick } from './paneInspect';
+import { createMicroGestures, countMicro, hasMicro, playToggle } from './microGestures';
+import { magnetPick } from './magnet';
+import { createSounds, readSoundPref, writeSoundPref, createFlash, createDust, createVignette, dustRate, drawVignette, drawGlow, drawRing, DUST_LIFE } from './xrFx';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
@@ -30,7 +33,7 @@ import { v3, add, sub, dot, scale as vscale, norm, len as vlen, qmul, qnorm, qco
 import {
 	PANEL_W, PANEL_H, PANEL_M, HANDLE_W, HANDLE_H, HANDLE_M, HINT_W, HINT_H, HINT_M,
 	PANEL_POSE, HANDLE_POSE, HINT_POSE,
-	drawPanel, drawHandle, drawHint, hintText, panelPose, yawOfForward, onPanelBody, hitPanel,
+	drawPanel, drawHandle, drawHint, hintText, microHintText, panelPose, yawOfForward, onPanelBody, hitPanel,
 } from './xrPanel';
 import { createPanelController } from './panelController';
 import { createFade } from './fade';
@@ -229,8 +232,185 @@ function trimmer(B, mesh){
 	};
 }
 
-// 手势追踪时的手:每个关节一个不受光的小亮点(不去外网取手模型)
-function enableHandJoints(B, scene, xr){
+// 手势的声光反馈里要画的三样(见 xrFx.js):捏合闪光、指尖星尘、防晕暗角。哪样建不出来就没有那样。
+// 位置一律用挂在 ui 节点下的本地坐标(= 真实房间里的米,左手系):手部关节点也挂在 ui 下(见 enableHandJoints),
+// 关节网格的 position 就是这个坐标
+const FX_HANDS = ['left', 'right'];
+export function babylonFx(B, scene, ui, camera){
+	const made = [];
+	const tex = (name, size, paint)=>{
+		try{
+			const t = new B.DynamicTexture(name, { width: size, height: size }, scene, false);
+			paint(t.getContext(), size);
+			t.hasAlpha = true;
+			t.update();
+			made.push(t);
+			return t;
+		}catch(e){
+			return null;
+		}
+	};
+	const ALPHA_ADD = (B.Constants && B.Constants.ALPHA_ADD) || 1;
+	const ALWAYS = (B.Constants && B.Constants.ALWAYS) || 519;
+	const plain = (name, emissive, opacity, addBlend)=>{
+		const m = new B.StandardMaterial(name, scene);
+		m.disableLighting = true;
+		m.emissiveColor = emissive;
+		m.diffuseColor = new B.Color3(0, 0, 0);
+		m.opacityTexture = opacity;
+		m.backFaceCulling = false;
+		m.disableDepthWrite = true;
+		m.depthFunction = ALWAYS;
+		if(addBlend){ m.alphaMode = ALPHA_ADD; }
+		made.push(m);
+		return m;
+	};
+	// —— 捏合闪光 ——
+	const ringTex = ui && B.MeshBuilder && B.MeshBuilder.CreatePlane ? tex('quest-xr-flash-tex', 128, drawRing) : null;
+	const flashes = {};
+	FX_HANDS.forEach((h)=>{
+		if(!ringTex){
+			return;
+		}
+		try{
+			const m = B.MeshBuilder.CreatePlane(`quest-xr-flash-${h}`, { size: 0.028 }, scene);
+			m.material = plain(`quest-xr-flash-mat-${h}`, new B.Color3(1, 0.84, 0.54), ringTex, true);
+			m.material.alpha = 0;
+			// 不挂 ui:Babylon 的公告板缺省不把父节点的旋转算进子节点位置(BillboardUseParentOrientation,全局开关),
+			// 人节点一转闪光就离开手指 —— 摆在世界坐标里,位置自己按 ui 换算,大小乘人的缩放
+			m.billboardMode = B.Mesh.BILLBOARDMODE_ALL;
+			m.renderingGroupId = UI_GROUP;
+			m.isPickable = false;
+			m.setEnabled(false);
+			made.push(m);
+			flashes[h] = { mesh: m, anim: createFlash(), local: new B.Vector3(0, 0, 0) };
+		}catch(e){ /* 没有闪光 */ }
+	});
+	// —— 指尖星尘:Babylon 自带的粒子系统,只按指尖速度调撒的快慢 ——
+	const glowTex = ui && B.ParticleSystem ? tex('quest-xr-dust-tex', 64, drawGlow) : null;
+	const dusts = {};
+	FX_HANDS.forEach((h)=>{
+		if(!glowTex){
+			return;
+		}
+		try{
+			const ps = new B.ParticleSystem(`quest-xr-dust-${h}`, 60, scene);
+			ps.particleTexture = glowTex;
+			ps.emitter = new B.Vector3(0, 0, 0);
+			if(typeof ps.createPointEmitter === 'function'){ ps.createPointEmitter(new B.Vector3(-1, -1, -1), new B.Vector3(1, 1, 1)); }
+			ps.color1 = new B.Color4(1, 0.85, 0.55, 1);
+			ps.color2 = new B.Color4(1, 0.74, 0.42, 0.85);
+			ps.colorDead = new B.Color4(1, 0.6, 0.3, 0);
+			ps.minLifeTime = DUST_LIFE * 0.6;
+			ps.maxLifeTime = DUST_LIFE;
+			ps.blendMode = B.ParticleSystem.BLENDMODE_ADD;
+			ps.updateSpeed = 1 / 60;   // 按场景的帧时间比走:寿命 / 速率都按秒算
+			ps.emitRate = 0;
+			ps.renderingGroupId = UI_GROUP;
+			ps.start();
+			made.push(ps);
+			dusts[h] = { ps, speed: createDust(1), size: -1 };
+		}catch(e){ /* 没有星尘 */ }
+	});
+	// —— 防晕暗角:挂在头显相机下、眼前 0.3 米 ——
+	let vig = null;
+	const vigTex = camera && B.MeshBuilder && B.MeshBuilder.CreatePlane ? tex('quest-xr-vignette-tex', 256, (g, s)=>drawVignette(g, s, { inner: 0.32, outer: 0.78 })) : null;
+	if(vigTex){
+		try{
+			vig = B.MeshBuilder.CreatePlane('quest-xr-vignette', { size: 1.6 }, scene);
+			vig.material = plain('quest-xr-vignette-mat', new B.Color3(0, 0, 0), vigTex, false);
+			vig.material.alpha = 0;
+			vig.material.transparencyMode = 2;
+			vig.renderingGroupId = FADE_GROUP;
+			vig.alphaIndex = 0;   // 同组里先画,渐暗黑幕(缺省最大值)盖在它上面
+			vig.isPickable = false;
+			vig.parent = camera;
+			vig.setEnabled(false);
+			made.push(vig);
+		}catch(e){
+			vig = null;
+		}
+	}
+	const vigLevel = createVignette();
+	const tmp = B.Vector3 ? new B.Vector3() : null;
+	const flashList = Object.keys(flashes).map((h)=>flashes[h]);
+	const dustHands = Object.keys(dusts);
+	return {
+		// 那只手捏下去:拇指尖与食指尖中间亮一下
+		flash(h, hand){
+			const f = flashes[h];
+			const tip = hand && hand.getJointMesh ? hand.getJointMesh('index-finger-tip') : null;
+			const th = hand && hand.getJointMesh ? hand.getJointMesh('thumb-tip') : null;
+			if(!f || !tip || tip.parent !== ui){
+				return;
+			}
+			const p = tip.position;
+			const q = th && th.parent === ui ? th.position : p;
+			f.local.set((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2);
+			ui.computeWorldMatrix(true);
+			B.Vector3.TransformCoordinatesToRef(f.local, ui.getWorldMatrix(), f.mesh.position);
+			f.anim.start();
+		},
+		// 每帧。handOf(h) → Babylon 的 WebXRHand(没追踪到 = null);S = 人的缩放(ui 的缩放,外视角时很大);rate / inside 给暗角
+		step(dt, handOf, S, rate, inside){
+			if(ui){ ui.computeWorldMatrix(true); }   // 这一帧人节点刚转过:按新的换算
+			for(let i = 0; i < flashList.length; i += 1){
+				const f = flashList[i];
+				const s = f.anim.step(dt);
+				if(f.mesh.isEnabled() !== s.on){ f.mesh.setEnabled(s.on); }
+				if(s.on){
+					const k = s.scale * S;
+					f.mesh.scaling.set(k, k, k);
+					f.mesh.material.alpha = s.alpha;
+				}
+			}
+			for(let i = 0; i < dustHands.length; i += 1){
+				const h = dustHands[i];
+				const d = dusts[h];
+				const hand = handOf(h);
+				const tip = hand && hand.getJointMesh ? hand.getJointMesh('index-finger-tip') : null;
+				const ok = !!(tip && tip.parent === ui && ui && tmp);
+				d.speed.step(dt, ok ? tip.position : null);
+				d.ps.emitRate = ok ? dustRate(d.speed.speed) : 0;
+				if(ok){
+					B.Vector3.TransformCoordinatesToRef(tip.position, ui.getWorldMatrix(), tmp);
+					d.ps.emitter.copyFrom(tmp);
+				}
+				if(d.size !== S){
+					// 粒子在世界坐标里:外视角时世界放大了 S 倍,大小、速度、下飘跟着放大
+					d.size = S;
+					d.ps.minSize = 0.004 * S;
+					d.ps.maxSize = 0.008 * S;
+					d.ps.minEmitPower = 0.004 * S;
+					d.ps.maxEmitPower = 0.012 * S;
+					d.ps.gravity = new B.Vector3(0, -0.02 * S, 0);
+				}
+			}
+			const lv = vigLevel.step(dt, rate, inside);
+			if(vig){
+				const on = lv > 0.004;
+				if(vig.isEnabled() !== on){ vig.setEnabled(on); }
+				if(on){
+					vig.material.alpha = lv;
+					const k = Math.max(1e-6, S);
+					vig.position.set(0, 0, 0.3 * k);   // 相机本地坐标按人的缩放走(与渐暗黑幕同)
+					vig.scaling.set(k, k, k);
+				}
+			}
+			return lv;
+		},
+		dispose(){
+			made.forEach((o)=>{ try{ o.dispose(); }catch(e){ /* 已随场景释放 */ } });
+			made.length = 0;
+		},
+	};
+}
+
+// 手势追踪时的手:每个关节一个不受光的小亮点(不去外网取手模型)。
+// 关节网格 Babylon 按会话参考空间里的位姿(米)直接摆在世界里、不挂任何节点;头显相机却挂在「人」节点(rig)下,
+// 位置还乘了人的缩放 —— 转过身 / 从外面看时两者对不上。生成的网格记进 track.meshes,搭好 ui 节点后挂到它下面
+// (ui 是 rig 的子节点、带同样的缩放:本地坐标 = 米,正与相机一致);特性本身记进 track.feature(按左右手取指尖)
+function enableHandJoints(B, scene, xr, track = null){
 	try{
 		const fm = xr.baseExperience && xr.baseExperience.featuresManager;
 		const name = B.WebXRFeatureName && B.WebXRFeatureName.HAND_TRACKING;
@@ -248,11 +428,12 @@ function enableHandJoints(B, scene, xr){
 		dot.renderingGroupId = UI_GROUP;
 		// 末两个参数:能挂就挂、不是必需。enableFeature 的「必需」缺省为是,而再开一次会顶掉默认体验里那份「非必需」的 ——
 		// 手势追踪就进了会话的必需项,头显里关了手势追踪(或只用手柄)时整个会话会被拒(7.54.3 源码)
-		fm.enableFeature(name, 'latest', {
+		const feat = fm.enableFeature(name, 'latest', {
 			xrInput: xr.input,
-			jointMeshes: { sourceMesh: dot, invisible: false, onHandJointMeshGenerated: (m)=>{ m.renderingGroupId = UI_GROUP; m.isPickable = false; return m; } },
+			jointMeshes: { sourceMesh: dot, invisible: false, onHandJointMeshGenerated: (m)=>{ m.renderingGroupId = UI_GROUP; m.isPickable = false; if(track){ track.meshes.push(m); } return m; } },
 			handMeshes: { disableDefaultMeshes: true },
 		}, true, false);
+		if(track){ track.feature = feat || null; }
 		return [dot, mat];
 	}catch(e){
 		return null;   // 手势关节点只是辅助:开不了不影响点选
@@ -455,6 +636,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 	let offRecenter = null;
 	let offInputs = null;
 	let gestures = null;       // 空手的动作(双手缩放、单手拖动)
+	const handTrack = { meshes: [], feature: null };   // 手部关节点网格与手势追踪特性(见 enableHandJoints):搭好 ui 节点后挂上去
 	// 窗口的逐帧回调由头显帧循环代为推进(沉浸时窗口那边不跑;名牌重画、模块补间靠它)
 	const winFrames = pumpWindowFrames();
 	const dispose = ()=>{
@@ -496,7 +678,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		restoreGroups();
 	};
 	if(B){
-		const joints = enableHandJoints(B, scene, xr);
+		const joints = enableHandJoints(B, scene, xr, handTrack);
 		if(joints){ extras.push(...joints); }
 	}
 	try{
@@ -646,6 +828,10 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		const rig = B && B.TransformNode ? new B.TransformNode('quest-xr-rig', scene) : null;
 		const ui = rig ? new B.TransformNode('quest-xr-ui', scene) : null;
 		if(ui){ ui.parent = rig; }
+		// 手部关节点挂到 ui 下(见 enableHandJoints);网格是特性连上手时才生成的,每帧补挂一次(只比一下父节点)
+		const parentJoints = ()=>{
+			if(ui){ handTrack.meshes.forEach((m)=>{ if(m.parent !== ui){ m.parent = ui; } }); }
+		};
 		const sm = exp.sessionManager;
 		const rs = { view: VIEW_GROUND, q: { ...QI }, S: 1, P: v3(0, 0, 0), lockDir: null, lens: 1, outM: OUT_RADIUS_M };
 		const applyRig = ()=>{
@@ -725,6 +911,11 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const k = Math.max(1, rs.S);   // 外视角时近裁剪面随缩放放大:球跟着放大,不被裁掉
 			if(fadeMesh.scaling.x !== k){ fadeMesh.scaling.set(k, k, k); }
 		};
+		// 手势音效(面板「显示」页可关);进沉浸这一下先建好声音上下文
+		let soundOn = readSoundPref();
+		const sounds = createSounds({ enabled: ()=>soundOn });
+		extras.push(sounds);   // 搭到一半出错也释放(收尾再放一次无妨)
+		sounds.prime();
 		const ctlLocal = {
 			// 换模块:应用传 { fade: true },先渐暗再退出(帧不走时按墙钟兜底照样退)
 			exit: (opts)=>(opts && opts.fade && fadeMesh ? new Promise((res)=>fade.out(()=>{
@@ -739,9 +930,14 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			],
 			lens: ()=>lensItems(lensSize),
 			labels: ()=>labelItems(labelSize),
-			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:') || id.startsWith('label:'),
+			toggles: ()=>[{ id: 'local:sound', label: L('手势音效', 'Sounds'), on: soundOn }],
+			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:') || id.startsWith('label:') || id === 'local:sound',
 			act: (id)=>{
-				if(id.startsWith('lens:')){
+				if(id === 'local:sound'){
+					soundOn = !soundOn;
+					writeSoundPref(soundOn);
+					sounds.play('toggle');
+				}else if(id.startsWith('lens:')){
 					setLensSize(id.slice(5));
 				}else if(id.startsWith('label:')){
 					setLabelSize(id.slice(6));
@@ -757,13 +953,18 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		let panelMesh = null;
 		let handleMesh = null;
 		let hintMesh = null;
-		const hint = ()=>hintText({
+		// 提示分两页:先是捏合 / 手柄,头显支持拇指微手势的再接一页微手势(hintPage = 1,每次沉浸一次)
+		let hintPage = 0;
+		let microHinted = false;
+		let microAvail = false;
+		const microShown = ()=>{ microAvail = microAvail || [...((session && session.inputSources) || [])].some(hasMicro); return microAvail; };
+		const hint = ()=>(hintPage === 1 ? microHintText('play') : hintText({
 			hands,
 			sticks: true,
 			extra: rs.view === VIEW_GROUND
 				? L('摇杆左右转身、前后放大镜 · A / X 从外面看天球', 'Stick ←→ turn, ↑↓ magnifier · A / X: view from outside')
 				: L('摇杆左右转天球、前后缩放 · A / X 或走进球里:回到地面', 'Stick ←→ rotate, ↑↓ resize · A / X or walk in: back to the ground'),
-		});
+		}));
 		if(B && B.MeshBuilder && B.DynamicTexture){
 			// 建一块记一块:中途哪块建不出来,已建的也都在释放清单里
 			panelMesh = canvasPlane(B, scene, 'quest-xr-panel', PANEL_W, PANEL_H, PANEL_M, (g)=>{
@@ -1020,8 +1221,8 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		let hintLeft = HINT_SECONDS;
 		const repaintHint = (show)=>{
 			if(hintMesh){
+				if(show && !ctl.open){ hintPage = 0; hintLeft = HINT_SECONDS; }
 				hintMesh.metadata.repaint();
-				if(show && !ctl.open){ hintLeft = HINT_SECONDS; }
 			}
 		};
 		// 两只手各报各的移动:按指针分开记(id → 命中),合起来定悬停(指在按钮上的那只说了算),不让另一只指着天空的手把悬停抹掉
@@ -1313,16 +1514,24 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			return { origin: v3(o.x, o.y, o.z), direction: norm(v3(d.x, d.y, d.z)) };
 		};
 		// 每帧瞄准走缓存(见 cachedPick;key = 哪只手),扣扳机那一下照实算
-		const pickNow = (ray)=>adapter.pick(ray) || null;
+		const pickNow = (ray, w)=>adapter.pick(ray, w) || null;
 		const pickAim = cachedPick(pickNow);
-		const aimOf = (ray, key)=>{
+		// 吸附(见 magnet.js):每帧瞄准走缓存;扣扳机那一下(fresh)照实算,但同样按这只手吸着的那颗算
+		let freshPick = false;
+		const magnet = magnetPick((ray, w)=>(freshPick ? pickNow(ray, w) : pickAim(ray, magnetKey, w)));
+		let magnetKey = '';
+		const aimOf = (ray, key, isHand = false, fresh = false)=>{
 			if(!ins || !ray){
 				return null;
 			}
 			try{
-				return key === undefined ? pickNow(ray) : pickAim(ray, key);
+				magnetKey = key === undefined ? '' : key;
+				freshPick = fresh || key === undefined;
+				return magnet(ray, magnetKey, isHand);
 			}catch(e){
 				return null;
+			}finally{
+				freshPick = false;
 			}
 		};
 		// 射线点选:Babylon 的 XR 指针把手柄射线(或手势)换成场景指针事件,落在板上就取贴图坐标
@@ -1352,6 +1561,87 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			session,
 			onSky: (src)=>[...skyDowns.keys()].some((pid)=>sourceOf(pid) === src),
 		});
+		// 声光反馈(见 xrFx.js 与上面的 babylonFx)
+		let fx = null;
+		try{
+			fx = B ? babylonFx(B, scene, ui, exp.camera) : null;
+			if(fx){ extras.unshift(fx); }   // 排在人节点之前释放
+		}catch(e){
+			fx = null;   // 反馈只是辅助:建不出来照常沉浸
+		}
+		const handOf = (h)=>{
+			const f = handTrack.feature;
+			try{
+				return f && typeof f.getHandByHandedness === 'function' ? f.getHandByHandedness(h) : null;
+			}catch(e){
+				return null;
+			}
+		};
+		// 空手捏下去:亮一下、响一声(手没有震动)
+		const onPinch = (ev)=>{
+			const src = ev && ev.inputSource;
+			if(!src || !src.hand){
+				return;
+			}
+			if(fx){ fx.flash(src.handedness, handOf(src.handedness)); }
+			sounds.play('pinch');
+		};
+		const canListen = !!(session && typeof session.addEventListener === 'function');
+		if(canListen){
+			session.addEventListener('selectstart', onPinch);
+			// 搭到一半出错时收尾函数还没登记:摘监听也登记进释放清单(收尾再摘一次无妨)
+			extras.unshift({ dispose: ()=>session.removeEventListener('selectstart', onPinch) });
+		}
+		// 拇指微手势(见 microGestures.js):左右划 = 转一步、前后划 = 放大 / 缩小、点一下 = 播放 / 暂停、点两下 = 开合面板
+		const micro = createMicroGestures();
+		const LENS_STEP = 1.6;     // 前划一下放大镜放大这么多倍(从关着划一下 = 1.6 倍)
+		const OUT_STEP = 1.25;     // 从外面看:前划一下天球放大这么多
+		let lastPlaySpeed = 0;     // 上次在播的倍速:点一下停,再点一下按它接着播
+		const doMicro = (events)=>{
+			if(!events.length){
+				return;
+			}
+			const n = countMicro(events);
+			const turns = n.right - n.left;
+			if(turns){
+				if(ins){ ins.unlock(); }
+				// 往右划 = 人往右转一步(与摇杆往右推同向;Babylon 左手系,转的方向反过来);从外面看 = 球往右转
+				turnContent(qyaw((rs.view === VIEW_GROUND ? -1 : 1) * turns * SNAP));
+				sounds.play('snap');
+			}
+			const zooms = n.forward - n.backward;
+			if(zooms){
+				if(rs.view === VIEW_GROUND){
+					const next = rs.lens * Math.pow(LENS_STEP, zooms);
+					rs.lens = Math.min(LENS_MAX, next < 1.04 ? 1 : next);
+				}else{
+					sizeOutside(Math.pow(OUT_STEP, zooms));
+				}
+				sounds.play(zooms > 0 ? 'zoomIn' : 'zoomOut');
+			}
+			if(n.tap % 2 === 1){
+				let pt = null;
+				try{
+					pt = app && typeof app.getState === 'function' && typeof app.act === 'function' ? playToggle((app.getState() || {}).play, lastPlaySpeed) : null;
+				}catch(e){
+					pt = null;
+				}
+				if(pt){
+					if(pt.from){ lastPlaySpeed = pt.from; }
+					app.act(pt.id);
+					ctl.refresh();
+					sounds.play(pt.speed ? 'play' : 'pause');
+				}else{
+					setView(rs.view === VIEW_GROUND ? VIEW_OUTSIDE : VIEW_GROUND);
+					sounds.play('toggle');
+				}
+			}
+			if(n.double % 2 === 1){
+				ctl.toggle();
+				syncPanel();
+				sounds.play('toggle');
+			}
+		};
 		const presses = xrPressTracker(scene);
 		if(scene.onPrePointerObservable && B && B.PointerEventTypes){
 			const T = B.PointerEventTypes;
@@ -1399,8 +1689,9 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					if(!hit){
 						if(isXr && ins){
 							// 天空里按下:记下这一刻指着谁(角度拾取),松手时再点
-							const ray = rayOf(controllerOf(pid));
-							skyDowns.set(pid, { obj: aimOf(ray), ray });
+							const dc = controllerOf(pid);
+							const ray = rayOf(dc);
+							skyDowns.set(pid, { obj: dc ? aimOf(ray, dc.uniqueId, !!(dc.inputSource && dc.inputSource.hand), true) : aimOf(ray), ray });
 							if(ray){ lastAimOrigin = ray.origin; holo.sideKey = null; }   // 卡片按扣扳机的这只手重新判边
 							pi.skipOnPointerObservable = true;
 						}
@@ -1427,6 +1718,8 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					const did = ins.trigger(d.obj, d.ray);
 					if(did === 'select' || did === 'same' || did === 'close'){ pulse(sourceOf(pid), 0.3, 20); }
 					if(did === 'lock' || did === 'unlock'){ pulse(sourceOf(pid), 0.6, 40); }
+					if(did === 'select'){ sounds.play('select'); }
+					if(did === 'lock' || did === 'unlock'){ sounds.play('toggle'); }
 					return;
 				}
 				// 截下抬起,Babylon 就不再为它生成轻点 / 双击(那两样也一并截,保险);
@@ -1487,7 +1780,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					return;
 				}
 				const ray = rayOf(c);
-				const t = aimOf(ray, c.uniqueId);
+				const t = aimOf(ray, c.uniqueId, !!(c.inputSource && c.inputSource.hand));
 				if(t && (!found || c === act)){
 					found = t;
 					aimedBy = c;
@@ -1566,6 +1859,11 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			: null;
 
 		cleanup = ()=>{
+			if(canListen){ session.removeEventListener('selectstart', onPinch); }
+			micro.reset();
+			if(fx){ fx.dispose(); fx = null; }
+			sounds.dispose();
+			handTrack.meshes.forEach((m)=>{ if(m.parent === ui){ m.parent = null; } });
 			// 合成层:只释放图层(换模块时会话管家已换上加载画面的图层)
 			holeObs.forEach(([o, h])=>{ try{ o.remove(h); }catch(e){ /* 已随网格释放 */ } });
 			if(syncObs){ scene.onBeforeRenderObservable.remove(syncObs); }
@@ -1648,10 +1946,15 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			}
 			// 空手的动作。会话参考空间是右手系,Babylon 是左手系:转的方向反过来
 			const g = gestures ? gestures.frame(xrFrame, sm.baseReferenceSpace || sm.referenceSpace, dt) : null;
+			let skyRate = 0;   // 站在地面时天空这一帧连续转了多快(弧度 / 秒;给防晕暗角)
 			if(g && g.turn){
 				if(ins){ ins.unlock(); }
-				turnContent(qyaw(-(rs.view === VIEW_GROUND ? insideTurn(g.turn, rs.lens) : orbTurn(g.turn))));
+				const a = rs.view === VIEW_GROUND ? insideTurn(g.turn, rs.lens) : orbTurn(g.turn);
+				turnContent(qyaw(-a));
+				if(dt > 0){ skyRate = a / dt; }
 			}
+			if(gestures && (s.b || s.a || s.squeeze || dz(s.x) || dz(s.y))){ gestures.stop(); }   // 动了手柄:甩出去还在转的天球停下
+			doMicro(micro.frame(session, now));
 			if(g && g.zoom !== 1){
 				if(rs.view === VIEW_GROUND){
 					rs.lens = Math.min(LENS_MAX, Math.max(1, rs.lens * lensZoom(g.zoom)));
@@ -1671,8 +1974,18 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			updateLock(dt);
 			applyRig();
 			placeHandle();
+			parentJoints();
+			if(fx){ fx.step(dt, handOf, rs.S, skyRate, rs.view === VIEW_GROUND); }
 			if(hintMesh){
+				const hintWas = hintLeft;
 				hintLeft -= dt;
+				// 捏合那页自己显示完(不是开面板收掉的),头显支持微手势的再接一页微手势(每次沉浸一次)
+				if(hintWas > 0 && hintLeft <= 0 && hintPage === 0 && !microHinted && hands && !ctl.open && microShown()){
+					microHinted = true;
+					hintPage = 1;
+					hintLeft = HINT_SECONDS;
+					hintMesh.metadata.repaint();
+				}
 				const vis = hintLeft > 0 && headReady();
 				if(hintMesh.isEnabled() !== vis){ hintMesh.setEnabled(vis); }
 				if(vis){ put(hintMesh, handleYaw === null ? headYaw() : handleYaw, HINT_POSE); }

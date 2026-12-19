@@ -1,5 +1,5 @@
 // 空手的动作:双手拉开 / 合拢 = 缩放,单手捏住拖动 = 转;一捏不动仍是点选
-import { createHandGestures, lensZoom, insideTurn, orbTurn } from '../xr/handGestures';
+import { createHandGestures, lensZoom, insideTurn, orbTurn, COAST_MAX } from '../xr/handGestures';
 import { qyaw, qrot, v3 } from '../xr/vecMath';
 
 function rig({ onSky } = {}){
@@ -134,4 +134,79 @@ test('捏的时候手往下沉几厘米:天不转,仍算点选;沉得多了才�
 	expect(r.g.suppressed(r.R)).toBe(false);
 	expect(r.move(r.R, { y: 1.1 }).turn).toBe(0);
 	expect(r.g.suppressed(r.R)).toBe(true);
+});
+
+// 拖着往右甩 n 帧,在还在动的时候松手
+function fling(r, src, dx){
+	r.down(src);
+	r.step(2);
+	for(let i = 1; i <= 20; i += 1){
+		src.gripSpace.p = { ...src.gripSpace.p, x: src.gripSpace.p.x + dx };
+		r.step();
+	}
+	r.up(src);
+}
+
+test('甩一下松手:天球按松手前的转向接着转、慢慢停;速度有上限', ()=>{
+	const r = rig();
+	fling(r, r.R, 0.012);   // 每帧 1.2 厘米 ≈ 0.86 米 / 秒
+	const a = r.step(1);
+	expect(a.turn).toBeLessThan(0);   // 与往右拖同向(右手系负角)
+	expect(r.g.frame({ getViewerPose: ()=>null }, {}, 1 / 72).coasting).toBe(true);
+	const later = r.step(72);
+	expect(later.turn).toBeLessThan(0);
+	const tail = r.step(1);
+	expect(Math.abs(tail.turn)).toBeLessThan(Math.abs(a.turn) / 2);
+	expect(r.step(72 * 5).turn).toBeLessThan(0);
+	expect(r.step(1).turn).toBe(0);   // 停住了
+	expect(r.g.suppressed(r.R)).toBe(true);   // 甩的那一捏不当点星
+
+	const fast = rig();
+	fling(fast, fast.R, 0.2);
+	expect(Math.abs(fast.step(1).turn)).toBeLessThanOrEqual(COAST_MAX / 72 + 1e-9);
+});
+
+test('慢慢拖、停稳再松手:不甩;甩出去后再捏一下就刹住,那一捏也不当点星', ()=>{
+	const r = rig();
+	r.down(r.R);
+	r.step(2);
+	r.move(r.R, { x: 0.35 });   // 拖完停了 60 帧
+	r.up(r.R);
+	expect(r.step(10).turn).toBe(0);
+
+	const b = rig();
+	fling(b, b.R, 0.012);
+	expect(b.step(3).turn).toBeLessThan(0);
+	b.down(b.L);
+	b.up(b.L);
+	expect(b.step(10).turn).toBe(0);
+	expect(b.g.suppressed(b.L)).toBe(true);
+});
+
+test('甩出去后:系统菜单盖上 / 动了手柄(stop)都停', ()=>{
+	const r = rig();
+	fling(r, r.R, 0.012);
+	r.session.visibilityState = 'hidden';
+	r.step(1);
+	r.session.visibilityState = 'visible';
+	expect(r.step(5).turn).toBe(0);
+	const s = rig();
+	fling(s, s.R, 0.012);
+	s.g.stop();
+	expect(s.step(5).turn).toBe(0);
+});
+
+test('甩出去后手柄扣扳机也刹住;拖着时手跟丢了再松手不甩', ()=>{
+	const r = rig();
+	fling(r, r.R, 0.012);
+	r.on.selectstart({ inputSource: { gamepad: {} } });
+	expect(r.step(5).turn).toBe(0);
+	const d = rig();
+	d.down(d.R);
+	d.step(2);
+	for(let i = 1; i <= 20; i += 1){ d.R.gripSpace.p = { ...d.R.gripSpace.p, x: d.R.gripSpace.p.x + 0.012 }; d.step(); }
+	d.R.gripSpace.p = null;
+	d.step(3);
+	d.up(d.R);
+	expect(d.step(5).turn).toBe(0);
 });
