@@ -6,6 +6,13 @@
 // 点一下与点两下共用按钮 9:点了先等 DOUBLE_MS,等不到第二下才算「点一下」(所以单点有这么一点延迟)。
 export const MICRO_BUTTONS = { left: 5, right: 6, forward: 7, backward: 8, tap: 9 };
 export const DOUBLE_MS = 350;
+// 捏合(拇指尖碰食指尖)前后这么久内来的「点」一律不算:头显常把一捏也报成「点一下」,
+// 连捏两下(锁定)就成了「点两下」→ 开面板。「点两下」也先等 CONFIRM_MS 看有没有捏合跟着来(捏合常晚一两拍才报)。
+// 「划」只在捏着(或刚松开 SWIPE_GUARD_MS 内)时不算:捏住往怀里拉星时手一挪也可能报成「划」
+export const PINCH_GUARD_MS = 400;
+export const SWIPE_GUARD_MS = 150;
+export const CONFIRM_MS = 150;
+const PINCH_BUTTON = 0;
 const KINDS = ['left', 'right', 'forward', 'backward', 'tap'];
 
 // 这个输入源有没有微手势按钮(手、带 gamepad、按钮够 10 个)
@@ -17,8 +24,15 @@ export function hasMicro(src){
 // 返回 { frame(session, nowMs) → 事件数组, reset() };事件 { type: 'left'|'right'|'forward'|'backward'|'tap'|'double', src }
 export function createMicroGestures({ doubleMs = DOUBLE_MS } = {}){
 	const prev = new WeakMap();   // 输入源 → 上一帧各按钮按着没有(位掩码,逐帧不新建数组)
+	const pinchAt = new WeakMap();   // 输入源 → 最近一次捏着(按钮 0 按下)的时刻
 	let pending = null;           // 点了一下、还在等第二下:{ src, t }
+	let twice = null;             // 点了两下、再等一小会儿看有没有捏合跟来:{ src, t0(第一下), t }
 	const out = [];               // 每帧复用
+	// 这只手在 from − guard 之后捏过没有(正捏着也算)
+	const pinchedSince = (src, from, guard = PINCH_GUARD_MS)=>{
+		const p = pinchAt.get(src);
+		return p !== undefined && p >= from - guard;
+	};
 	const read = (src)=>{
 		const bt = src.gamepad.buttons;
 		let m = 0;
@@ -40,6 +54,8 @@ export function createMicroGestures({ doubleMs = DOUBLE_MS } = {}){
 				const now = read(src);
 				const was = prev.get(src);
 				prev.set(src, now);
+				const pb = src.gamepad.buttons[PINCH_BUTTON];
+				if(pb && pb.pressed){ pinchAt.set(src, t); }
 				// 系统菜单盖着时不发;回来时按「已按着」记下,不会把盖着时按的补发出来
 				if(!visible || was === undefined){
 					continue;
@@ -53,12 +69,15 @@ export function createMicroGestures({ doubleMs = DOUBLE_MS } = {}){
 						return;
 					}
 					if(k !== 'tap'){
-						out.push({ type: k, src });
+						if(!pinchedSince(src, t, SWIPE_GUARD_MS)){ out.push({ type: k, src }); }   // 捏着时的「划」不算
 						return;
 					}
+					if(pinchedSince(src, t)){
+						return;   // 正捏着、刚捏过:这一下「点」是捏合带出来的
+					}
 					if(pending && pending.src === src && t - pending.t <= doubleMs){
+						twice = { src, t0: pending.t, t };
 						pending = null;
-						out.push({ type: 'double', src });
 					}else{
 						if(pending){ out.push({ type: 'tap', src: pending.src }); }   // 另一只手先点过:那一下照算
 						pending = { src, t };
@@ -67,14 +86,27 @@ export function createMicroGestures({ doubleMs = DOUBLE_MS } = {}){
 			}
 			if(!visible){
 				pending = null;
+				twice = null;
+				return out;
+			}
+			// 等着的那一下 / 两下:这段时间里跟来了捏合 = 是捏不是点,作罢;等够了才发
+			if(pending && pinchedSince(pending.src, pending.t)){
+				pending = null;
 			}else if(pending && t - pending.t > doubleMs){
 				out.push({ type: 'tap', src: pending.src });
 				pending = null;
+			}
+			if(twice && pinchedSince(twice.src, twice.t0)){
+				twice = null;
+			}else if(twice && t - twice.t > CONFIRM_MS){
+				out.push({ type: 'double', src: twice.src });
+				twice = null;
 			}
 			return out;
 		},
 		reset(){
 			pending = null;
+			twice = null;
 		},
 	};
 }

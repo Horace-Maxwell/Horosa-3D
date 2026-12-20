@@ -375,9 +375,25 @@ export function microHintText(tap){
 		`Thumb on the side of your index finger: swipe ←→ turn · swipe ↑↓ zoom · tap: ${t} · double-tap: menu`);
 }
 
+// 「调整」把手只在人看着它时才点得中:它浮在正前下方,捏远处的星 / 卡片时手的射线常从它跟前穿过,一捏就开了面板。
+// 真要点它时人总会看它一眼 —— 视线离它不到 HANDLE_GAZE_DEG 才算数。gaze、头位、把手位置同一套坐标
+export const HANDLE_GAZE_DEG = 28;
+export function gazeNear(gaze, head, pos, deg = HANDLE_GAZE_DEG){
+	if(!gaze || !head || !pos){
+		return true;   // 量不出来:不拦
+	}
+	const v = { x: pos.x - head.x, y: pos.y - head.y, z: pos.z - head.z };
+	const l = Math.hypot(v.x, v.y, v.z);
+	const g = Math.hypot(gaze.x, gaze.y, gaze.z);
+	if(!(l > 0) || !(g > 0)){
+		return true;
+	}
+	return (v.x * gaze.x + v.y * gaze.y + v.z * gaze.z) / (l * g) >= Math.cos(deg * Math.PI / 180);
+}
+
 // 第三页提示:各模块的招牌动作(微手势那页之后、或没有微手势时捏合那页之后,每次沉浸一次)
 export function moreHintText(module){
-	const grab = L('对着星捏住往怀里拉:摘下来看,松手放回去', 'Pinch a star, pull it in to hold it; let go to return it');
+	const grab = L('捏住星往怀里拉:摘到手上 · 往外一抛:放回', 'Pinch a star, pull in: hold it · Toss it out: put back');
 	if(module === 'planetarium'){
 		return `${grab} · ${L('捏住太阳 / 月亮停一下再拖:改时刻 / 日期 · 面板「显示」里可描二十八宿', 'Hold Sun / Moon, then drag to shift time · Panel: trace mansions')}`;
 	}

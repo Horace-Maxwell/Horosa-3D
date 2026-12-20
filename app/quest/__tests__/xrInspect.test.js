@@ -238,14 +238,49 @@ describe('查看状态机', ()=>{
 });
 
 describe('卡片版面', ()=>{
-	test('长名单截到九项、给出「还有几条」;不越出画布', ()=>{
-		const items = Array.from({ length: 14 }, (_, i)=>({ id: `${i}`, text: `第 ${i} 条` }));
-		const lay = layoutCard({ title: 't', rows: [['a', 'b']], list: { title: 'l', items, more: (n)=>`还有 ${n} 条` }, footer: 'f' });
-		expect(lay.buttons.filter((b)=>b.kind === 'item').length).toBe(9);
-		expect(lay.list.more).toBe('还有 5 条');
-		expect(lay.overflow).toBe(false);
-		expect(lay.height).toBeLessThanOrEqual(CARD_H);
-		expect(hitCard(lay, NaN, 0.5)).toBe(null);
+	const longList = (n, active = -1)=>Array.from({ length: n }, (_, i)=>({ id: `${i}`, text: `顺向 ${i}°00′ 太阳 → 木星 120° 右`, sub: `2031-04-${String(1 + (i % 28)).padStart(2, '0')} 08:33:20`, active: i === active }));
+	test('长名单分页:每页不越出画布,翻页键能翻到每一条;翻到头的键点不动', ()=>{
+		const items = longList(32);
+		const lay0 = layoutCard({ title: 't', rows: [['a', 'b'], ['c', 'd']], list: { title: 'l', items }, footer: 'f' });
+		expect(lay0.list.pages).toBeGreaterThan(1);
+		expect(lay0.list.page).toBe(0);
+		expect(lay0.overflow).toBe(false);
+		expect(lay0.list.pager.text).toMatch(/^1–\d+ \/ 32$/);
+		const seen = new Set();
+		for(let pg = 0; pg < lay0.list.pages; pg += 1){
+			const lay = layoutCard({ title: 't', rows: [['a', 'b'], ['c', 'd']], list: { title: 'l', items, page: pg }, footer: 'f' });
+			expect(lay.overflow).toBe(false);
+			expect(lay.height).toBeLessThanOrEqual(CARD_H);
+			lay.list.items.forEach((b)=>seen.add(b.id));
+			const prev = lay.buttons.find((b)=>b.id === 'card:page:prev');
+			const next = lay.buttons.find((b)=>b.id === 'card:page:next');
+			expect(prev.off).toBe(pg === 0);
+			expect(next.off).toBe(pg === lay0.list.pages - 1);
+			const at = (b)=>hitCard(lay, (b.x + b.w / 2) / CARD_W, 1 - (b.y + b.h / 2) / CARD_H);
+			expect(at(prev)).toBe(pg === 0 ? null : prev);
+		}
+		expect(seen.size).toBe(32);
+		expect(hitCard(lay0, NaN, 0.5)).toBe(null);
+	});
+	test('每条的日期时刻单独一行、不截断;没指定页就翻到正在播的那条', ()=>{
+		const items = longList(32, 27);
+		const lay = layoutCard({ title: 't', rows: [], list: { title: 'l', items } });
+		const act = lay.list.items.find((b)=>b.on);
+		expect(act && act.id).toBe('card:item:27');
+		expect(act.sub).toEqual(['2031-04-28 08:33:20']);
+		expect(act.lines.join('')).not.toMatch(/…/);
+	});
+	test('星摘在手上:卡片上方出「放回天上」', ()=>{
+		const lay = layoutCard({ title: 't', rows: [['a', 'b']], held: true, actions: { ret: '放回天上' } });
+		const b = lay.buttons.find((x)=>x.id === 'card:return');
+		expect(b && b.label).toBe('放回天上');
+		expect(layoutCard({ title: 't', rows: [] }).buttons.some((x)=>x.id === 'card:return')).toBe(false);
+		// 拿起 / 放回时分页不变(第 3 页还是那几条)
+		const items = Array.from({ length: 40 }, (_, i)=>({ id: `card:item:${i}`, text: `方向 ${i} 一条比较长的说明文字`, sub: '2030-01-01 12:00:00' }));
+		const a = layoutCard({ title: 't', rows: [['a', 'b']], list: { title: 'L', items, page: 2 } });
+		const h = layoutCard({ title: 't', rows: [['a', 'b']], held: true, actions: { ret: 'r' }, list: { title: 'L', items, page: 2 } });
+		expect(h.list.pages).toBe(a.list.pages);
+		expect(h.list.items.map((x)=>x.id)).toEqual(a.list.items.map((x)=>x.id));
 	});
 });
 

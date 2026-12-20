@@ -113,6 +113,11 @@ export function chart3dInspect(a){
 			const b = find(t);
 			return b ? worldPos(b.obj) : null;
 		},
+		// 摘到手上时照天上那件的样子(占星字形精灵 / 太阳连光晕 / 行星模型)
+		figure(t){
+			const b = find(t);
+			return b ? b.obj : null;
+		},
 	};
 }
 
@@ -208,9 +213,11 @@ export function pdSphereInspect(inst){
 				return null;
 			}
 			const sel = inst.state ? inst.state.selIdx : -1;
+			// 一条一项:上面是方向(长了折两行),下面单独一行是完整的应期日期时刻(原先挤在一行里,时刻常被截掉)
 			const items = (d.directions || []).map((r)=>({
 				id: `${r.idx}`,
-				text: `${getLang() === 'zh' ? r.text.replace(/ · \d{4}-.*$/, '') : pdDirectionEnglish(r)}${r.date ? `  ·  ${r.date}` : ''}`,
+				text: getLang() === 'zh' ? r.text.replace(/ · \d{4}-.*$/, '') : pdDirectionEnglish(r),
+				sub: r.date ? `${r.date}` : '',
 				active: r.idx === sel,
 			}));
 			return {
@@ -218,15 +225,19 @@ export function pdSphereInspect(inst){
 				title: name(t.pid, d),
 				rows: trRows(d.rows),
 				list: items.length ? {
-					title: L('相关方向(点一条播放)', 'Directions (tap to play)'),
+					title: L(`相关方向 ${items.length} 条(点一条播放;‹ › 翻页)`, `${items.length} directions (tap to play; ‹ › for more)`),
 					items,
-					more: (k)=>L(`另有 ${k} 条见平面表格`, `${k} more in the table`),
 				} : null,
 			};
 		},
 		position(t){
 			const en = entry(t.pid);
 			return en && en.dot ? worldPos(en.dot) : null;
+		},
+		// 摘到手上时照天上那件的样子(点位的占星字形)
+		figure(t){
+			const en = entry(t.pid);
+			return en && en.dot ? en.dot : null;
 		},
 		hover(t){
 			const e = eng();

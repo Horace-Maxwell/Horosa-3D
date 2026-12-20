@@ -1107,6 +1107,8 @@ describe('天文馆沉浸(Babylon)', ()=>{
 		tap();
 		expect(app.act).toHaveBeenLastCalledWith('play:3600');
 		go([9]); go(); go([9], 100);
+		expect(panel.isEnabled()).toBe(false);   // 点两下要等 150 毫秒、确认没跟着一捏才算(连捏两下常被头显顺带报成点两下)
+		go(); go([], 200);
 		expect(panel.isEnabled()).toBe(true);
 		nowSpy.mockRestore();
 		exp.onStateChangedObservable.fire(3);
@@ -1258,8 +1260,11 @@ describe('调整面板(three.js)', ()=>{
 		go();
 		// 点两下:开面板
 		go([9]); go(); go([9], 100);
+		expect(x.panelMesh().visible).toBe(false);   // 先等 150 毫秒确认没跟着一捏
+		go(); go([], 200);
 		expect(x.panelMesh().visible).toBe(true);
 		go(); go([9]); go(); go([9], 100);
+		go(); go([], 200);
 		expect(x.panelMesh().visible).toBe(false);
 		// 点一下:等过双击窗口才换到捧在面前
 		go(); go([9]); go();

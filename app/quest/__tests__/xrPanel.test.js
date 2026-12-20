@@ -1,5 +1,5 @@
 // 沉浸「调整」面板:版面不越界、按钮不重叠、uv 命中对得上按钮;面板 ↔ 应用的桥接按 id 执行对应动作。
-import { layoutPanel, hitPanel, PANEL_W, PANEL_H, panelPose, yawOfForward, EXIT_ARM_SECONDS } from '../xr/xrPanel';
+import { layoutPanel, hitPanel, PANEL_W, PANEL_H, panelPose, yawOfForward, EXIT_ARM_SECONDS, gazeNear, HANDLE_GAZE_DEG } from '../xr/xrPanel';
 import { createPanelController } from '../xr/panelController';
 import { buildXrPanelState, runXrAction, launchedAsApp } from '../questXrBridge';
 import { setLang } from '../questI18n';
@@ -371,4 +371,19 @@ test('板只画到内容底下:内容少时高度收短,下面透明一截点不
 	expect(onPanelBody(lay, 0.99)).toBe(true);
 	expect(onPanelBody(lay, 0.05)).toBe(false);
 	expect(lay.overflow).toBe(false);
+});
+
+test('「调整」把手只在人看着它时点得中:视线离它不到 HANDLE_GAZE_DEG 才算;量不出来不拦', ()=>{
+	const head = { x: 0, y: 1.6, z: 0 };
+	const handle = { x: 0, y: 1.0, z: -0.6 };   // 正前下方约 45°
+	const toward = { x: 0, y: -0.6, z: -0.6 };
+	expect(gazeNear(toward, head, handle)).toBe(true);
+	expect(gazeNear({ x: 0, y: 0, z: -1 }, head, handle)).toBe(false);   // 平视前方:差 45°
+	expect(gazeNear({ x: 0, y: 0.6, z: -0.8 }, head, handle)).toBe(false);   // 抬头看天
+	const below = (deg)=>({ x: 0, y: -Math.sin(deg * Math.PI / 180), z: -Math.cos(deg * Math.PI / 180) });   // 平视往下 deg°
+	expect(gazeNear(below(45 - (HANDLE_GAZE_DEG - 3)), head, handle)).toBe(true);    // 离把手差一点点
+	expect(gazeNear(below(45 - (HANDLE_GAZE_DEG + 3)), head, handle)).toBe(false);
+	expect(gazeNear(null, head, handle)).toBe(true);
+	expect(gazeNear(toward, null, handle)).toBe(true);
+	expect(gazeNear(toward, head, head)).toBe(true);
 });

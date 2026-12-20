@@ -143,11 +143,42 @@ const ROW_SIZE = 34;
 const ROW_LINE = 44;
 const LABEL_W = 320;
 const LABEL_SIZE = 30;
-const ITEM_H = 74;
-const MAX_ITEMS = 9;
+const ITEM_SIZE = 30;
+const ITEM_LINE = 38;
+const ITEM_SUB = 28;
+const ITEM_GAP = 10;
+const PAGE_MAX = 8;            // 一页最多几项(还受卡片高度限制)
+const PAGER_H = 80;
 
-// card = { kicker, title, subtitle, rows: [[标签, 值]], list?: { title, items: [{ id, text }], more? },
-//          locked, actions: { lock: 文字, unlock: 文字, close: 文字 }, footer }
+// 一项列表占多高:正文最多折两行,副行(主限法:应期的完整日期时刻)单独一行,不截
+function itemBox(it, w){
+	const lines = wrapText(it.text, ITEM_SIZE, w, 2);
+	const sub = it.sub ? wrapText(it.sub, ITEM_SUB, w, 1) : [];
+	return { lines, sub, h: 20 + lines.length * ITEM_LINE + sub.length * (ITEM_LINE - 2) + 12 };
+}
+
+// 名单按卡片剩下的高度分页(每页最多 PAGE_MAX 项);返回 [[序号…], …]
+export function paginate(items, w, room){
+	const pages = [];
+	let cur = [];
+	let used = 0;
+	(items || []).forEach((it, i)=>{
+		const h = itemBox(it, w).h + ITEM_GAP;
+		if(cur.length && (used + h > room || cur.length >= PAGE_MAX)){
+			pages.push(cur);
+			cur = [];
+			used = 0;
+		}
+		cur.push(i);
+		used += h;
+	});
+	if(cur.length){ pages.push(cur); }
+	return pages;
+}
+
+// card = { kicker, title, subtitle, rows: [[标签, 值]], list?: { title, items: [{ id, text, sub?, active }], page? },
+//          locked, held, actions: { lock, unlock, ret: 文字 }, footer }
+// list.page:看第几页(null = 正在播的那一条所在的页);名单长了分页,底下「‹ 11–18 / 32 ›」翻页
 export function layoutCard(card){
 	const c = card || {};
 	const buttons = [];
@@ -160,6 +191,11 @@ export function layoutCard(card){
 	buttons.push({ id: 'card:lock', label: lockLabel, x: CARD_W - CP - closeW - 18 - lockW, y: CP, w: lockW, h: BTN_H, kind: 'lock', on: !!c.locked });
 	const titleMaxW = CARD_W - CP * 2 - closeW - 18 - lockW - 24;
 	let y = CP + HEAD_H;
+	if(c.held){
+		// 星摘在手上:最显眼的一颗按钮「放回天上」(也可以手往外一推、或这只手再捏一下)
+		buttons.push({ id: 'card:return', label: (c.actions && c.actions.ret) || 'Put back', x: CP, y, w: innerW, h: BTN_H, kind: 'return', on: true });
+		y += BTN_H + 18;
+	}
 	const rows = [];
 	(c.rows || []).forEach(([label, value])=>{
 		const lines = wrapText(value, ROW_SIZE, innerW - LABEL_W - 12, 3);
@@ -173,16 +209,39 @@ export function layoutCard(card){
 		y += 18;
 		const head = { text: c.list.title || '', y };
 		y += 58;
+		const all = c.list.items;
+		const tw = innerW - 48;
+		// 不管手上拿没拿着都按「有放回键」留位:不然拿起 / 放回时分页变了,停在第 3 页的人看到的换成别的几条
+		const room = CARD_H - y - (c.held ? 0 : BTN_H + 18) - (PAGER_H + 24) - (c.footer ? 74 : 0) - CP;
+		const pages = paginate(all, tw, Math.max(room, 200));
+		let page = Number.isInteger(c.list.page) ? c.list.page : -1;
+		if(page < 0){
+			const act = all.findIndex((it)=>it.active);
+			page = Math.max(0, pages.findIndex((pg)=>pg.includes(act)));
+		}
+		page = Math.min(Math.max(0, page), pages.length - 1);
 		const items = [];
-		c.list.items.slice(0, MAX_ITEMS).forEach((it)=>{
-			const b = { id: `card:item:${it.id}`, label: it.text, x: CP, y, w: innerW, h: ITEM_H, kind: 'item', on: !!it.active };
+		pages[page].forEach((i)=>{
+			const it = all[i];
+			const bx = itemBox(it, tw);
+			const b = { id: `card:item:${it.id}`, label: it.text, lines: bx.lines, sub: bx.sub, x: CP, y, w: innerW, h: bx.h, kind: 'item', on: !!it.active };
 			buttons.push(b);
 			items.push(b);
-			y += ITEM_H + 10;
+			y += bx.h + ITEM_GAP;
 		});
-		const more = c.list.items.length - items.length;
-		list = { head, items, more: more > 0 ? (c.list.more ? c.list.more(more) : `+${more}`) : '', moreY: y + 14 };
-		if(more > 0){ y += 48; }
+		let pager = null;
+		if(pages.length > 1){
+			y += 8;
+			const pw = 180;
+			const first = pages[page][0] + 1;
+			const last = pages[page][pages[page].length - 1] + 1;
+			const prev = { id: 'card:page:prev', label: '‹', x: CP, y, w: pw, h: PAGER_H, kind: 'page', off: page === 0 };
+			const next = { id: 'card:page:next', label: '›', x: CARD_W - CP - pw, y, w: pw, h: PAGER_H, kind: 'page', off: page === pages.length - 1 };
+			buttons.push(prev, next);
+			pager = { y, text: `${first}–${last} / ${all.length}` };
+			y += PAGER_H + 8;
+		}
+		list = { head, items, page, pages: pages.length, pager };
 	}
 	const footY = c.footer ? y + 30 : y;
 	const height = Math.min(CARD_H, (c.footer ? footY + 44 : y) + CP);
@@ -195,7 +254,7 @@ export function hitCard(layout, u, v){
 	}
 	const x = u * CARD_W;
 	const y = (1 - v) * CARD_H;
-	return layout.buttons.find((b)=>x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
+	return layout.buttons.find((b)=>!b.off && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;   // 翻到头的翻页键点不动
 }
 
 // 落在卡片有内容的那一截(下面透明的部分不算,射线穿过去照样能点天空)
@@ -265,10 +324,11 @@ export function drawCard(g, card, layout, hoverId, pressedId){
 		g.fillStyle = H.cyan;
 		g.textAlign = 'left';
 		g.fillText(toDisplayScript(layout.list.head.text), CP, layout.list.head.y + 26);
-		if(layout.list.more){
-			g.font = `500 28px ${FONT}`;
-			g.fillStyle = H.soft;
-			g.fillText(toDisplayScript(layout.list.more), CP, layout.list.moreY + 10);
+		if(layout.list.pager){
+			g.font = `600 32px ${FONT}`;
+			g.fillStyle = H.text;
+			g.textAlign = 'center';
+			g.fillText(layout.list.pager.text, CARD_W / 2, layout.list.pager.y + PAGER_H / 2 + 1);
 		}
 	}
 	// 按钮
@@ -284,8 +344,19 @@ export function drawCard(g, card, layout, hoverId, pressedId){
 		g.fillStyle = b.on ? H.onBtnOn : H.text;
 		if(b.kind === 'item'){
 			g.textAlign = 'left';
-			g.font = `500 30px ${FONT}`;
-			g.fillText(wrapText(b.label, 30, b.w - 48, 1)[0], b.x + 24, b.y + b.h / 2 + 1);
+			g.font = `500 ${ITEM_SIZE}px ${FONT}`;
+			const lines = b.lines || [b.label];
+			lines.forEach((ln, k)=>g.fillText(ln, b.x + 24, b.y + 20 + ITEM_LINE / 2 + k * ITEM_LINE));
+			if(b.sub && b.sub.length){
+				g.font = `600 ${ITEM_SUB}px ${FONT}`;
+				g.fillStyle = b.on ? H.onBtnOn : H.gold;
+				g.fillText(b.sub[0], b.x + 24, b.y + 20 + ITEM_LINE / 2 + lines.length * ITEM_LINE - 2);
+			}
+		}else if(b.kind === 'page'){
+			g.textAlign = 'center';
+			g.font = `600 56px ${FONT}`;
+			g.fillStyle = b.off ? H.lineSoft : H.text;
+			g.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 - 3);
 		}else{
 			g.textAlign = 'center';
 			g.font = b.kind === 'close' ? `400 56px ${FONT}` : `600 34px ${FONT}`;

@@ -33,7 +33,7 @@ export function attachProbe(probe, { engine, read, adapter, toWorldRay, toRefPos
 		}
 		seen.set(t.key, t);
 		const lb = adapter.label ? adapter.label(t) : null;
-		return { key: t.key, title: lb ? lb.title : '' };
+		return { key: t.key, title: lb ? lb.title : '', kicker: lb ? lb.kicker || '' : '' };
 	};
 	// 这个目标此刻在参考空间的位置(星会随播放、转向挪动:用时再取);手离头几十厘米,近处的(3D 星盘)要从手上瞄
 	probe.posOf = (key)=>{
@@ -70,5 +70,30 @@ export function attachProbe(probe, { engine, read, adapter, toWorldRay, toRefPos
 		delete probe.head;
 		Object.keys(extra).forEach((k)=>{ delete probe[k]; });
 		probe.engine = null;
+	};
+}
+
+// 信息卡的快照(两种引擎共用):摘在手上没有、有哪些按钮、名单看到第几页、这页各条的正文与日期行
+export function cardProbe(ins){
+	const lay = ins && ins.layout;
+	if(!lay){
+		return null;
+	}
+	const ls = lay.list;
+	return {
+		key: ins.selected ? ins.selected.key : null,
+		held: !!ins.held,
+		buttons: lay.buttons.map((b)=>b.id),
+		overflow: !!lay.overflow,
+		list: ls ? {
+			page: ls.page,
+			pages: ls.pages,
+			pager: ls.pager ? ls.pager.text : '',
+			ids: ls.items.map((b)=>b.id),
+			lines: ls.items.map((b)=>(b.lines || []).join(' / ')),
+			subs: ls.items.map((b)=>(b.sub && b.sub[0]) || ''),
+			active: ls.items.findIndex((b)=>b.on),
+			total: ins.card && ins.card.list ? ins.card.list.items.length : 0,
+		} : null,
 	};
 }

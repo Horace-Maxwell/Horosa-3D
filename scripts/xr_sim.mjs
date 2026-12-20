@@ -1,19 +1,22 @@
 // 手势实跑(离屏、不开窗口):用 Meta 的 IWER 冒充一台 Quest 3(手势追踪),在真站点里真进沉浸、真捏、真划,
 // 逐项看应用的反应(读数来自 xr/xrProbe.js 的探针:只有这里预先放了 window.__horosaXRProbe 才挂)。
 // 天文馆(Babylon)与 3D 星盘(three)各跑一遍:
-//   单手捏住往旁边拖 —— 天不能转;拇指左右划 —— 转一步 30°;对着星捏住往怀里拉(带横向偏移)—— 摘下来、松手放回;
-//   双手捏住拉开 —— 放大;点两下 —— 开合面板;
+//   单手捏住往旁边拖 —— 天不能转;拇指左右划 —— 转一步 30°;
+//   对着星捏住往怀里拉(带横向偏移)—— 摘下来、手上照天上的样子、松开还留着,手往外推 / 再捏一下 / 卡片按钮 —— 放回;
+//   连捏两下锁定时头显顺带报「点两下」—— 不开面板;双手捏住拉开 —— 放大;点两下 —— 开合面板;
+//   放大镜开着:视线对着星停一会儿 —— 选中它,手捏别的星 —— 不选;
 //   天文馆另跑:捏住太阳 / 月亮停一下再拖 —— 改时刻;捏住太阳直接往怀里拉 —— 是摘不是拖;描二十八宿一宿;
-//   3D 星盘另跑:对着相位线一捏 —— 拨响。
+//   3D 星盘另跑:对着相位线一捏 —— 拨响;
+//   主限法天球:方向多的点,信息卡名单翻页翻得到每一条、日期时刻整行不截,点一条播放;摘下来手上是它的字形。
 // 每步截图到输出目录,结果写 report.json;任何一项不过 exit 1。
-// 用法:node xr_sim.mjs <playwright-core 目录> <chrome-headless-shell> <iwer 目录> <URL> <输出目录> [只跑:planetarium|chart3d]
+// 用法:node xr_sim.mjs <playwright-core 目录> <chrome-headless-shell> <iwer 目录> <URL> <输出目录> [只跑:planetarium|chart3d|pdsphere]
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [pwDir, exe, iwerDir, url, outDir, only = ''] = process.argv.slice(2);
-if(only && only !== 'planetarium' && only !== 'chart3d'){
-	console.error(`不认识的模块:${only}(只认 planetarium / chart3d)`);
+if(only && !['planetarium', 'chart3d', 'pdsphere'].includes(only)){
+	console.error(`不认识的模块:${only}(只认 planetarium / chart3d / pdsphere)`);
 	process.exit(2);
 }
 fs.mkdirSync(outDir, { recursive: true });
@@ -59,6 +62,12 @@ const tools = ()=>{
 			hand.quaternion.set(q.x, q.y, q.z, q.w);
 		},
 		pinch(h, v){ d.hands[h].updatePinchValue(v); },
+		// 头转向 dir(参考空间);null = 回到正前方
+		look(dir){
+			if(!dir){ d.quaternion.set(0, 0, 0, 1); return; }
+			const q = window.IWER.lookRotation(n3(dir));
+			d.quaternion.set(q.x, q.y, q.z, q.w);
+		},
 		gesture(h, id, v){ d.hands[h].updateGestureButton(id, v); },
 		frames(n){
 			const s = d.activeSession;
@@ -83,7 +92,7 @@ const tools = ()=>{
 					const dir = sim.dirOf(a, b);
 					const t = P.pick(dir, widen);
 					if(t){
-						if(!hits[t.key]){ hits[t.key] = { key: t.key, title: t.title }; }
+						if(!hits[t.key]){ hits[t.key] = { key: t.key, title: t.title, kicker: t.kicker }; }
 					}else if(!P.pick(dir, 2.5)){
 						empty.push({ yaw: a, pitch: b, dir });
 					}
@@ -210,6 +219,46 @@ const selectStar = async ()=>{
 	return { star, sc };
 };
 
+// 对着星捏住往怀里拉(手顺带往旁边偏 6 厘米),等到摘下来;返回读数(手还捏着)
+const pluckIn = async (star, at)=>{
+	await ev(([d, at])=>window.__sim.place('right', d, { at }), [star.dir, at]);
+	await frames(6);
+	const aimed = await read();
+	await ev(()=>window.__sim.pinch('right', 1));
+	await frames(4);
+	for(let i = 1; i <= 12; i += 1){
+		await ev(([d, at, k])=>window.__sim.place('right', d, { at, pull: 0.16 * k, side: 0.06 * k, lift: 0.02 * k }), [star.dir, at, i / 12]);
+		await frames(1);
+	}
+	const got = await until((r)=>!!r.held, 3000, '摘下');
+	return { got, aimed };
+};
+// 用右手瞄着信息卡上的按钮(id)捏一下 —— 真点
+const cardTap = async (id)=>{
+	const pt = await ev((id)=>window.__horosaXRProbe.cardPoint(id), id);
+	must(pt, `卡片上找不到按钮 ${id}`);
+	await ev((pt)=>window.__sim.place('right', { x: 0, y: 0, z: -1 }, { at: pt }), pt);
+	await frames(4);
+	await ev(()=>window.__sim.pinch('right', 1));
+	await frames(3);
+	await ev(()=>window.__sim.pinch('right', 0));
+	await frames(8);
+	const r = await read();
+	must(!r.panel, `点卡片上的 ${id} 却把面板打开了(射线穿过了「调整」)`);
+};
+// 拿着星的右手(在怀里 pull 0.16 处)往外一抛 26 厘米,等它放回去
+const tossBack = async (dir, side = 0.06, at = null)=>{
+	for(let i = 1; i <= 10; i += 1){
+		await ev(([d, k, side, at])=>window.__sim.place('right', d, { ...(at ? { at } : {}), pull: 0.16 - 0.26 * k, side }), [dir, i / 10, side, at]);
+		await frames(1);
+	}
+	await until((r)=>!r.held, 3000, '往外一抛放回');
+};
+const pickableStars = async (opt = { step: 3, yaw: [-60, 60], pitch: [10, 60] })=>{
+	const sc = await ev((o)=>window.__sim.scan(o), opt);
+	return sc.hits.filter((h)=>h.dir && !SUN_MOON.test(`${h.key}${h.title}`));
+};
+
 // —— 两个模块共用的几项 ——
 async function common(tag){
 	await check(`${tag}:开场提示(空手、头显报了拇指微手势)说「拇指左右划转向」,不再说拖动`, async ()=>{
@@ -288,37 +337,158 @@ async function common(tag){
 		return { deg: +deg.toFixed(2) };
 	});
 
-	await check(`${tag}:对着星捏住往怀里拉(手顺带往旁边偏 6 厘米),摘下来;天不转;松手放回`, async ()=>{
-		const sc = await ev(()=>window.__sim.scan({ step: 3, yaw: [-60, 60], pitch: [10, 60] }));
-		const pick = sc.hits.filter((h)=>h.dir && !/Sun|Moon|太阳|月亮/.test(`${h.key}${h.title}`));
-		must(pick.length, `扫不到星:${JSON.stringify(sc.hits.slice(0, 5))}`);
-		const star = pick[0];
+	await check(`${tag}:对着星捏住往怀里拉(手顺带往旁边偏 6 厘米)摘下来,手上照天上的样子;天不转;松开手指还留在手上,手往外一推放回去`, async ()=>{
+		const pick = await pickableStars({ step: 3, yaw: [-90, 90], pitch: [5, 70] });
+		must(pick.length, '扫不到星');
+		// 有行星先摘行星(3D 星盘里行星是占星字形:看手上是不是字形)
+		const star = pick.find((h)=>/^(p|b):(Mercury|Venus|Mars|Jupiter|Saturn|Uranus|Neptune|Pluto)$/.test(h.key)) || pick[0];
 		const at = await ev((key)=>window.__horosaXRProbe.posOf(key), star.key);
 		const before = await read();
 		const k = await soundMark();
-		await ev(([d, at])=>window.__sim.place('right', d, { at }), [star.dir, at]);
-		await frames(6);
-		const aimed = await read();
-		await ev(()=>window.__sim.pinch('right', 1));
-		await frames(4);
-		for(let i = 1; i <= 12; i += 1){
-			await ev(([d, at, k])=>window.__sim.place('right', d, { at, pull: 0.16 * k, side: 0.06 * k, lift: 0.02 * k }), [star.dir, at, i / 12]);
-			await frames(1);
-		}
-		const got = await until((r)=>!!r.held, 3000, '摘下');
+		const { got, aimed } = await pluckIn(star, at);
 		const s = await soundsSince(k);
 		const turned = await ev(([a, b])=>window.__sim.qAngleDeg(a, b), [before.q, got.q]);
 		must(got.held === star.key, `摘下的是 ${got.held},瞄的是 ${star.key}`);
 		must(s.includes('grab'), `没响 grab:${s}`);
 		must(turned < 0.01, `摘星时天转了 ${turned.toFixed(3)}°`);
-		await frames(20);
+		await frames(24);   // 飞到手上
+		const shape = await ev(()=>window.__horosaXRProbe.heldShape());
+		must(shape.length === 1, `手上显示的不是一件:${JSON.stringify(shape)}`);
+		if(tag === 'chart3d'){
+			must(shape[0].sprite && Math.abs(shape[0].size - 0.075) < 0.004 && !shape[0].depthTest, `手上不是它的字形(或大小不对):${JSON.stringify(shape)}`);
+		}else{
+			const ok = /held/.test(shape[0].name) ? !!shape[0].material : !!shape[0].color;
+			must(ok, `手上不是天上那颗的样子:${JSON.stringify(shape)}`);
+		}
 		await snap(`${tag}-holding-star`);
 		await ev(()=>window.__sim.pinch('right', 0));
-		const back = await until((r)=>!r.held, 3000, '放回');
+		await frames(40);
+		const still = await read();
+		must(still.held === star.key, `松开手指星就飞回去了(应留在手上):${still.held}`);
+		const card = await ev(()=>window.__horosaXRProbe.card());
+		must(card && card.held && card.buttons.includes('card:return'), `卡片上没有「放回天上」:${JSON.stringify(card)}`);
+		// 手往外推 26 厘米
+		for(let i = 1; i <= 10; i += 1){
+			await ev(([d, at, k])=>window.__sim.place('right', d, { at, pull: 0.16 - 0.26 * k, side: 0.06, lift: 0.02 }), [star.dir, at, i / 10]);
+			await frames(1);
+		}
+		const back = await until((r)=>!r.held, 3000, '推回去');
 		const s2 = await soundsSince(k);
 		must(s2.includes('drop'), `没响 drop:${s2}`);
+		await frames(30);
+		const gone = await ev(()=>window.__horosaXRProbe.heldShape());
+		must(!gone.length, `放回去了手上还显示着:${JSON.stringify(gone)}`);
 		await rest();
-		return { star: star.title || star.key, hoverBeforePinch: aimed.hover, heldAfter: back.held };
+		return { star: star.title || star.key, hoverBeforePinch: aimed.hover, shape: shape[0], heldAfterRelease: still.held, heldAfterPush: back.held };
+	});
+
+	await check(`${tag}:拿着星时这只手再捏一下就放回;那一捏不当点选`, async ()=>{
+		const pick = await pickableStars();
+		const star = pick[Math.min(1, pick.length - 1)];
+		const at = await ev((key)=>window.__horosaXRProbe.posOf(key), star.key);
+		await pluckIn(star, at);
+		await ev(()=>window.__sim.pinch('right', 0));
+		await frames(20);
+		const a = await read();
+		must(a.held === star.key && a.selected === star.key, `没拿着 / 卡片没开:${JSON.stringify({ held: a.held, selected: a.selected })}`);
+		// 手指向空处再捏一下(要是被当成点选,选中会变成那片天区 / 收起卡片)
+		const sc = await ev(()=>window.__sim.scan({ step: 6 }));
+		const spot = sc.empty.find((e)=>Math.abs(e.yaw) < 40 && e.pitch > 15) || sc.empty[0];
+		await ev((d)=>window.__sim.place('right', d, { pull: 0.16, side: 0.06, lift: 0.02 }), spot.dir);   // 手留在怀里,只转腕指向空处(一下挪远了会算「抛回去」)
+		await frames(4);
+		await ev(()=>window.__sim.pinch('right', 1));
+		await frames(3);
+		await ev(()=>window.__sim.pinch('right', 0));
+		const b = await until((r)=>!r.held, 3000, '再捏一下放回');
+		await frames(10);
+		const c = await read();
+		must(c.selected === star.key, `放回那一捏被当成点选:选中从 ${star.key} 变成 ${c.selected}`);
+		await page.waitForTimeout(500);
+		if(tag === 'chart3d'){
+			// 卡片上的「放回天上」也行
+			await pluckIn(star, at);
+			await ev(()=>window.__sim.pinch('right', 0));
+			await frames(30);
+			await cardTap('card:return');
+			await until((r)=>!r.held, 3000, '卡片按钮放回');
+		}
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		await rest();
+		return { star: star.key, heldAfter: b.held, selectedAfter: c.selected };
+	});
+
+	await check(`${tag}:连捏两下锁定星,头显顺带报成「点两下」也不开面板`, async ()=>{
+		const { star } = await selectStar();
+		const at = await ev((key)=>window.__horosaXRProbe.posOf(key), star.key);
+		await ev(([d, at])=>window.__sim.place('right', d, { at }), [star.dir, at]);
+		await frames(4);
+		const twice = async ()=>{
+			for(let i = 0; i < 2; i += 1){
+				await ev(()=>{ window.__sim.pinch('right', 1); window.__sim.gesture('right', 'tap', 1); });
+				await frames(2);
+				await ev(()=>{ window.__sim.pinch('right', 0); window.__sim.gesture('right', 'tap', 0); });
+				await frames(3);
+			}
+			await page.waitForTimeout(900);
+			await frames(4);
+		};
+		await twice();
+		const a = await read();
+		must(!a.panel, '连捏两下把面板打开了');
+		must(a.locked && a.selected === star.key, `连捏两下没锁定:${JSON.stringify({ locked: a.locked, selected: a.selected })}`);
+		// 锁定把天转过来了:星挪到视线正中,重新瞄准它
+		await frames(60);
+		const dir2 = await ev((key)=>window.__horosaXRProbe.dirOf(key), star.key);
+		const at2 = await ev((key)=>window.__horosaXRProbe.posOf(key), star.key);
+		await ev(([d, at])=>window.__sim.place('right', d, { at }), [dir2, at2]);
+		await frames(4);
+		await twice();
+		const b = await read();
+		must(!b.panel, '再连捏两下把面板打开了');
+		must(!b.locked, '再连捏两下没解锁');
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		await rest();
+		await frames(120);   // 解锁后天慢慢摆正:等摆完,后面几项量「天转没转」才不受影响
+		return { locked: a.locked, unlocked: !b.locked, panel: a.panel || b.panel };
+	});
+
+	await check(`${tag}:放大镜开着,视线对着星停一会儿就选中;手捏别的星不选`, async ()=>{
+		for(let i = 0; i < 2; i += 1){
+			await ev(()=>window.__sim.gesture('right', 'swipe-forward', 1));
+			await frames(2);
+			await ev(()=>window.__sim.gesture('right', 'swipe-forward', 0));
+			await frames(2);
+		}
+		await until((r)=>r.lens > 2, 3000, '放大镜打开');
+		const pick = await pickableStars({ step: 2, yaw: [-35, 35], pitch: [12, 45] });
+		must(pick.length >= 2, `前方星太少:${pick.length}`);
+		const star = pick[0];
+		const other = pick.find((h)=>h.key !== star.key);
+		await ev((d)=>window.__sim.look(d), star.dir);
+		const r = await until((x)=>!!x.selected, 4000, '镜心对着的星被选中');
+		const lensKey = await ev(()=>window.__horosaXRProbe.lensAim());
+		must(lensKey && r.selected === lensKey, `选中的不是镜心那颗:选中 ${r.selected},镜心 ${lensKey}`);
+		await snap(`${tag}-lens-select`);
+		const atO = await ev((key)=>window.__horosaXRProbe.posOf(key), other.key);
+		await click(other.dir, atO);
+		const c = await read();
+		must(c.selected === r.selected, `放大镜开着手捏别的星把它选上了:${c.selected}`);
+		// 关掉卡片:视线还停在那颗上,卡片不能自己弹回来
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		await frames(50);
+		const d = await read();
+		must(!d.selected, `放大镜里关了卡片又自己弹回来了:${d.selected}`);
+		await ev(()=>window.__sim.look(null));
+		for(let i = 0; i < 6; i += 1){
+			await ev(()=>window.__sim.gesture('right', 'swipe-backward', 1));
+			await frames(2);
+			await ev(()=>window.__sim.gesture('right', 'swipe-backward', 0));
+			await frames(2);
+		}
+		await until((x)=>x.lens === 1, 3000, '放大镜收起');
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		await rest();
+		return { lens: r.lens, selected: r.selected, handTried: other.key, afterClose: d.selected };
 	});
 
 	await check(`${tag}:双手捏住拉开,放大`, async ()=>{
@@ -352,6 +522,42 @@ async function common(tag){
 		}
 		await rest();
 		return { lens: [a.lens, +b.lens.toFixed(2)] };
+	});
+
+	await check(`${tag}:看着天上时手的射线穿过「调整」捏一下,不开面板;看着「调整」捏才开`, async ()=>{
+		await rest();
+		const hp = await ev(()=>window.__horosaXRProbe.handlePoint());
+		must(hp, '找不到「调整」');
+		await ev(()=>window.__sim.look(window.__sim.dirOf(0, 35)));   // 抬头看天
+		await frames(10);
+		const tap = async ()=>{
+			await ev((hp)=>window.__sim.place('right', { x: 0, y: 0, z: -1 }, { at: hp }), hp);
+			await frames(4);
+			await ev(()=>window.__sim.pinch('right', 1));
+			await frames(3);
+			await ev(()=>window.__sim.pinch('right', 0));
+			await frames(10);
+		};
+		await tap();
+		const a = await read();
+		must(!a.panel, '没看着「调整」,射线穿过它一捏就把面板打开了');
+		await page.waitForTimeout(500);
+		const h = await ev(()=>window.__sim.head());
+		await ev(([hp, h])=>window.__sim.look({ x: hp.x - h.x, y: hp.y - h.y, z: hp.z - h.z }), [hp, h]);
+		await frames(10);
+		await tap();
+		const b = await until((r)=>r.panel, 2000, '看着「调整」捏一下开面板');
+		await page.waitForTimeout(500);
+		for(let i = 0; i < 2; i += 1){
+			await ev(()=>window.__sim.gesture('right', 'tap', 1));
+			await frames(1);
+			await ev(()=>window.__sim.gesture('right', 'tap', 0));
+			await frames(1);
+		}
+		await until((r)=>!r.panel, 3000, '点两下关面板');
+		await ev(()=>window.__sim.look(null));
+		await rest();
+		return { lookingAway: a.panel, lookingAt: b.panel };
 	});
 
 	await check(`${tag}:拇指点两下开面板,再点两下关`, async ()=>{
@@ -439,7 +645,7 @@ async function planetarium(){
 			must(got.held === body.key, `摘下的是 ${got.held}`);
 			must(!got.clock || !got.clock.live, '成了拖动');
 			await ev(()=>window.__sim.pinch('right', 0));
-			await until((r)=>!r.held, 3000, '放回');
+			await tossBack(dir, 0.04);
 			// 慢慢拉(约 0.6 秒,停够了先「抓住」):拉够 10 厘米仍是摘
 			await rest();
 			await ev((d)=>window.__sim.place('right', d), dir);
@@ -456,7 +662,7 @@ async function planetarium(){
 			const slow = await until((r)=>!!r.held, 3000, '慢拉摘下');
 			must(slow.held === body.key, `慢拉摘下的是 ${slow.held}`);
 			await ev(()=>window.__sim.pinch('right', 0));
-			await until((r)=>!r.held, 3000, '放回');
+			await tossBack(dir, 0.04);
 			const end = await read();
 			must(Math.abs(end.jd - a.jd) * 24 < 0.02, `时刻被改了:${(end.jd - a.jd) * 24} 小时`);
 			await rest();
@@ -551,11 +757,89 @@ async function chart3d(){
 	await leave();
 }
 
+async function pdsphere(){
+	await enter('主限法天球', 'three');
+	await snap('pdsphere-entered');
+	await check('主限法天球:摘下来手上是这个点的字形,不是小球', async ()=>{
+		const sc = await ev(()=>window.__sim.scan({ yaw: [-90, 90], pitch: [-30, 70], step: 3 }));
+		const pt = sc.hits.find((h)=>h.dir && /^pd:N_/.test(h.key)) || sc.hits.find((h)=>h.dir);
+		must(pt, '扫不到点');
+		const at = await ev((key)=>window.__horosaXRProbe.posOf(key), pt.key);
+		await pluckIn(pt, at);
+		await ev(()=>window.__sim.pinch('right', 0));
+		await frames(30);
+		const shape = await ev(()=>window.__horosaXRProbe.heldShape());
+		must(shape.length === 1 && shape[0].sprite && Math.abs(shape[0].size - 0.075) < 0.004, `手上不是字形:${JSON.stringify(shape)}`);
+		await snap('pdsphere-holding-glyph');
+		for(let i = 1; i <= 10; i += 1){
+			await ev(([d, at, k])=>window.__sim.place('right', d, { at, pull: 0.16 - 0.26 * k, side: 0.06, lift: 0.02 }), [pt.dir, at, i / 10]);
+			await frames(1);
+		}
+		await until((r)=>!r.held, 3000, '推回去');
+		await rest();
+		return { point: pt.title || pt.key, shape: shape[0] };
+	});
+	await check('主限法天球:方向多的点,信息卡名单翻页翻得到每一条、日期时刻整行不截;点一条就播它', async ()=>{
+		const sc = await ev(()=>window.__sim.scan({ yaw: [-180, 177], pitch: [-40, 80], step: 3 }));
+		const cand = sc.hits.map((h)=>({ ...h, n: Number((/(\d+)/.exec(h.kicker || '') || [])[1] || 0) })).filter((h)=>h.dir).sort((a, b)=>b.n - a.n);
+		must(cand.length && cand[0].n > 8, `找不到方向多的点:${JSON.stringify(cand.slice(0, 3))}`);
+		const pt = cand[0];
+		await ev((d)=>window.__sim.look(d), pt.dir);
+		await frames(30);
+		const dir = await ev((key)=>window.__horosaXRProbe.dirOf(key), pt.key);
+		const at = await ev((key)=>window.__horosaXRProbe.posOf(key), pt.key);
+		await click(dir || pt.dir, at);
+		const r = await read();
+		must(r.selected === pt.key, `没点开这个点:${r.selected}(点的是 ${pt.key})`);
+		await frames(20);
+		let card = await ev(()=>window.__horosaXRProbe.card());
+		must(card && card.list, `卡片上没有名单:${JSON.stringify(card)}`);
+		must(card.list.total === pt.n, `名单条数 ${card.list.total} ≠ 名牌上说的 ${pt.n}`);
+		must(card.list.pages > 1, `${pt.n} 条却只有一页`);
+		must(!card.overflow, '卡片越出画布');
+		await snap('pdsphere-card-page1');
+		const seen = new Set();
+		const bad = [];
+		const take = (c)=>{
+			c.list.ids.forEach((id)=>seen.add(id));
+			c.list.subs.forEach((x, i)=>{ if(!x || /…/.test(x) || !/\d{4}/.test(x)){ bad.push(`日期行「${x}」(${c.list.ids[i]})`); } });
+			c.list.lines.forEach((x)=>{ if(/…/.test(x)){ bad.push(`正文被截「${x}」`); } });
+		};
+		take(card);
+		for(let pg = 1; pg < card.list.pages; pg += 1){
+			await cardTap('card:page:next');
+			const c = await ev(()=>window.__horosaXRProbe.card());
+			must(c.list.page === pg, `翻页没到第 ${pg + 1} 页:${c.list.page + 1}(${c.list.pager})`);
+			must(!c.overflow, `第 ${pg + 1} 页越出画布`);
+			take(c);
+			await page.waitForTimeout(500);   // 不算连点
+		}
+		must(seen.size === card.list.total, `翻遍各页只见到 ${seen.size} / ${card.list.total} 条`);
+		must(!bad.length, `有截断:${bad.slice(0, 4).join(';')}`);
+		await snap('pdsphere-card-last');
+		// 往回翻一页,点这一页的第二条:它就成了正在播的那条
+		await cardTap('card:page:prev');
+		card = await ev(()=>window.__horosaXRProbe.card());
+		const item = card.list.ids[1];
+		await page.waitForTimeout(500);
+		await cardTap(item);
+		const after = await until(()=>true, 100);
+		await frames(30);
+		const c2 = await ev(()=>window.__horosaXRProbe.card());
+		must(c2.list.ids[c2.list.active] === item, `点的 ${item} 没成正在播的那条:${JSON.stringify({ active: c2.list.active, ids: c2.list.ids })}`);
+		await snap('pdsphere-played');
+		return { point: pt.title || pt.key, directions: pt.n, pages: card.list.pages, played: item, sample: c2.list.subs[c2.list.active], selected: after.selected };
+	});
+	await ev(()=>window.__sim.look(null));
+	await leave();
+}
+
 let fatal = null;
 try{
 	await boot();
 	if(!only || only === 'planetarium'){ await planetarium(); }
 	if(!only || only === 'chart3d'){ await chart3d(); }
+	if(!only || only === 'pdsphere'){ await pdsphere(); }
 }catch(e){
 	fatal = String(e && e.stack || e).slice(0, 1200);
 	console.log(`✗ 中途出错:${fatal}`);

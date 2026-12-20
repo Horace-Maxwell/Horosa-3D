@@ -38,7 +38,7 @@ test('有探针:读数、pick / posOf / dirOf、音效记一笔(照样放),退�
 	expect(p.engine).toBe('three');
 	expect(p.read()).toEqual({ held: null });
 	expect(p.hello()).toBe(1);
-	expect(p.pick({ x: 0, y: 0, z: -1 })).toEqual({ key: 'b:Sun', title: '太阳' });
+	expect(p.pick({ x: 0, y: 0, z: -1 })).toEqual({ key: 'b:Sun', title: '太阳', kicker: '' });
 	expect(p.pick({ x: 1, y: 0, z: 0 })).toBe(null);
 	expect(p.posOf('b:Sun')).toEqual({ x: 0, y: 1.6, z: -10 });
 	expect(p.dirOf('b:Sun')).toEqual({ x: 0, y: 0, z: -1 });

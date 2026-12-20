@@ -10,6 +10,7 @@
 //   hover?(target)    → 模块那边的悬停提亮(主限法天球的点放大)
 //   select?(target)   → 模块那边的选中(天文馆选中天体;null = 取消)
 //   act?(id, target)  → 信息卡列表项被点(主限法:播放那一条应期)
+//   figure?(target)   → 摘到手上时长什么样(three:天上那一件 Object3D;天文馆:{ mesh } 或 { color, mag });引擎自己用
 //
 // 引擎每帧:aim(target) 报当前指着谁;扳机:trigger(target, ray);握把:grip();信息卡上的按钮:cardHoverAt / cardClick
 import { L } from '../questI18n';
@@ -36,6 +37,8 @@ export function createInspector(adapter, { clock } = {}){
 	let pressedLeft = 0;
 	let refreshLeft = 0;
 	let tag = null;
+	let listPage = null;      // 信息卡名单看第几页(null = 正在播的那条所在页;换了选中重来)
+	let held = false;         // 选中的这颗正摘在手上(卡片上出「放回天上」)
 	const dirty = { tag: false, card: false, reticle: true };
 
 	const compose = ()=>{
@@ -51,9 +54,11 @@ export function createInspector(adapter, { clock } = {}){
 		const base = d || { title: selected.key, rows: [] };
 		return {
 			...base,
+			list: base.list ? { ...base.list, page: listPage } : base.list,
 			locked,
+			held,
 			lockable: selected.lockable !== false,
-			actions: { lock: L('锁定到视野中央', 'Lock to center'), unlock: L('解除锁定', 'Unlock') },
+			actions: { lock: L('锁定到视野中央', 'Lock to center'), unlock: L('解除锁定', 'Unlock'), ret: L('放回天上(或往外一抛)', 'Put it back (or toss it out)') },
 			footer: L('扳机连按两下:锁定 / 解锁  ·  握把键:锁定  ·  B / Y:调整面板', 'Double-trigger: lock / unlock  ·  Grip: lock  ·  B / Y: menu'),
 		};
 	};
@@ -65,6 +70,7 @@ export function createInspector(adapter, { clock } = {}){
 			sig = nsig;
 			card = next;
 			layout = next ? layoutCard(next) : null;
+			if(layout && layout.list){ listPage = layout.list.page; }   // 记住落在哪页:之后内容刷新不跳页
 			if(layout && next && next.lockable === false){
 				layout.buttons = layout.buttons.filter((b)=>b.id !== 'card:lock');
 			}
@@ -100,6 +106,8 @@ export function createInspector(adapter, { clock } = {}){
 		if(changed){
 			locked = false;
 			cardHover = null;
+			listPage = null;
+			held = false;
 		}
 		if(a.select){
 			try{ a.select(selected); }catch(e){ /* 模块那边的选中只是附带 */ }
@@ -180,6 +188,15 @@ export function createInspector(adapter, { clock } = {}){
 			refresh(true);
 			return locked ? 'lock' : 'unlock';
 		},
+		// 选中的这颗摘在手上没有(引擎在摘下 / 放回时报):卡片上「放回天上」按钮跟着出 / 收
+		setHeld(on){
+			const v = !!on && !!selected;
+			if(v !== held){
+				held = v;
+				refresh(true);
+			}
+		},
+		get held(){ return held; },
 		unlock(){
 			if(locked){
 				locked = false;
@@ -217,6 +234,10 @@ export function createInspector(adapter, { clock } = {}){
 				ins.close();
 			}else if(b.id === 'card:lock'){
 				ins.toggleLock();
+			}else if(b.id === 'card:page:prev' || b.id === 'card:page:next'){
+				const pg = layout.list ? layout.list.page : 0;
+				listPage = Math.max(0, Math.min((layout.list ? layout.list.pages : 1) - 1, pg + (b.id === 'card:page:next' ? 1 : -1)));
+				refresh(true);
 			}else if(b.id.startsWith('card:item:') && a.act){
 				try{ a.act(b.id.slice('card:item:'.length), selected); }catch(e){ /* 模块执行失败不影响卡片 */ }
 				refresh(true);

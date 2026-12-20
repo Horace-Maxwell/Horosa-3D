@@ -1,6 +1,6 @@
 // 手势第二批:摘星、拖太阳 / 月亮、描二十八宿、拨响相位线 —— 与引擎无关的判定部分
 import CHINESE_ASTERISMS from '../../data/chineseAsterisms.json';
-import { createPluck, createBallFlight, PULL_M, FLY_IN_S, FLY_OUT_S, easeOut } from '../xr/pluck';
+import { createPluck, createBallFlight, PULL_M, PUSH_M, FLY_IN_S, FLY_OUT_S, easeOut } from '../xr/pluck';
 import { skyPointDir, createAngleDrag, sunHours, moonDays, shiftText, DRAG_START_DEG, SUN_DEG_PER_HOUR, MOON_DEG_PER_DAY } from '../xr/skyDrag';
 import { mansionFigures, createTrace, pickFigure, startStar, SU28_ORDER } from '../xr/mansionTrace';
 import { chartAspects, aspectBetween, nearestAspect, raySegmentDeg, pickAspect, wobble, wobbleSide, stringPoints, lineEnds, STRING_S, STRING_SEGS } from '../xr/aspectStrum';
@@ -23,7 +23,7 @@ function rig(){
 
 describe('把星星摘下来', ()=>{
 	const star = { key: 'b:Mars' };
-	test('指着星捏住、往怀里拉 10 厘米:摘下来;松手:飞回去;这一捏不再当点选', ()=>{
+	test('指着星捏住、往怀里拉 10 厘米:摘下来;松手还留在手上;再捏一下放回去,那一捏也不当点选', ()=>{
 		const r = rig();
 		const p = createPluck({ session: r.session });
 		p.begin(r.hand, star);
@@ -38,8 +38,14 @@ describe('把星星摘下来', ()=>{
 		expect(p.holding(r.hand)).toBe(true);
 		expect(p.suppressed(r.hand)).toBe(true);
 		r.on.selectend({ inputSource: r.hand });
-		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star }]);
+		expect(p.frame(r.frame, {})).toEqual([]);   // 松开手指:星还在手上(不用一直捏着)
+		expect(p.holding(r.hand)).toBe(true);
+		expect(p.heldBy('b:Mars')).toBe(r.hand);
+		expect(p.begin(r.hand, { key: 'b:Venus' })).toBe('return');   // 再捏一下:放回去,不去摘别的
+		expect(p.suppressed(r.hand)).toBe(true);
+		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star, reason: 'pinch' }]);
 		expect(p.holding(r.hand)).toBe(false);
+		expect(p.heldBy('b:Mars')).toBe(null);
 		p.begin(r.hand, null);   // 下一捏重新算
 		expect(p.suppressed(r.hand)).toBe(false);
 		p.dispose();
@@ -69,8 +75,68 @@ describe('把星星摘下来', ()=>{
 		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.25 };
 		expect(p.frame(r.frame, {})[0].type).toBe('pluck');
 		r.session.visibilityState = 'visible-blurred';
-		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star }]);
+		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star, reason: 'lost' }]);
 		expect(p.holding(r.hand)).toBe(false);
+	});
+	test('拿着时手往外一抛(很快推出去)就放回去;推得不够、慢慢伸直胳膊、往回收都不算', ()=>{
+		const r = rig();
+		const p = createPluck({ session: r.session });
+		p.begin(r.hand, star);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.45 };
+		p.frame(r.frame, {});
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 };
+		expect(p.frame(r.frame, {})[0].type).toBe('pluck');
+		r.on.selectend({ inputSource: r.hand });
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.22 };   // 再往怀里收一点:按最近处起量
+		expect(p.frame(r.frame, {}, { now: 10 })).toEqual([]);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.22 - PUSH_M * 0.6 };
+		expect(p.frame(r.frame, {}, { now: 10.1 })).toEqual([]);
+		expect(p.holding(r.hand)).toBe(true);
+		// 慢慢伸直胳膊端详它:几秒里伸出去一大截也不算
+		for(let i = 1; i <= 20; i += 1){
+			r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.22 - PUSH_M * 0.6 - 0.01 * i };
+			expect(p.frame(r.frame, {}, { now: 10.1 + 0.25 * i })).toEqual([]);
+		}
+		expect(p.holding(r.hand)).toBe(true);
+		// 一抛:0.2 秒里往外 1.4 × PUSH_M
+		const z0 = -0.22 - PUSH_M * 0.6 - 0.2;
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: z0 - PUSH_M * 0.7 };
+		expect(p.frame(r.frame, {}, { now: 15.2 })).toEqual([]);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: z0 - PUSH_M * 1.4 };
+		expect(p.frame(r.frame, {}, { now: 15.3 })).toEqual([{ type: 'drop', src: r.hand, target: star, reason: 'push' }]);
+		expect(p.holding(r.hand)).toBe(false);
+	});
+
+	test('拿着星伸手去点信息卡(这只手的射线落在卡片 / 面板上):伸得再快也不算往外抛', ()=>{
+		const r = rig();
+		const p = createPluck({ session: r.session });
+		const star = { key: 'b:Sun' };
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.5 };
+		p.begin(r.hand, star);
+		expect(p.frame(r.frame, {}, { now: 0.9 })).toEqual([]);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 };
+		expect(p.frame(r.frame, {}, { now: 1 }).map((e)=>e.type)).toEqual(['pluck']);
+		r.on.selectend({ inputSource: r.hand });
+		const onUi = ()=>true;
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 - PUSH_M * 2 };
+		expect(p.frame(r.frame, {}, { now: 1.1, onUi })).toEqual([]);
+		expect(p.holding(r.hand)).toBe(true);
+		// 点完把手收回来,射线离开卡片:从这里重新量
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 - PUSH_M * 2.2 };
+		expect(p.frame(r.frame, {}, { now: 1.2 })).toEqual([]);
+		expect(p.holding(r.hand)).toBe(true);
+	});
+	test('卡片上的「放回天上」按 key 放回;没拿着的 key 不动', ()=>{
+		const r = rig();
+		const p = createPluck({ session: r.session });
+		p.begin(r.hand, star);
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.45 };
+		p.frame(r.frame, {});
+		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 };
+		p.frame(r.frame, {});
+		expect(p.release('b:Venus')).toBe(0);
+		expect(p.release('b:Mars')).toBe(1);
+		expect(p.frame(r.frame, {})).toEqual([{ type: 'drop', src: r.hand, target: star, reason: 'button' }]);
 	});
 	test('手走了(换输入源)也飞回去', ()=>{
 		const r = rig();
@@ -80,7 +146,7 @@ describe('把星星摘下来', ()=>{
 		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.25 };
 		p.frame(r.frame, {});
 		r.on.inputsourceschange({ removed: [r.hand] });
-		expect(p.frame(r.frame, {})[0].type).toBe('drop');
+		expect(p.frame(r.frame, {})[0]).toMatchObject({ type: 'drop', reason: 'lost' });
 	});
 	test('小球:飞进、拿着、飞回;没飞到手上就松了,从当时的进度往回飞,不跳', ()=>{
 		const f = createBallFlight();

@@ -1,5 +1,5 @@
 // 拇指微手势:按钮 5–9 按下的那一拍算一次;点一下等一阵看有没有第二下;手柄的按钮不当成手势,手的按钮也不当成手柄键
-import { createMicroGestures, countMicro, hasMicro, playToggle, MICRO_BUTTONS, DOUBLE_MS } from '../xr/microGestures';
+import { createMicroGestures, countMicro, hasMicro, playToggle, MICRO_BUTTONS, DOUBLE_MS, SWIPE_GUARD_MS } from '../xr/microGestures';
 import { readSticks } from '../xr/xrSupport';
 
 const handSrc = (handedness = 'right')=>({
@@ -48,9 +48,69 @@ test('点一下要等过双击窗口才算;窗口里再点一下 = 点两下(不
 	press(R, 'tap', false);
 	r.tick(100);
 	press(R, 'tap');
-	expect(r.tick().map((e)=>e.type)).toEqual(['double']);
+	expect(r.tick()).toEqual([]);   // 两下:先等一小会儿看有没有捏合跟来
 	press(R, 'tap', false);
-	for(let i = 0; i < 40; i += 1){ expect(r.tick()).toEqual([]); }
+	got = [];
+	for(let i = 0; i < 40; i += 1){ got.push(...r.tick()); }
+	expect(got.map((e)=>e.type)).toEqual(['double']);
+});
+
+const pinch = (src, on = true)=>{ src.gamepad.buttons[0].pressed = on; };
+
+test('连捏两下(锁定星)被头显顺带报成「点两下」:不开面板 —— 捏合前后来的微手势一律不算', ()=>{
+	const R = handSrc();
+	const r = rig([R]);
+	r.tick();
+	const all = [];
+	const run = (n, ms = 14)=>{ for(let i = 0; i < n; i += 1){ all.push(...r.tick(ms)); } };
+	// 第一捏:点一下与捏合同一拍到
+	press(R, 'tap'); pinch(R); run(1); press(R, 'tap', false); run(6); pinch(R, false); run(6);
+	// 第二捏:点一下比捏合早一拍到
+	press(R, 'tap'); run(1); pinch(R); press(R, 'tap', false); run(6); pinch(R, false);
+	run(60);
+	expect(all).toEqual([]);
+});
+
+test('点一下比捏合早到、捏合晚一两拍才报:那一下也不算', ()=>{
+	const R = handSrc();
+	const r = rig([R]);
+	r.tick();
+	press(R, 'tap');
+	r.tick();
+	press(R, 'tap', false);
+	r.tick(40);
+	pinch(R);
+	const got = [];
+	for(let i = 0; i < 40; i += 1){ got.push(...r.tick()); }
+	expect(got).toEqual([]);
+});
+
+test('第二下「点」比捏合早到(捏合下一拍才报):不算点两下', ()=>{
+	const R = handSrc();
+	const r = rig([R]);
+	r.tick();
+	const all = [];
+	press(R, 'tap'); all.push(...r.tick()); press(R, 'tap', false); all.push(...r.tick(100));
+	press(R, 'tap'); all.push(...r.tick()); press(R, 'tap', false);
+	pinch(R); all.push(...r.tick(40)); pinch(R, false);
+	for(let i = 0; i < 40; i += 1){ all.push(...r.tick()); }
+	expect(all).toEqual([]);
+});
+
+test('捏着往怀里拉星时报的「划」不转天;松开后划照常', ()=>{
+	const R = handSrc();
+	const r = rig([R]);
+	r.tick();
+	pinch(R);
+	r.tick();
+	press(R, 'right');
+	expect(r.tick()).toEqual([]);
+	press(R, 'right', false);
+	pinch(R, false);
+	r.tick();
+	r.tick(SWIPE_GUARD_MS + 20);
+	press(R, 'right');
+	expect(r.tick().map((e)=>e.type)).toEqual(['right']);
 });
 
 test('两下隔得太久:各算一下', ()=>{

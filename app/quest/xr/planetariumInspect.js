@@ -123,6 +123,8 @@ export function planetariumInspect(inst){
 			}
 			const star = cat[best];
 			const item = { ...star, kind: 'catalogStar', layer: 'stars' };
+			const pc = parts[best].color;
+			if(pc && Number.isFinite(pc.r)){ item.tint = { r: pc.r, g: pc.g, b: pc.b }; }   // 摘到手上时照它在天上的颜色
 			const label = starDisplayLabel(star);
 			if(label){ item.displayName = label; }
 			return { key: `s:${star.hipId != null ? star.hipId : (star.name || best)}`, item };
@@ -166,6 +168,19 @@ export function planetariumInspect(inst){
 				return v ? { x: v.x * 760, y: v.y * 760, z: v.z * 760 } : null;
 			}
 			return plain(typeof r.skyPositionOf === 'function' ? r.skyPositionOf(t.item) : null);
+		},
+		// 摘到手上时的样子:太阳 / 月亮 / 行星 / 亮星交出天上那颗球(带贴图);暗星交出它在天上的颜色与星等
+		figure(t){
+			const r = R();
+			if(!r || !t || !t.item){
+				return null;
+			}
+			const meshes = r.bodyMeshes || {};
+			const m = (t.item.id && meshes[t.item.id]) || (t.item.name && meshes[t.item.name]) || null;
+			if(m && !(m.isDisposed && m.isDisposed())){
+				return { mesh: m };
+			}
+			return t.item.tint ? { color: t.item.tint, mag: Number(t.item.mag) } : null;
 		},
 		// 点空处:读出那个方向的天区坐标(与平面画面点空白处同一套)
 		emptyPick(ray){

@@ -96,3 +96,50 @@ test('摘星的小球:按人的缩放定大小、收起;捏合点 = 拇指尖与
 	fx.dispose();
 	scene.dispose();
 });
+
+test('摘在手上的照天上的样子:复制那颗球(共用材质)、缩到手上大小、放回就丢掉、天上那颗换了就重做;暗星给颜色画小球;释放不动天上那颗', ()=>{
+	const scene = new B.Scene(new B.NullEngine());
+	const ui = new B.TransformNode('ui', scene);
+	const moon = B.MeshBuilder.CreateSphere('body-Moon', { diameter: 20 }, scene);
+	moon.position.set(0, 300, 700);
+	moon.material = new B.StandardMaterial('moon-mat', scene);
+	const fx = babylonFx(B, scene, ui);
+	const at = { x: 0.1, y: 1.2, z: 0.4 };
+	expect(fx.figure('right', 'b:Moon', ()=>({ mesh: moon }), at, 2, 0.1)).toBe(true);
+	const held = scene.meshes.find((m)=>m.name === 'quest-xr-held-right');
+	expect(held).toBeTruthy();
+	expect(held.isEnabled()).toBe(true);
+	expect(held.material).toBe(moon.material);
+	expect(held.position.y).toBeCloseTo(1.2, 6);
+	held.computeWorldMatrix(true);
+	expect(Math.abs(held.getBoundingInfo().boundingSphere.radiusWorld / (0.035 * 2) - 1)).toBeLessThan(0.06);   // 半径约 3.5 厘米 × 人的缩放(自转了一点,包围盒略大)
+	expect(held.metadata.questXR).toBe(true);
+	fx.figure('right', null, null, null, 2, 0);
+	expect(held.isDisposed()).toBe(true);   // 放回就丢掉复制品(下回重做,不与重载后释放掉的材质共用)
+	expect(moon.isDisposed()).toBe(false);
+	expect(scene.materials.includes(moon.material)).toBe(true);
+	// 拿着时天上那颗被重载换掉(换时间 / 换盘):按新的那颗重做,不再用旧的复制品
+	const moon2 = B.MeshBuilder.CreateSphere('body-Moon', { diameter: 20 }, scene);
+	moon2.material = new B.StandardMaterial('moon-mat-2', scene);
+	let src = moon;
+	fx.figure('right', 'b:Moon', ()=>({ mesh: src }), at, 1, 0);
+	const h1 = scene.meshes.find((m)=>m.name === 'quest-xr-held-right' && !m.isDisposed());
+	moon.dispose(false, true);
+	src = moon2;
+	fx.figure('right', 'b:Moon', ()=>({ mesh: src }), at, 1, 0);
+	expect(h1.isDisposed()).toBe(true);
+	const h2 = scene.meshes.find((m)=>m.name === 'quest-xr-held-right' && !m.isDisposed());
+	expect(h2.material).toBe(moon2.material);
+	fx.figure('right', null, null, null, 1, 0);
+	// 暗星:没有球可复制,给颜色,调用方画同色小球
+	expect(fx.figure('left', 's:123', ()=>({ color: { r: 0.6, g: 0.7, b: 1 }, mag: 4.2 }), at, 1, 0)).toBe(false);
+	expect(fx.figureColor('left')).toEqual({ tint: { r: 0.6, g: 0.7, b: 1 }, mag: 4.2 });
+	fx.orb('left', at, 1, 1, { r: 0.6, g: 0.7, b: 1 }, 4.2);
+	const orb = scene.meshes.find((m)=>m.name === 'quest-xr-orb-left');
+	expect(orb.material.emissiveColor.b).toBeCloseTo(1, 6);
+	fx.dispose();
+	expect(scene.meshes.includes(held)).toBe(false);
+	expect(moon2.isDisposed()).toBe(false);
+	expect(scene.materials.includes(moon2.material)).toBe(true);
+	scene.dispose();
+});
