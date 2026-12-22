@@ -6,17 +6,26 @@
 //   连捏两下锁定时头显顺带报「点两下」—— 不开面板;双手捏住拉开 —— 放大;点两下 —— 开合面板;
 //   放大镜开着:视线对着星停一会儿 —— 选中它,手捏别的星 —— 不选;
 //   天文馆另跑:捏住太阳 / 月亮停一下再拖 —— 改时刻;捏住太阳直接往怀里拉 —— 是摘不是拖;描二十八宿一宿;
+//   天文馆面板(guide):找星(点了转到正前方)、天象(各类单子、跳到日全食并搬到食甚处、食画得出来)、观测地、两页英文;
 //   3D 星盘另跑:对着相位线一捏 —— 拨响;
 //   主限法天球:方向多的点,信息卡名单翻页翻得到每一条、日期时刻整行不截,点一条播放;摘下来手上是它的字形。
+// profile(只在点名时跑):不判对错,量各种状态下主线程每帧花几毫秒、谁最费,明细写 report.json 的 profile。
+//   要看得出函数名,先用 COMPRESS=none 构建一次站点(量完再正常构建)。
+// probe(只在点名时跑):进天文馆沉浸后跑 PROBE_JS 指的那个脚本(页面里执行,//---SHOT 分段),每段打印返回值、拍一张 —— 看画面、查问题用。
 // 每步截图到输出目录,结果写 report.json;任何一项不过 exit 1。
-// 用法:node xr_sim.mjs <playwright-core 目录> <chrome-headless-shell> <iwer 目录> <URL> <输出目录> [只跑:planetarium|chart3d|pdsphere]
+// 用法:node xr_sim.mjs <playwright-core 目录> <chrome-headless-shell> <iwer 目录> <URL> <输出目录> [只跑:planetarium|guide|chart3d|pdsphere|profile]
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [pwDir, exe, iwerDir, url, outDir, only = ''] = process.argv.slice(2);
-if(only && !['planetarium', 'chart3d', 'pdsphere'].includes(only)){
-	console.error(`不认识的模块:${only}(只认 planetarium / chart3d / pdsphere)`);
+// 少传一个参数时后面的会整体前移(网址被当成输出目录,建出名叫 http: 的空文件夹)
+if(!outDir || !/^https?:\/\//.test(url) || /^https?:/.test(outDir) || !fs.existsSync(path.join(iwerDir, 'build/iwer.min.js'))){
+	console.error('参数不对。用法:node xr_sim.mjs <playwright-core 目录> <chrome-headless-shell> <iwer 目录> <URL> <输出目录> [只跑:planetarium|guide|chart3d|pdsphere|profile]');
+	process.exit(2);
+}
+if(only && !['planetarium', 'guide', 'chart3d', 'pdsphere', 'profile', 'probe'].includes(only)){
+	console.error(`不认识的模块:${only}(只认 planetarium / guide / chart3d / pdsphere / profile / probe)`);
 	process.exit(2);
 }
 fs.mkdirSync(outDir, { recursive: true });
@@ -24,18 +33,32 @@ const { chromium } = await import(pathToFileURL(path.join(pwDir, 'node_modules/p
 // 显卡:缺省用本机显卡(Metal,帧率接近真机,拇指「点两下」这类按时间判的才测得准);XR_SIM_GL=swiftshader 用软件渲染(慢,约 3 帧 / 秒)
 const GL = process.env.XR_SIM_GL === 'swiftshader' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'];
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: [...GL, '--autoplay-policy=no-user-gesture-required'] });
-const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'zh-CN' });
+// XR_SIM_SIZE=2560x1440:按这个尺寸开画布(拍商店截图用)
+const [WIDE, HIGH] = (process.env.XR_SIM_SIZE || '1280x800').split('x').map(Number);
+const context = await browser.newContext({ viewport: { width: WIDE, height: HIGH }, locale: 'zh-CN' });
 const page = await context.newPage();
 await page.addInitScript(()=>{
 	try{ localStorage.setItem('horosa.quest.lang.v1', 'zh'); }catch(e){}
 	window.__horosaXRProbe = {};
 });
+// XR_SIM_ROOM=dim / clear:按「看见房间」打开(混合现实会话)
+if(process.env.XR_SIM_ROOM){
+	await page.addInitScript((v)=>{ try{ localStorage.setItem('horosa.quest.room.v1', '1'); localStorage.setItem('horosa.quest.roomLook.v1', v); }catch(e){} }, process.env.XR_SIM_ROOM);
+}
 await page.addInitScript({ path: path.join(iwerDir, 'build/iwer.min.js') });
 await page.addInitScript(()=>{
 	const d = new window.IWER.XRDevice(window.IWER.metaQuest3, { stereoEnabled: false });
 	d.primaryInputMode = 'hand';
 	d.installRuntime({ forceInstall: true });
 	window.__xrdevice = d;
+	// 数每帧的绘制次数与顶点数(只有 profile 读它)
+	window.__draws = { n: 0, v: 0 };
+	const G = window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype;
+	[['drawElements', 1], ['drawArrays', 2], ['drawElementsInstanced', 1], ['drawArraysInstanced', 2]].forEach(([k, at])=>{
+		if(!G || !G[k]){ return; }
+		const raw = G[k];
+		G[k] = function(...a){ window.__draws.n += 1; window.__draws.v += (a[at] || 0) * (/Instanced$/.test(k) ? (a[a.length - 1] || 1) : 1); return raw.apply(this, a); };
+	});
 });
 const errors = [];
 page.on('console', (m)=>{ if(m.type() === 'error'){ errors.push(m.text().slice(0, 300)); } });
@@ -141,6 +164,7 @@ const check = async (name, fn)=>{
 	}catch(e){
 		report.checks.push({ name, ok: false, ms: Date.now() - t0, error: String(e && e.message || e).slice(0, 600) });
 		console.log(`✗ ${name}: ${String(e && e.message || e).slice(0, 600)}`);
+		await rest().catch(()=>{});   // 手松开、放下,别连累后面的
 	}
 	await snap(name.replace(/[^\w一-鿿]+/g, '_').slice(0, 40));
 };
@@ -272,18 +296,20 @@ async function common(tag){
 	});
 	await check(`${tag}:单手捏住往旁边拖,天不转;松手不当点选`, async ()=>{
 		const { star, sc } = await selectStar();
-		// 右手点的星,信息卡在星的左边:空处挑在星的右边(往右拖也不扫过卡片),不然捏到的是卡片不是天空
-		const starYaw = Math.atan2(star.dir.x, -star.dir.z) * 180 / Math.PI;
-		const spot = sc.empty.find((e)=>e.yaw > starYaw + 20 && e.yaw < starYaw + 60 && e.pitch > 15 && e.pitch < 50);
-		must(spot, `星(方位 ${starYaw.toFixed(0)}°)右边找不到空处`);
+		// 空处挑在信息卡的另一边、也往那边拖,不然捏到的是卡片不是天空
+		const yawOf = (d)=>Math.atan2(d.x, -d.z) * 180 / Math.PI;
+		const starYaw = yawOf(star.dir);
+		const away = await ev((yaw)=>{ const c = window.__horosaXRProbe.cardPoint('card:close'); const h = window.__sim.head(); return Math.atan2(c.x - h.x, -(c.z - h.z)) * 180 / Math.PI > yaw ? -1 : 1; }, starYaw);
+		const spot = sc.empty.find((e)=>(e.yaw - starYaw) * away > 20 && (e.yaw - starYaw) * away < 60 && e.pitch > 15 && e.pitch < 50);
+		must(spot, `星(方位 ${starYaw.toFixed(0)}°)${away > 0 ? '右' : '左'}边找不到空处`);
 		const before = await read();
 		await ev((d)=>{ window.__sim.place('right', d); }, spot.dir);
 		await frames(4);
 		await ev(()=>window.__sim.pinch('right', 1));
 		await frames(4);
-		// 手往右挪 35 厘米、射线跟着扫过 40°
+		// 手往旁边挪 35 厘米、射线跟着扫过 40°
 		for(let i = 1; i <= 24; i += 1){
-			await ev(([d, k])=>window.__sim.place('right', window.__sim.yawDir(d, -40 * k), { side: 0.35 * k }), [spot.dir, i / 24]);
+			await ev(([d, k])=>window.__sim.place('right', window.__sim.yawDir(d, -40 * k), { side: 0.35 * k }), [spot.dir, away * i / 24]);
 			await frames(1);
 		}
 		await frames(10);
@@ -579,6 +605,454 @@ async function common(tag){
 	});
 }
 
+// 用右手瞄着面板上的按钮(id)捏一下 —— 真点;面板没开就先拇指点两下开
+const openPanel = async ()=>{
+	if(!(await read()).panel){
+		await page.waitForTimeout(500);
+		for(let i = 0; i < 2; i += 1){
+			await ev(()=>window.__sim.gesture('right', 'tap', 1));
+			await frames(1);
+			await ev(()=>window.__sim.gesture('right', 'tap', 0));
+			await frames(1);
+		}
+		await until((r)=>r.panel, 3000, '开面板');
+	}
+};
+const panelTap = async (id)=>{
+	await openPanel();
+	const pt = await ev((id)=>window.__horosaXRProbe.panelPoint(id), id);
+	must(pt, `面板上找不到按钮 ${id}:${JSON.stringify(((await ev(()=>window.__horosaXRProbe.panel())) || { buttons: [] }).buttons.map((b)=>b.id))}`);
+	await ev((pt)=>window.__sim.place('right', { x: 0, y: 0, z: -1 }, { at: pt }), pt);
+	await frames(4);
+	await ev(()=>window.__sim.pinch('right', 1));
+	await frames(3);
+	await ev(()=>window.__sim.pinch('right', 0));
+	await frames(20);
+};
+const panel = ()=>ev(()=>window.__horosaXRProbe.panel());
+// 某一颗离正前方(人正对的水平方向)多少度
+const offAhead = async (key)=>{
+	const d = await ev((k)=>window.__horosaXRProbe.dirOf(k), key);
+	return d ? Math.abs(Math.atan2(d.x, -d.z)) * 180 / Math.PI : null;
+};
+const faced = async (key)=>{
+	await page.waitForFunction(()=>window.__horosaXRProbe.face() === null, null, { timeout: 30000 });
+	await frames(10);
+	const off = await offAhead(key);
+	must(off !== null && off < 1.5, `${key} 没转到正前方:差 ${off}°`);
+	return +off.toFixed(2);
+};
+
+// 面板「找星」「天象」与观测地(中英文各看一遍)
+async function guide(){
+	await check('写实夜空:星全在、脚下有真的地;太阳落下去才看得见星;真实大小点得开、关得掉', async ()=>{
+		let st = null;
+		for(let i = 0; i < 60 && !(st && st.eye > 0); i += 1){ await page.waitForTimeout(250); st = await ev(()=>(window.__horosaXRProbe.realSky ? window.__horosaXRProbe.realSky() : null)); }
+		must(st && st.stars > 8000 && st.starsOn, `星没画出来:${JSON.stringify(st)}`);
+		must(st.near, '脚下那片真的地没出来');
+		must(st.sunAlt > 0 ? st.limit < 0 : (st.sunAlt < -18 ? st.limit > 5 : true), `太阳高 ${st.sunAlt.toFixed(1)}° 时看得见 ${st.limit.toFixed(1)} 等`);
+		await panelTap('tab:show');
+		await snap('panel-show');
+		const size = ()=>ev(()=>window.BABYLON.EngineStore.LastCreatedScene.getMeshByName('body-Moon').scaling.x);
+		await panelTap('toggle:trueSize');
+		await frames(4);
+		const small = await size();
+		await panelTap('toggle:trueSize');
+		await frames(4);
+		const back = await size();
+		must(small < 0.5 && back === 1, `真实大小:${small} → ${back}`);
+		return { sunAlt: +st.sunAlt.toFixed(1), limit: +st.limit.toFixed(1), stars: st.stars, eye: +st.eye.toFixed(2) };
+	});
+	await check('太阳系模型:摆在面前;内圈一天一步地走,视线的落点跟着记下来;收得起来', async ()=>{
+		await panelTap('tab:space');
+		await panelTap('orrery:all');
+		await frames(10);
+		await snap('orrery-all');
+		const all = await ev(()=>window.__horosaXRProbe.orrery());
+		must(all && all.mode === 'all' && all.drawn, `没画出来:${JSON.stringify(all)}`);
+		await panelTap('orrery:inner');
+		await panelTap('tab:time');
+		await panelTap((await panel()).buttons.find((b)=>/一天一步/.test(b.label)).id);
+		await page.waitForTimeout(4000);
+		await panelTap('play:0');
+		await snap('orrery-inner');
+		const inner = await ev(()=>window.__horosaXRProbe.orrery());
+		must(inner.mode === 'inner' && inner.trail > 8, `视线没记下来:${JSON.stringify(inner)}`);
+		await panelTap('tab:space');
+		await panelTap('orrery:off');
+		must((await ev(()=>window.__horosaXRProbe.orrery())).mode === 'off', '收不起来');
+		await panelTap('tab:time');
+		await panelTap('now');
+		await page.waitForTimeout(1500);
+		return { trail: inner.trail };
+	});
+	await check('走进星空:各星退到真实的距离、天文馆的连线名牌收起;拇指前划往前飞;拨到十万年后再拨回来,收回天幕后原样', async ()=>{
+		const deep = async ()=>(await ev(()=>window.__horosaXRProbe.realSky())).deep;
+		const groups = ()=>ev(()=>window.BABYLON.EngineStore.LastCreatedScene.transformNodes.filter((n)=>/-layer/.test(n.name) && n.isEnabled()).length);
+		const settle = async (ok, what)=>{ for(let i = 0; i < 60; i += 1){ const d = await deep(); if(ok(d)){ return d; } await page.waitForTimeout(250); } throw new Error(`${what}:${JSON.stringify(await deep())}`); };
+		const before = await groups();
+		await panelTap('tab:space');
+		await panelTap('deep:open');
+		await settle((d)=>d.s === 1, '没散开');
+		must((await groups()) === 0, '天文馆的图层没收起');
+		await snap('deep-open');
+		await ev(()=>window.__sim.place('right', { x: 0, y: -0.6, z: -0.8 }));
+		await ev(()=>window.__sim.gesture('right', 'swipe-forward', 1));
+		await frames(2);
+		await ev(()=>window.__sim.gesture('right', 'swipe-forward', 0));
+		const flown = await settle((d)=>d.away > 15, '没往前飞');
+		await snap('deep-fly');
+		await panelTap('deep:home');
+		await settle((d)=>d.away < 1, '没回到太阳');
+		await panelTap('era:100000');
+		await settle((d)=>d.era === 100000, '年代没推过去');
+		await panelTap('deep:dome');
+		await settle((d)=>d.s === 0, '没收回');
+		await snap('deep-era');
+		await panelTap('era:0');
+		await settle((d)=>d.era === 0, '年代没拨回来');
+		await page.waitForTimeout(500);
+		const after = await groups();
+		must(after === before, `收回后图层 ${before} → ${after}`);
+		return { flown: +flown.away.toFixed(1), lines: flown.lines, layers: after };
+	});
+	await check('找星:点一颗在天上的,天转过去、它到正前方、信息卡打开', async ()=>{
+		await panelTap('tab:find');
+		let p = await panel();
+		must(p.buttons.filter((b)=>/^find:body:/.test(b.id)).length === 10, `日月行星不是十个:${p.buttons.map((b)=>b.label)}`);
+		await snap('find-bodies');
+		let up = p.buttons.find((b)=>/^find:body:/.test(b.id) && !b.dim);
+		if(!up){
+			await panelTap('findcat:stars');
+			p = await panel();
+			up = p.buttons.find((b)=>/^find:/.test(b.id) && !b.dim);
+		}
+		must(up, '一颗在天上的都没有');
+		const q0 = (await read()).q;
+		await panelTap(up.id);
+		const sel = (await until((r)=>!!r.selected, 5000, '打开信息卡')).selected;
+		const off = await faced(sel);
+		const note = (await panel()).notes[0];
+		must(/高 \d+°/.test(note), `说明没写在哪儿:${note}`);
+		const turned = await ev(([x, y])=>window.__sim.qAngleDeg(x, y), [q0, (await read()).q]);
+		return { picked: up.label, selected: sel, offDeg: off, turnedDeg: +turned.toFixed(1), note };
+	});
+	await check('找星:地平线下的变暗;点了说几点升起,「跳到它最高时」真到正前方', async ()=>{
+		await panelTap('findcat:stars');
+		const p = await panel();
+		const low = p.buttons.filter((b)=>/^find:star:/.test(b.id) && b.dim);
+		must(low.length, '亮星里没有一颗在地平线下');
+		let used = null;
+		for(const b of low){
+			await panelTap(b.id);
+			const now = await panel();
+			if(now.buttons.some((x)=>x.id === 'find-top')){ used = { b, note: now.notes[0] }; break; }
+		}
+		must(used, '没有一颗给「跳到它最高时」');
+		must(/约 \d\d:\d\d 升起/.test(used.note), `没说几点升起:${used.note}`);
+		const jd0 = (await read()).jd;
+		await snap('find-below');
+		await panelTap('find-top');
+		const after = await until((r)=>Math.abs(r.jd - jd0) > 0.01, 20000, '跳到最高时');
+		const sel = (await until((r)=>!!r.selected, 20000, '打开信息卡')).selected;
+		const off = await faced(sel);
+		const alt = await ev((k)=>Math.asin(window.__horosaXRProbe.dirOf(k).y) * 180 / Math.PI, sel);
+		must(alt > 0, `跳过去了它还在地平线下:${alt}`);
+		return { star: used.b.label, note: used.note, hours: +((after.jd - jd0) * 24).toFixed(2), altDeg: +alt.toFixed(1), offDeg: off, noteAfter: (await panel()).notes[0] };
+	});
+	await check('行星走过的路:找到火星,画出它的路(穿过火星、写着转向日期);快放跟着天转;收起不留', async ()=>{
+		await panelTap('tab:find');
+		await panelTap('findcat:bodies');
+		await panelTap('find:body:Mars');
+		must((await panel()).buttons.some((b)=>b.id === 'find-path'), '没有「看它走的路」');
+		await panelTap('find-path');
+		await page.waitForFunction(()=>(window.__horosaXRProbe.skyPath() || {}).drawn, null, { timeout: 20000 });
+		const st = await ev(()=>window.__horosaXRProbe.skyPath());
+		const note = (await panel()).notes[0];
+		must(st.gap < 0.05, `路没穿过火星,差 ${st.gap}°`);
+		must(/转(逆|顺)行/.test(note), `说明里没有转向日期:${note}`);
+		if(!(await panel()).buttons.find((b)=>b.id === 'find:body:Mars').dim){ await faced('b:Mars'); }
+		else if((await panel()).buttons.some((b)=>b.id === 'find-top')){ await panelTap('find-top'); await faced('b:Mars'); }
+		await panelTap('close');
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		await ev((d)=>window.__sim.look(d), await ev(()=>window.__horosaXRProbe.dirOf('b:Mars')));
+		await rest();
+		await frames(60);
+		await snap('sky-path');
+		await ev(()=>window.__sim.look(null));
+		await panelTap('tab:time');
+		await panelTap('play:3600');
+		let worst = 0;
+		for(let i = 0; i < 12; i += 1){ await frames(7); worst = Math.max(worst, (await ev(()=>window.__horosaXRProbe.skyPath())).gap); }
+		await panelTap('play:0');
+		must(worst < 0.1, `快放时路离开了火星 ${worst.toFixed(2)}°`);
+		// 一天一步:星空不动、只有行星挪位(火星一直在自己那条路上)
+		const star = await ev(()=>{ const s = window.__sim.scan({ yaw: [-90, 90], pitch: [10, 80], step: 2.5 }).hits.find((h)=>/^s:/.test(h.key)); return s ? s.key : null; });
+		must(star, '扫不到一颗恒星');
+		const spot = ()=>ev((k)=>({ star: window.__horosaXRProbe.dirOf(k), moon: window.__horosaXRProbe.dirOf('b:Moon'), jd: window.__horosaXRProbe.read().jd, t: performance.now(), gap: window.__horosaXRProbe.skyPath().gap }), star);
+		const sep = (a, b)=>Math.acos(Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z))) * 180 / Math.PI;
+		await panelTap((await panel()).buttons.find((b)=>/一天一步/.test(b.label)).id);
+		await page.waitForTimeout(700);
+		const a = await spot();
+		let drift = 0;
+		let stray = 0;
+		for(let i = 0; i < 10; i += 1){ await page.waitForTimeout(300); const p = await spot(); drift = Math.max(drift, sep(a.star, p.star)); stray = Math.max(stray, p.gap); }
+		const b = await spot();
+		await snap('day-by-day');
+		await panelTap('play:0');
+		const days = b.jd - a.jd;
+		must(days > 6 && Math.abs(days / 0.99726957 - Math.round(days / 0.99726957)) < 0.001, `走了 ${days.toFixed(4)} 天,不是整数个恒星日`);
+		must(drift < 0.05, `星空挪了 ${drift.toFixed(3)}°`);
+		must(sep(a.moon, b.moon) > 5, '月亮没动');
+		must(stray < 0.1, `一天一步时火星离开了它的路 ${stray.toFixed(2)}°`);
+		const byDay = { days: +days.toFixed(3), perSecond: +(days / ((b.t - a.t) / 1000)).toFixed(2), drift: +drift.toFixed(4), stray: +stray.toFixed(4) };
+		await panelTap('tab:find');
+		must((await panel()).buttons.find((b)=>b.id === 'find-path').active, '收起的钮没亮着');
+		await panelTap('find-path');
+		await frames(5);
+		must(!(await ev(()=>window.__horosaXRProbe.skyPath())).drawn, '收不起来');
+		return { ...st, note, playGap: +worst.toFixed(4), byDay };
+	});
+	let eclipse = null;
+	await check('今晚看什么:天黑后值得看的几样;点一样转过去说一句;带着看一遍,一样样换', async ()=>{
+		await panelTap('tab:events');
+		await panelTap('evcat:tonight');
+		const p = await panel();
+		const list = p.buttons.filter((b)=>/^event:\d/.test(b.id));
+		must(list.length >= 4, `只有 ${list.length} 样:${list.map((b)=>b.label)}`);
+		await snap('tonight');
+		await panelTap('event:0');
+		await page.waitForFunction(()=>window.__horosaXRProbe.face() === null, null, { timeout: 30000 });
+		const said = (await panel()).notes.join('');
+		must(said.length > 6, `没说话:${said}`);
+		await panelTap('tour');
+		await until((r)=>!r.panel, 3000, '带着看时收起面板');
+		const first = await until((r)=>r.banner && r.selected, 30000, '第一样');
+		await snap('tour-1');
+		const second = await until((r)=>r.banner && r.banner !== first.banner, 30000, '第二样');
+		await snap('tour-2');
+		await openPanel();
+		await panelTap('tour');
+		return { list: list.map((b)=>`${b.label} ${b.sub}`), said, tour: [first.banner, second.banner] };
+	});
+	await check('天象:单子出得来、各类都有字;日月食里点一次日食,跳过去、搬到食甚处', async ()=>{
+		await panelTap('tab:events');
+		const waitList = async ()=>{
+			for(let i = 0; i < 60; i += 1){
+				const p = await panel();
+				if(p.buttons.some((b)=>/^event:/.test(b.id))){ return p; }
+				await page.waitForTimeout(500);
+			}
+			throw new Error('单子没出来');
+		};
+		const sample = {};
+		for(const cat of ['today', 'moon', 'planets', 'terms', 'eclipse']){
+			await panelTap(`evcat:${cat}`);
+			const p = await waitList();
+			const list = p.buttons.filter((b)=>/^event:/.test(b.id));
+			must(list.every((b)=>b.label && b.sub), `${cat} 有空字的`);
+			sample[cat] = `${list[0].label} ${list[0].sub}`;
+			await snap(`events-${cat}`);
+		}
+		let hit = null;
+		for(let k = 0; k < 6 && !hit; k += 1){
+			hit = (await waitList()).buttons.find((b)=>/^event:/.test(b.id) && b.label === '日全食');
+			if(!hit){ await panelTap('event-ahead'); await waitList(); }
+		}
+		must(hit, '翻了六页没有日全食');
+		await panelTap(hit.id);
+		await page.waitForFunction(()=>window.__horosaXRProbe.panel().buttons.some((b)=>b.id === 'event-place'), null, { timeout: 20000 });
+		await panelTap('event-place');
+		await faced('b:Sun');
+		// 搬过去之后单子按新地方重算:点着的那一件写的是这里的食分
+		await page.waitForFunction(()=>window.__horosaXRProbe.panel().buttons.some((b)=>/^event:/.test(b.id) && b.active && /此地食分 1\./.test(b.sub)), null, { timeout: 20000 })
+			.catch(async ()=>{ throw new Error(`单子还是原来那个地方的:${JSON.stringify((await panel()).buttons.filter((b)=>/^event:/.test(b.id)).map((b)=>[b.label, b.sub, b.active]))}`); });
+		must(!(await panel()).buttons.some((b)=>b.id === 'event-place'), '已经在食甚处了还给「去那里看」');
+		eclipse = hit;
+		return { sample, picked: `${hit.label} ${hit.sub}` };
+	});
+	await check('日全食画得出来:食甚处是全食,天暗下来;拨过去两小时复原', async ()=>{
+		must(eclipse, '上一项没点成');
+		await page.waitForFunction(()=>window.__horosaXRProbe.eclipse && window.__horosaXRProbe.eclipse() && window.__horosaXRProbe.eclipse().total, null, { timeout: 20000 })
+			.catch(async ()=>{ throw new Error(`不是全食:${JSON.stringify(await ev(()=>window.__horosaXRProbe.eclipse && window.__horosaXRProbe.eclipse()))}`); });
+		const st = await ev(()=>window.__horosaXRProbe.eclipse());
+		await panelTap('close');
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		const d = await ev(()=>window.__horosaXRProbe.dirOf('b:Sun'));
+		await ev((d)=>window.__sim.look(d), d);
+		await rest();
+		await frames(20);
+		await snap('eclipse-total');
+		await ev(()=>window.__sim.look(null));
+		await panelTap('tab:time');
+		// 快放:日面要一直贴着太阳,天色只在进出食既时换、不来回重画
+		await panelTap('play:600');
+		const run = await ev(()=>new Promise((res)=>{
+			const s = window.__xrdevice.activeSession;
+			const out = { gap: 0, frames: 0, paints: [] };
+			const step = ()=>{
+				const e = window.__horosaXRProbe.eclipse();
+				if(e){ out.frames += 1; out.gap = Math.max(out.gap, e.gap); out.paints.push(e.paints); }
+				if(out.frames >= 120 || out.frames < 0){ res({ gap: out.gap, frames: out.frames, paints: out.paints[out.paints.length - 1] - out.paints[0] }); }else{ s.requestAnimationFrame(step); }
+			};
+			s.requestAnimationFrame(step);
+		}));
+		await panelTap('play:0');
+		must(run.gap < 0.02, `快放时日面离太阳 ${run.gap.toFixed(2)}°`);
+		must(run.paints <= 4, `120 帧里天色重画了 ${run.paints} 回`);
+		await panelTap('time:+1h');
+		await page.waitForFunction(()=>window.__horosaXRProbe.eclipse() && !window.__horosaXRProbe.eclipse().total, null, { timeout: 20000 });
+		await panelTap('close');
+		await ev((d)=>window.__sim.look(d), await ev(()=>window.__horosaXRProbe.dirOf('b:Sun')));
+		await rest();
+		await snap('eclipse-partial');
+		await ev(()=>window.__sim.look(null));
+		return { state: st, play: run };
+	});
+	await check('月全食画得出来:跳过去、搬到食甚处,月亮整个进本影', async ()=>{
+		await panelTap('tab:events');
+		await panelTap('evcat:eclipse');
+		let hit = null;
+		for(let k = 0; k < 6 && !hit; k += 1){
+			let p = await panel();
+			for(let i = 0; i < 40 && !p.buttons.some((b)=>/^event:/.test(b.id)); i += 1){ await page.waitForTimeout(500); p = await panel(); }
+			hit = p.buttons.find((b)=>/^event:/.test(b.id) && b.label === '月全食');
+			if(!hit){ await panelTap('event-ahead'); await page.waitForTimeout(800); }
+		}
+		must(hit, '翻了六页没有月全食');
+		await panelTap(hit.id);
+		await page.waitForFunction(()=>window.__horosaXRProbe.eclipse() && window.__horosaXRProbe.eclipse().kind === 'lunar' && window.__horosaXRProbe.eclipse().total, null, { timeout: 20000 })
+			.catch(async ()=>{ throw new Error(`不是月全食:${JSON.stringify(await ev(()=>window.__horosaXRProbe.eclipse()))}`); });
+		const st = await ev(()=>window.__horosaXRProbe.eclipse());
+		if((await panel()).buttons.some((b)=>b.id === 'event-place')){ await panelTap('event-place'); await page.waitForTimeout(1500); }
+		await faced('b:Moon');
+		await panelTap('close');
+		await ev(()=>window.__horosaXRProbe.closeCard());
+		await ev((d)=>window.__sim.look(d), await ev(()=>window.__horosaXRProbe.dirOf('b:Moon')));
+		await rest();
+		await frames(20);
+		await snap('eclipse-lunar');
+		await ev(()=>window.__sim.look(null));
+		return { picked: `${hit.label} ${hit.sub}`, state: st };
+	});
+	await check('流星雨:点一场,跳到天黑后辐射点最高时、转向辐射点,流星真的从那儿划出来', async ()=>{
+		await panelTap('tab:events');
+		await panelTap('evcat:meteors');
+		let hit = null;
+		for(let k = 0; k < 6 && !hit; k += 1){
+			let p = await panel();
+			for(let i = 0; i < 40 && !p.buttons.some((b)=>/^event:/.test(b.id)); i += 1){ await page.waitForTimeout(500); p = await panel(); }
+			hit = p.buttons.find((b)=>/^event:/.test(b.id) && b.label === '双子座流星雨' && /每小时约/.test(b.sub));
+			if(!hit){ await panelTap('event-ahead'); await page.waitForTimeout(800); }
+		}
+		must(hit, '翻了六页没有双子座流星雨');
+		await snap('events-meteors');
+		await panelTap(hit.id);
+		await page.waitForFunction(()=>window.__horosaXRProbe.meteors().marked, null, { timeout: 20000 });
+		await rest();
+		const note = (await panel()).notes[0];
+		must(/^辐射点在.+高 \d+°;画面放快 \d+ 倍$/.test(note), `说明不对:${note}`);
+		await snap('meteor-note');
+		await panelTap('close');
+		await ev(()=>window.__sim.look({ x: 0, y: 0.8, z: -0.6 }));
+		const seen = await ev(()=>new Promise((res)=>{
+			const s = window.__xrdevice.activeSession;
+			const t0 = performance.now();
+			const out = { off: 0, live: 0 };
+			const step = ()=>{
+				const m = window.__horosaXRProbe.meteors();
+				if(m.live){ out.live += 1; out.off = Math.max(out.off, m.off); }
+				out.made = m.made;
+				if(performance.now() - t0 > 20000){ res(out); }else{ s.requestAnimationFrame(step); }
+			};
+			s.requestAnimationFrame(step);
+		}));
+		must(seen.made >= 2, `二十秒只划了 ${seen.made} 颗`);
+		must(seen.off < 0.3, `有一颗不是从辐射点来的,差 ${seen.off.toFixed(2)}°`);
+		await page.waitForFunction(()=>window.__horosaXRProbe.meteors().live > 0, null, { timeout: 60000 });
+		await frames(8);
+		await snap('meteor');
+		await ev(()=>window.__sim.look(null));
+		return { picked: `${hit.label} ${hit.sub}`, note, ...seen, off: +seen.off.toFixed(3) };
+	});
+	await check('600 倍播放:一秒走十分钟左右;停得下来', async ()=>{
+		await panelTap('tab:time');
+		must((await panel()).buttons.some((b)=>b.id === 'play:600'), `没有 600 倍:${(await panel()).buttons.map((b)=>b.id).join(' ')}`);
+		await panelTap('play:600');
+		const at = ()=>ev(()=>({ jd: window.__horosaXRProbe.read().jd, t: performance.now() }));
+		await page.waitForTimeout(600);
+		const a = await at();
+		await page.waitForTimeout(3000);
+		const b = await at();
+		await panelTap('play:0');
+		const rate = (b.jd - a.jd) * 86400000 / (b.t - a.t);
+		await page.waitForTimeout(600);
+		const c = await at();
+		await page.waitForTimeout(600);
+		const d = await at();
+		await snap('play-600');
+		must(rate > 480 && rate < 720, `实际 ${rate.toFixed(0)} 倍`);
+		must(Math.abs(d.jd - c.jd) < 1e-6, '停不下来');
+		return { rate: Math.round(rate) };
+	});
+	await check('观测地:北极、赤道、南北对换、回命盘地点;北极星在北极差不多在头顶', async ()=>{
+		await panelTap('tab:view');
+		await snap('places');
+		await panelTap('place:np');
+		await page.waitForTimeout(3000);
+		must((await panel()).buttons.find((b)=>b.id === 'place:np').active, '北极没亮');
+		await panelTap('tab:find');
+		await panelTap('findcat:stars');
+		const pol = (await panel()).buttons.find((b)=>/北极星/.test(b.label));
+		must(pol, '没有北极星');
+		await panelTap(pol.id);
+		const note = (await panel()).notes[0];
+		const alt = Number((note.match(/高 (\d+)°/) || [])[1]);
+		must(alt >= 88, `在北极看北极星高 ${alt}°:${note}`);
+		await panelTap('tab:view');
+		await panelTap('place:home');
+		await page.waitForTimeout(2000);
+		must((await panel()).buttons.find((b)=>b.id === 'place:home').active, '没回到命盘地点');
+		return { note };
+	});
+	await check('英文:找星、天象两页全是英文', async ()=>{
+		await panelTap('tab:more');
+		await panelTap('lang:en');
+		await page.waitForTimeout(1500);
+		const out = {};
+		for(const tab of ['find', 'events', 'view']){
+			await panelTap(`tab:${tab}`);
+			await page.waitForTimeout(1500);
+			const p = await panel();
+			const cn = p.buttons.filter((b)=>/[㐀-鿿]/.test(`${b.label}${b.sub}`)).concat(p.notes.filter((n)=>/[㐀-鿿]/.test(n)));
+			must(!cn.length, `${tab} 页还有中文:${JSON.stringify(cn).slice(0, 200)}`);
+			out[tab] = p.buttons.length;
+			await snap(`en-${tab}`);
+		}
+		// 信息卡:日月行星与亮星各开一张,逐行没有中文
+		await panelTap('tab:find');
+		for(const cat of ['bodies', 'stars', 'east']){
+			await panelTap(`findcat:${cat}`);
+			const first = (await panel()).buttons.find((b)=>/^find:/.test(b.id) && !b.dim);
+			if(!first){ continue; }
+			await panelTap(first.id);
+			await page.waitForTimeout(500);
+			const c = await ev(()=>window.__horosaXRProbe.card());
+			const left = [c.title, ...c.rows].filter((t)=>/[㐀-鿿]/.test(t));
+			must(c.rows.length > 5, `${first.label} 的信息卡只有 ${c.rows.length} 行`);
+			must(!left.length, `${first.label} 的信息卡还有中文:${left.join(' | ').slice(0, 300)}`);
+			out[`card-${cat}`] = c.title;
+			await snap(`en-card-${cat}`);
+		}
+		await panelTap('tab:more');
+		await panelTap('lang:zh');
+		await page.waitForTimeout(1500);
+		await panelTap('close');
+		await rest();
+		return out;
+	});
+}
+
 async function planetarium(){
 	await enter('天文馆', 'babylon');
 	await snap('planetarium-entered');
@@ -589,6 +1063,28 @@ async function planetarium(){
 		return { view: r.view, hintPage: r.hintPage };
 	});
 	await common('planetarium');
+	await check('天文馆:开着一颗星的信息卡再指向另一颗,名牌写两颗相距几度(与实际角距对得上)', async ()=>{
+		const { star, sc } = await selectStar();
+		const deg = (a, b)=>Math.acos(Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z))) * 180 / Math.PI;
+		const others = sc.hits.filter((h)=>h.key !== star.key && h.dir && deg(h.dir, star.dir) > 12 && deg(h.dir, star.dir) < 60);
+		for(const other of others.slice(0, 6)){
+			const at = await ev((key)=>window.__horosaXRProbe.posOf(key), other.key);
+			await ev(([d, at])=>window.__sim.place('right', d, at ? { at } : {}), [other.dir, at]);
+			await frames(8);
+			const tag = await ev(()=>window.__horosaXRProbe.tag());
+			const r = await read();
+			if(r.hover !== other.key){ continue; }   // 被信息卡挡住的换一颗
+			const m = JSON.stringify(tag).match(/距[^"]*?([\d.]+)°/);
+			must(m, `名牌上没写相距几度:${JSON.stringify(tag)}`);
+			const real = await ev(([a, b])=>{ const p = window.__horosaXRProbe.dirOf(a); const q = window.__horosaXRProbe.dirOf(b); return Math.acos(p.x * q.x + p.y * q.y + p.z * q.z) * 180 / Math.PI; }, [star.key, other.key]);
+			must(Math.abs(Number(m[1]) - real) < 0.6, `写的 ${m[1]}°,实际 ${real.toFixed(1)}°`);
+			await snap('planetarium-apart');
+			await ev(()=>window.__horosaXRProbe.closeCard());
+			await rest();
+			return { from: star.key, to: other.key, tag: m[0], real: +real.toFixed(2) };
+		}
+		throw new Error(`附近 ${others.length} 颗都指不中`);
+	});
 
 	// 太阳 / 月亮:找在地平线上的那个
 	const sc = await ev(()=>window.__sim.scan({ yaw: [-180, 180], pitch: [2, 88], step: 2.5 }));
@@ -611,8 +1107,22 @@ async function planetarium(){
 			must(/抓住/.test(g.banner), `提示板没说抓住:${g.banner}`);
 			await snap('planetarium-grabbed');
 			const dir0 = await ev((key)=>window.__horosaXRProbe.dirOf(key), body.key);
+			// 太阳沿它一天走的路(左右)拖;月亮沿黄道拖:朝黄道上另一颗隔得够远的行星那边
+			const swing = Math.min(80, 25 / Math.max(0.05, Math.hypot(dir0.x, dir0.z)));   // 越靠近头顶,同样的方位角在天上越短
+			const along = body === sun ? null : await ev((d0)=>{
+				const apart = (a, b)=>Math.acos(Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z))) * 180 / Math.PI;
+				return ['Jupiter', 'Saturn', 'Mars', 'Venus', 'Neptune'].map((id)=>window.__horosaXRProbe.dirOf(`b:${id}`)).find((d)=>d && apart(d, d0) > 32 && apart(d, d0) < 150) || null;
+			}, dir0);
+			const step = (k)=>{
+				if(!along){ return null; }
+				const c = dir0.x * along.x + dir0.y * along.y + dir0.z * along.z;
+				const th = Math.acos(c);
+				const a = 30 * Math.PI / 180 * k;
+				const [p, q] = [Math.sin(th - a) / Math.sin(th), Math.sin(a) / Math.sin(th)];
+				return { x: dir0.x * p + along.x * q, y: dir0.y * p + along.y * q, z: dir0.z * p + along.z * q };
+			};
 			for(let i = 1; i <= 20; i += 1){
-				await ev(([d, k])=>window.__sim.place('right', window.__sim.yawDir(d, -25 * k)), [dir0, i / 20]);
+				await ev(([d, k, at])=>window.__sim.place('right', at || window.__sim.yawDir(d, -k)), [dir0, swing * i / 20, step(i / 20)]);
 				await frames(1);
 			}
 			const live = await until((r)=>r.clock && r.clock.live && r.clock.amount, 3000, '拖动生效');
@@ -715,6 +1225,12 @@ async function planetarium(){
 		await rest();
 		return { mansion: name, notes: s.filter((x)=>x.startsWith('note:')).length };
 	});
+	await leave();
+}
+
+async function guideRun(){
+	await enter('天文馆', 'babylon');
+	await guide();
 	await leave();
 }
 
@@ -834,10 +1350,86 @@ async function pdsphere(){
 	await leave();
 }
 
+// 一种状态量 ms 毫秒:每帧主线程毫秒数、出帧数、自身耗时最多的函数
+const cost = async (label, ms = 4000)=>{
+	const cdp = await context.newCDPSession(page);
+	await cdp.send('Performance.enable');
+	await cdp.send('Profiler.enable');
+	await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
+	const read1 = async ()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m)=>[m.name, m.value]));
+	await ev(()=>{ const s = window.__xrdevice.activeSession; window.__cost = { n: 0, on: true, gaps: [], last: 0, d0: { ...window.__draws } }; const f = (t)=>{ const c = window.__cost; if(!c.on){ return; } c.n += 1; if(c.last){ c.gaps.push(t - c.last); } c.last = t; s.requestAnimationFrame(f); }; s.requestAnimationFrame(f); });
+	const a = await read1();
+	await cdp.send('Profiler.start');
+	await page.waitForTimeout(ms);
+	const { profile } = await cdp.send('Profiler.stop');
+	const b = await read1();
+	const { n, gaps, d0, d1 } = await ev(()=>{ window.__cost.on = false; return { ...window.__cost, d1: { ...window.__draws } }; });
+	const self = new Map();
+	const byId = new Map(profile.nodes.map((x)=>[x.id, x]));
+	profile.samples.forEach((id, i)=>{
+		const f = byId.get(id).callFrame;
+		const k = `${f.functionName || '(匿名)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}:${f.columnNumber + 1}`;
+		self.set(k, (self.get(k) || 0) + profile.timeDeltas[i] / 1000);
+	});
+	const per = (x)=>+(x * 1000 / n).toFixed(2);
+	gaps.sort((x, y)=>x - y);
+	const row = {
+		label, frames: n, draws: Math.round((d1.n - d0.n) / n), verts: Math.round((d1.v - d0.v) / n), busy: per(b.TaskDuration - a.TaskDuration), script: per(b.ScriptDuration - a.ScriptDuration),
+		p95: +(gaps[Math.floor(gaps.length * 0.95)] || 0).toFixed(1), heapMB: +(b.JSHeapUsedSize / 1e6).toFixed(0),
+		top: [...self].filter(([k])=>!/^\((idle|program|root)\)/.test(k)).sort((x, y)=>y[1] - x[1]).slice(0, 25).map(([k, v])=>[k, +(v / n).toFixed(3)]),
+	};
+	await cdp.detach();
+	report.profile = [...(report.profile || []), row];
+	console.log(`${label}:每帧 ${row.busy} ms(脚本 ${row.script}),绘制 ${row.draws} 次 / ${(row.verts / 1000).toFixed(0)}k 顶点(两眼合计),${n} 帧 / ${ms / 1000} 秒,95% 帧距 ${row.p95} ms,堆 ${row.heapMB} MB`);
+	row.top.slice(0, 12).forEach(([k, v])=>console.log(`    ${v.toFixed(3)}  ${k}`));
+};
+async function profileRun(){
+	await enter('天文馆', 'babylon');
+	await cost('天文馆 · 静看');
+	await panelTap('tab:time');
+	await panelTap('play:600');
+	await panelTap('close');
+	await cost('天文馆 · 600 倍播放');
+	await panelTap('play:0');
+	await panelTap('tab:events');
+	await page.waitForTimeout(2500);
+	await cost('天文馆 · 天象页开着');
+	await panelTap('tab:find');
+	await cost('天文馆 · 找星页开着');
+	await panelTap('tab:show');
+	await panelTap('toggle:xingguan');
+	await panelTap('close');
+	await page.waitForTimeout(6000);
+	await cost('天文馆 · 星官全开');
+	await panelTap('tab:time');
+	await panelTap('play:3600');
+	await panelTap('close');
+	await cost('天文馆 · 星官全开 + 3600 倍');
+	await panelTap('play:0');
+	await leave();
+	await enter('3D 星盘', 'three');
+	await cost('3D 星盘 · 静看');
+	await selectStar();
+	await cost('3D 星盘 · 开着信息卡');
+	await leave();
+	await enter('主限法天球', 'three');
+	await cost('主限法天球 · 播放中');
+	await leave();
+}
+
 let fatal = null;
 try{
 	await boot();
+	if(only === 'profile'){ await profileRun(); }
+	if(only === 'probe'){
+		await enter(process.env.PROBE_MODULE || '天文馆', process.env.PROBE_MODULE ? 'three' : 'babylon');
+		for(const part of fs.readFileSync(process.env.PROBE_JS, 'utf8').split('//---SHOT')){
+			console.log(JSON.stringify(await page.evaluate(part)));
+			await snap('shot');
+		}
+	}
 	if(!only || only === 'planetarium'){ await planetarium(); }
+	if(!only || only === 'guide'){ await guideRun(); }
 	if(!only || only === 'chart3d'){ await chart3d(); }
 	if(!only || only === 'pdsphere'){ await pdsphere(); }
 }catch(e){
@@ -852,4 +1444,4 @@ const bad = report.checks.filter((c)=>!c.ok);
 console.log(`\n${report.checks.length - bad.length} / ${report.checks.length} 通过${report.skipped.length ? `;跳过:${report.skipped.join(';')}` : ''}${errors.length ? `;控制台错误 ${errors.length} 条(算不过,见 report.json)` : ''}`);
 await browser.close();
 // 一项没跑、有一项不过、中途出错、页面报错(帧循环里抛异常也算):都不算过
-process.exit(bad.length || fatal || errors.length || !report.checks.length ? 1 : 0);
+process.exit(bad.length || fatal || errors.length || (only !== 'profile' && !report.checks.length) ? 1 : 0);

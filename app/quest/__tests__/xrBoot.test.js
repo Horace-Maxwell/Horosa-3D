@@ -104,7 +104,7 @@ test('加载画面:按头的位姿画两只眼、牌上有字;交接后等新图
 	expect(p.frames).toBe(2);
 	expect(G.calls.filter((c)=>c[0] === 'drawArrays').length).toBe(2 * 2 * 3);
 	expect(ctx2d.texts).toEqual(expect.arrayContaining(['星阙 3D', '正在载入…']));
-	expect(ctx2d.texts.join('')).toContain('60 MB');
+	expect(ctx2d.texts.join('')).toContain('30 MB');
 	p.release();
 	tick(48);
 	expect(s.rafs).toHaveLength(1);       // 还是自己的图层:接着画
@@ -305,3 +305,18 @@ test('只是要用户点一下(普通网页):不去惊动别的窗口,试几次�
 	expect(requestSession).toHaveBeenCalledTimes(6);
 	expect(said).toEqual([]);
 }, 10000);
+
+test('一解析到就把计算引擎线程起好;应用接手前它报的消息先记着', ()=>{
+	const made = [];
+	class W{ constructor(url, opts){ this.url = `${url}`; this.opts = opts; made.push(this); } }
+	const win = { location: { search: '' }, matchMedia: ()=>({ matches: false }), localStorage: { getItem: ()=>null }, navigator: {}, addEventListener(){}, Worker: W, URL, document: { baseURI: 'https://x.test/app/', addEventListener(){} } };
+	// eslint-disable-next-line no-new-func
+	new Function('window', SRC)(win);
+	expect(made).toHaveLength(1);
+	expect(made[0].url).toBe('https://x.test/app/engine/worker.mjs');
+	expect(made[0].opts).toEqual({ type: 'module' });
+	const e = win.HorosaXrBoot.engine;
+	made[0].onmessage({ data: { type: 'ready' } });
+	made[0].onerror({ message: 'x' });
+	expect(e).toMatchObject({ worker: made[0], messages: [{ type: 'ready' }], error: { message: 'x' }, taken: false });
+});

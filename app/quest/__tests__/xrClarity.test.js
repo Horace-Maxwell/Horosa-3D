@@ -100,7 +100,7 @@ describe('地名的英文显示', ()=>{
 	});
 });
 
-describe('审查补的几处', ()=>{
+describe('另外几处', ()=>{
 	const { shiftProfileMonths, placeName } = require('../questProfile');
 	const { skyStepArgs } = require('../questXrBridge');
 	const DateTime = require('../../components/comp/DateTime').default;

@@ -25,6 +25,19 @@ python3 "${HERE}/cases.py" > "${WORK}/cases.json"
 echo "▶ 原生(${NATIVE_PY})"
 ( cd "${WEB}/astropy" && PYTHONPATH="${QUEST}/engine/py:${WEB}/astropy:${WEB}/flatlib-ctrad2:${HERE}" HOROSA_DESKTOP_MONGO_OPTIONAL=1 \
   "${NATIVE_PY}" "${HERE}/run_cases.py" "${WORK}/cases.json" "${WORK}/native.ndjson" native > /dev/null 2>&1 )
-echo "▶ Pyodide(${ENGINE})"
-node "${HERE}/run_wasm.mjs" "${ENGINE}" "${WORK}/cases.json" "${WORK}/pyodide.ndjson"
-python3 "${HERE}/compare.py" "${WORK}/cases.json" "${WORK}/native.ndjson" "${WORK}/pyodide.ndjson"
+# 头显上两条启动路(内存快照 / 逐个导入)各跑一遍,都要对得上原生
+for mode in snapshot plain; do
+  echo "▶ Pyodide(${ENGINE}) · ${mode}"
+  node "${HERE}/run_wasm.mjs" "${ENGINE}" "${WORK}/cases.json" "${WORK}/pyodide-${mode}.ndjson" "${mode}" &
+done
+wait
+for mode in snapshot plain; do
+  [ -s "${WORK}/pyodide-${mode}.ndjson" ] || { echo "${mode} 没跑出结果"; exit 1; }
+  echo "▶ 对拍 · ${mode}"
+  python3 "${HERE}/compare.py" "${WORK}/cases.json" "${WORK}/native.ndjson" "${WORK}/pyodide-${mode}.ndjson"
+done
+# 随包的亮星星表(前端直接读的 stars.json):与原生当场导出的逐项对照,个数、名字一致,数字差不超过 1e-9
+echo "▶ 星表"
+( cd "${WEB}/astropy" && PYTHONPATH="${QUEST}/engine/py:${WEB}/astropy:${WEB}/flatlib-ctrad2" HOROSA_DESKTOP_MONGO_OPTIONAL=1 \
+  "${NATIVE_PY}" -c 'import sys, horosa_engine; open(sys.argv[1], "w", encoding="utf-8").write(horosa_engine.export_stars())' "${WORK}/native-stars.json" > /dev/null 2>&1 )
+python3 "${HERE}/compare_stars.py" "${WORK}/native-stars.json" "${ENGINE}/stars.json"

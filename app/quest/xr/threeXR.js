@@ -28,8 +28,10 @@ import { createCompLayers, compLayersSupported, quadPoseFromMatrix } from './com
 import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
-import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody, hitCard } from './holo';
-import { hudFrame, reticlePose, tagPose, cardPose, tagSide } from './hudLayout';
+import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody, cardStopsToss } from './holo';
+import { threeHands } from './handShape';
+import { STEADY_FRAMES, canSeeRoom, roomSteady, roomVeil } from './roomView';
+import { hudFrame, reticlePose, tagPose, cardPose, tagSide, cardSide } from './hudLayout';
 import { v3, sub, add, dot, scale as vscale, norm, len as vlen, qmul, qnorm, qyaw, qarc, qslerp, qangle, qlevel, ease, QI } from './vecMath';
 import { createLegibility } from './legible3';
 import { watchChartScript } from '../../utils/chartDrawGuard';
@@ -172,42 +174,52 @@ function reticle(){
 	return m;
 }
 
-// 手势追踪时的手:每个关节一个小亮点(不联网、不需要灯光;放下手柄改用手时看得见自己的手)
-function handDots(){
+// 手势追踪时的手:每个关节一个小亮点(不联网、不需要灯光;放下手柄改用手时看得见自己的手)。
+// 一只手 25 个点合成一次绘制(每点一个网格的话两手两眼每帧一百次,占 3D 星盘绘制的四成)。
+const HAND_JOINTS = 25;
+export function handDots(){
 	const geo = new THREE.SphereGeometry(1, 10, 8);
 	// 手伸到面板前面时关节点要画在面板之上(面板关了深度测试、排在后画)
 	const mat = new THREE.MeshBasicMaterial({ color: 0xefe4d2, transparent: true, opacity: 0.7, depthTest: false });
-	const added = [];
+	const made = new Map();   // 手 → 这只手的点
+	let m = null;
+	let k = null;
 	return {
 		update(hand){
 			const joints = hand && hand.joints;
 			if(!joints){
 				return;
 			}
-			Object.keys(joints).forEach((name)=>{
+			let dots = made.get(hand);
+			if(!dots){
+				dots = new THREE.InstancedMesh(geo, mat, HAND_JOINTS);
+				dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+				dots.renderOrder = 10002;
+				dots.frustumCulled = false;   // 点随手走,包围球按第一帧算会误剔
+				hand.add(dots);
+				made.set(hand, dots);
+				m = m || new THREE.Matrix4();
+				k = k || new THREE.Vector3();
+			}
+			let n = 0;
+			for(const name in joints){
 				const j = joints[name];
-				if(!j){
-					return;
-				}
-				if(!j.userData.questDot){
-					const dot = new THREE.Mesh(geo, mat);
-					dot.renderOrder = 10002;
-					j.add(dot);
-					j.userData.questDot = dot;
-					added.push(j);
+				if(!j || !j.visible || n >= HAND_JOINTS){
+					continue;   // 这一帧没追到的关节不画
 				}
 				const r = Number(j.jointRadius) > 0 ? j.jointRadius : 0.008;
-				j.userData.questDot.scale.setScalar(Math.max(0.0035, r * 0.75));
-			});
+				dots.setMatrixAt(n, m.copy(j.matrix).scale(k.setScalar(Math.max(0.0035, r * 0.75))));
+				n += 1;
+			}
+			dots.count = n;
+			dots.instanceMatrix.needsUpdate = true;
 		},
 		dispose(){
-			added.forEach((j)=>{
-				if(j.userData.questDot){
-					j.remove(j.userData.questDot);
-					delete j.userData.questDot;
-				}
+			made.forEach((dots, hand)=>{
+				hand.remove(dots);
+				dots.dispose();
 			});
-			added.length = 0;
+			made.clear();
 			geo.dispose();
 			mat.dispose();
 		},
@@ -716,6 +728,25 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		const h = headNow();
 		if(h && fadeMesh.position && fadeMesh.position.set){ fadeMesh.position.set(h.x, h.y, h.z); }
 	};
+	// 能透视的会话里 three 的底色总是透明的:先垫一层黑 —— 不看房间 = 全黑,压暗 = 半透,全亮 = 不垫(见 roomView)。
+	// 不走混合、直接写颜色与透明度,排在所有东西之前
+	let backdrop = null;
+	let under = null;
+	if(canSeeRoom(session) && THREE.NoBlending !== undefined){
+		backdrop = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12), new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.BackSide, blending: THREE.NoBlending, depthTest: false, depthWrite: false }));
+		backdrop.renderOrder = -1e6;
+		backdrop.frustumCulled = false;
+		under = new THREE.Scene();      // 单独一层先画:模块自己的场景会缩放、转动
+		under.add(backdrop);
+	}
+	const stepBackdrop = ()=>{
+		if(!backdrop){ return; }
+		const v = roomVeil(session);
+		backdrop.visible = v !== 0;
+		backdrop.material.opacity = v === null ? 1 : v;
+		const h = headNow();
+		if(h){ backdrop.position.set(h.x, h.y, h.z); }
+	};
 	const ctl = createPanelController({
 		app,
 		local: {
@@ -724,6 +755,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				{ id: 'view:reset', label: L('复位', 'Reset'), active: false },
 			],
 			toggles: ()=>[{ id: 'local:ground', label: L('脚下地面', 'Floor'), on: state.ground }, { id: 'local:sound', label: L('手势音效', 'Sounds'), on: soundOn }],
+			session: ()=>session,
 			lens: ()=>lensItems(lensSize),
 			owns: (id)=>id.startsWith('view:') || id.startsWith('local:') || id.startsWith('lens:'),
 			act: (id)=>{
@@ -818,7 +850,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	});
 	const handGroups = [0, 1].map((i)=>(renderer.xr.getHand ? renderer.xr.getHand(i) : null)).filter(Boolean);
 	handGroups.forEach((h)=>overlay.add(h));
-	const dots = handDots();
+	const dots = threeHands(THREE) || handDots();
 	const fx = handFx(overlay);
 	const fxHands = [0, 1].map((i)=>(renderer.xr.getHand ? renderer.xr.getHand(i) : null));
 
@@ -1143,7 +1175,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		scene.matrixAutoUpdate = true;
 		// 地面在真实地板上(local-floor 的 y = 0),中心在人脚下
 		ground.position.set(head.x, 0, head.z);
-		ground.visible = state.ground;
+		ground.visible = state.ground && !(roomVeil(session) !== null);
 	};
 	// 重新居中(长按系统键):参考空间原点挪到人现在的位置,头位要重测、把手与面板跟到新的正前方
 	let refSpace = null;
@@ -1535,14 +1567,9 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			hideHolo(holo.card, holo.leader);
 			return;
 		}
-		// 卡片放在指着它的那只手的另一边(右手指 → 卡在左;射线不穿过卡片,连按两下也点得到星),选中时定一次
-		if(holo.sideKey !== sel.key){
-			holo.sideKey = sel.key;
-			const o = lastAimOrigin;
-			holo.side = o && dot(sub(o, h), f.right) > 0 ? -1 : 1;
-		}
+		cardSide(holo, sel.key, f, ()=>lastAimOrigin);
 		if(!cardAimed || !holo.card.visible){
-			const cp = cardPose(f, CARD_M, holo.cardRatio, { side: holo.side });
+			const cp = cardPose(f, CARD_M, holo.cardRatio, { side: holo.side, over: ctl.open && panelMesh ? { center: panelMesh.position, width: PANEL_M.width, height: PANEL_M.height } : null });
 			showPlane(holo.card, cp.pos, cp.k, cp.k * holo.cardRatio, h);
 			holo.cardPose = cp;
 		}
@@ -1697,6 +1724,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		});
 		handGroups.forEach((h)=>{ if(h.parent){ h.parent.remove(h); } });
 		dots.dispose();
+		disposeMesh(backdrop);
 		// 合成层:只释放图层(换模块时会话管家已换上加载画面的图层),板换回原材质,挖洞材质释放
 		if(comp){ comp.dispose(); comp = null; }
 		quadPlanes.forEach(({ mesh })=>{
@@ -1957,6 +1985,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			}
 		}
 		frames += 1;
+		if(frames === STEADY_FRAMES){ roomSteady(); }
 		// 捧在面前时人走进球里:换成站在球心。量到球「应在」的位置(本帧 place 之前 scene 还停在上一帧:
 		// 刚按 A 换过来的那一帧它还在头上,按它量会当场判成走进去、立刻弹回站在球心)
 		if(state.view === VIEW_ORB && headMeasured && !state.blend){
@@ -1989,6 +2018,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				legible = null;   // 某个模块的线对不上:放弃加粗,不影响沉浸
 			}
 		}
+		stepBackdrop();
 		handGroups.forEach((h)=>dots.update(h));
 		stepPluck(xrFrame, dt);
 		stepStrum(dt);
@@ -2043,7 +2073,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				cardHit = hit;
 			}
 			const onUiBtn = hit && (hit.target === 'card'
-				? !!(ins && hit.uv && hitCard(ins.layout, cardUv(hit.uv).u, cardUv(hit.uv).v))   // 卡片按 cardHoverAt 同一套坐标
+				? !!(ins && hit.uv && cardStopsToss(ins.layout, cardUv(hit.uv).u, cardUv(hit.uv).v))   // 卡片按 cardHoverAt 同一套坐标
 				: onButton(hit));
 			if(c.userData.src && onUiBtn){
 				uiHands.add(c.userData.src);   // 指在按钮上(卡片上空白处不算:往外抛时射线常从卡片上扫过)
@@ -2105,6 +2135,10 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 		syncComp(xrFrame);
 		renderer.autoClear = true;
+		if(under && backdrop.visible){
+			renderer.render(under, camera);
+			renderer.autoClear = false;
+		}
 		renderer.render(scene, camera);
 		renderer.autoClear = false;
 		renderer.render(overlay, camera);

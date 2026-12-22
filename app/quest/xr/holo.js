@@ -257,6 +257,12 @@ export function hitCard(layout, u, v){
 	return layout.buttons.find((b)=>!b.off && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;   // 翻到头的翻页键点不动
 }
 
+// 拿着星的手指在这个按钮上:是伸手去点它,不当往外抛。「放回天上」除外 —— 它占卡片顶上一整行,往外抛时射线正好扫过,而两者本就是同一个意思
+export function cardStopsToss(layout, u, v){
+	const b = hitCard(layout, u, v);
+	return !!b && b.id !== 'card:return';
+}
+
 // 落在卡片有内容的那一截(下面透明的部分不算,射线穿过去照样能点天空)
 export function onCardBody(layout, v){
 	return !!layout && Number.isFinite(v) && (1 - v) * CARD_H <= layout.height;

@@ -7,6 +7,8 @@ import { geoPairToRecordFields } from '../utils/aiTools/normalize/geoCompass';
 import { resolveZone } from '../utils/aiTools/normalize/zone';
 import { parseDateParts, formatSignedDate, civilDateStrOfMs, civilShiftDateTimeStr } from '../utils/dateStrSafe';
 import { civilYmdExists } from '../utils/civilCalendar';
+import { safeLocalStorageGet, safeLocalStorageSet } from '../utils/safeStorage';
+import './questStorageKeys';
 import CITIES from '../data/cities.json';   // 内置小城市库(地名解析本就静态引入它):给旧存档补英文地名
 import { L } from './questI18n';
 
@@ -80,29 +82,55 @@ export function nowProfile(now = new Date(), place = DEFAULT_PLACE, zone = null)
 	return { id: 'now', name: L('此刻', 'Now'), ...clockIn(z, now), zone: z, zoneAuto: true, place: rec };
 }
 
-// 头显所在城市的「此刻」:按系统时区名(如 Asia/Shanghai、America/New_York)在内置城市库里找同名城市,
-// 且该城市此刻的时区与系统一致才采用;找不到就退回北京(时间随之换成北京钟面)。
-export async function deviceNowProfile(now = new Date(), tzName = null){
-	let tz = tzName;
-	if(!tz){
-		try{
-			tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-		}catch(e){
-			tz = null;
-		}
+export function systemZoneName(){
+	try{
+		return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+	}catch(e){
+		return null;
 	}
+}
+
+// 头显所在的城市:按系统时区名(如 Asia/Shanghai、America/New_York)在内置城市库里找同名城市,
+// 且该城市此刻的时区与系统一致才采用;找不到给 null
+async function deviceCity(now, tz){
 	const city = tz && tz.indexOf('/') > 0 ? tz.split('/').pop().replace(/_/g, ' ') : null;
-	if(city){
-		const here = zoneOfDate(now);
-		try{
-			const list = await searchPlaces(city, { date: clockIn(here, now).date, limit: 5 });
-			const hit = list.find((c)=>c.zone === here);
-			if(hit){
-				return nowProfile(now, hit, here);
-			}
-		}catch(e){ /* 查不到就用缺省地点 */ }
+	if(!city){
+		return null;
 	}
-	return nowProfile(now);
+	const here = zoneOfDate(now);
+	try{
+		const list = await searchPlaces(city, { date: clockIn(here, now).date, limit: 5 });
+		return list.find((c)=>c.zone === here) || null;
+	}catch(e){
+		return null;
+	}
+}
+
+// 找到过的城市记着(键 questStorageKeys):查城市要把四兆的城市库整个载进来,每次开机都查一遍不值得。
+// 换了时区名、或那座城市此刻的时区已和系统对不上(夏令时改制之类),就当没记过
+export const HOME_KEY = 'horosa.quest.home.v1';
+export function homeNowProfile(now = new Date(), tz = systemZoneName()){
+	let memo = null;
+	try{ memo = JSON.parse(safeLocalStorageGet(HOME_KEY) || 'null'); }catch(e){ /* 坏的当没有 */ }
+	const place = memo && memo.tz === tz && placeRecord(memo.place || {});
+	const here = zoneOfDate(now);
+	return place && zoneForPlace(place, clockIn(here, now).date) === here ? nowProfile(now, memo.place, here) : null;
+}
+
+// 头显所在城市的「此刻」;不知道在哪座城市就退回北京(时间随之换成北京钟面)
+export async function deviceNowProfile(now = new Date(), tzName = null){
+	const tz = tzName || systemZoneName();
+	const known = homeNowProfile(now, tz);
+	if(known){
+		return known;
+	}
+	const hit = await deviceCity(now, tz);
+	if(!hit){
+		return nowProfile(now);
+	}
+	const { name, en, region, gpsLat, gpsLon } = hit;
+	safeLocalStorageSet(HOME_KEY, JSON.stringify({ tz, place: { name, en, region, gpsLat, gpsLon } }));
+	return nowProfile(now, hit, zoneOfDate(now));
 }
 
 // 1582 年及以前按儒略历(四年一闰),以后按格里历 —— 与计算服务的历法换算同一分界

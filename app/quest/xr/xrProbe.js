@@ -37,7 +37,7 @@ export function attachProbe(probe, { engine, read, adapter, toWorldRay, toRefPos
 	};
 	// 这个目标此刻在参考空间的位置(星会随播放、转向挪动:用时再取);手离头几十厘米,近处的(3D 星盘)要从手上瞄
 	probe.posOf = (key)=>{
-		const t = seen.get(key);
+		const t = seen.get(key) || (extra.targetOf ? extra.targetOf(key) : null);
 		const w = t && adapter && adapter.position ? adapter.position(t) : null;
 		return w ? toRefPos(w) : null;
 	};
@@ -83,6 +83,8 @@ export function cardProbe(ins){
 	return {
 		key: ins.selected ? ins.selected.key : null,
 		held: !!ins.held,
+		rows: ins.card && ins.card.rows ? ins.card.rows.map((r)=>`${r[0]}:${r[1]}`) : [],
+		title: ins.card ? ins.card.title : '',
 		buttons: lay.buttons.map((b)=>b.id),
 		overflow: !!lay.overflow,
 		list: ls ? {

@@ -8,7 +8,9 @@ import { pathToFileURL } from 'node:url';
 const [pwDir, exe, url, outDir, w = '2000', h = '1070'] = process.argv.slice(2);
 fs.mkdirSync(outDir, { recursive: true });
 const { chromium } = await import(pathToFileURL(path.join(pwDir, 'node_modules/playwright-core/index.mjs')).href);
-const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+// 显卡:缺省用本机显卡;XR_SIM_GL=swiftshader 用软件渲染(很慢,机器忙时截一张图就要半分钟)
+const GL = process.env.XR_SIM_GL === 'swiftshader' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'];
+const browser = await chromium.launch({ executablePath: exe, headless: true, args: GL });
 const context = await browser.newContext({ viewport: { width: Number(w), height: Number(h) } });
 const page = await context.newPage();
 // 界面缺省英文;下面按中文按钮名找模块,先把界面语言存成中文(questI18n.js 的 LANG_KEY)
@@ -16,6 +18,9 @@ await page.addInitScript(()=>{ try{ localStorage.setItem('horosa.quest.lang.v1',
 const errors = [];
 page.on('console', (m)=>{ if(m.type() === 'error'){ errors.push(m.text().slice(0, 300)); } });
 page.on('pageerror', (e)=>errors.push(`pageerror: ${e.message.slice(0, 300)}`));
+// 头显版承诺不联网:除本站以外的请求一条都不许有
+const own = new URL(url).origin;
+page.on('request', (r)=>{ if(/^(https?|wss?):/.test(r.url()) && new URL(r.url()).origin !== own){ errors.push(`站外请求:${r.url().slice(0, 200)}`); } });
 const report = { steps: [] };
 const t0 = Date.now();
 const step = async (name, fn)=>{
@@ -91,6 +96,7 @@ try{
   });
 }catch(e){
   failed = true;
+  report.failure = `${(e && e.message) || e}`.slice(0, 600);
 }
 report.errors = errors;
 report.totalMs = Date.now() - t0;

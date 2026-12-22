@@ -65,7 +65,7 @@ const TERMS = {
 	'星等': 'Magnitude', '光谱/色温': 'Spectrum / temp.', '黄经速度': 'Speed in longitude', '月相': 'Moon phase',
 	'所属宿': 'Lunar mansion', '距星': 'Determinative star', '占星星座': 'Sign', '说明': 'Notes',
 	'时角': 'Hour angle', '本地恒星时': 'Local sidereal time', '真/视高度': 'True / apparent alt.',
-	'升/中天/落(估算)': 'Rise / transit / set (est.)', '升': 'Rise', '中天': 'Transit', '落': 'Set',
+	'升/中天/落(估算)': 'Rise / transit / set (est.)', '升起时刻': 'Rises at', '过中天时刻': 'Highest at', '落下时刻': 'Sets at', '升': 'Rise', '中天': 'Transit', '落': 'Set',
 	'赤经 / 赤纬': 'RA / Dec', '黄经 / 黄纬': 'Ecl. lon / lat', '方位 / 高度': 'Azimuth / altitude',
 	'真地平纬度': 'True altitude', '视地平纬度': 'Apparent altitude', '地平经度': 'Azimuth', '距离': 'Distance',
 	'黄经': 'Ecl. lon', '黄纬': 'Ecl. lat', '赤经': 'RA', '赤纬': 'Dec', '高度': 'Alt', '方位': 'Az',
@@ -203,7 +203,34 @@ export function englishName(id, zhName){
 	if(raw && /^[A-Za-z][A-Za-z0-9 _.'-]*$/.test(raw)){
 		return ID_NAMES[raw] || raw.replace(/_/g, ' ');
 	}
+	if(/^,/.test(raw)){
+		return starCode(raw);   // 没有专名的恒星:写通行的拜耳 / 佛氏编号
+	}
 	return trTerm(zhName || raw, true);
+}
+
+// 二十八宿的英文名:拼音 + 通行译名(「Kang · Neck」)。单有拼音不知何意(危 / 尾 / 胃都是 Wei),单有译名又和天上「Kang range」对不上
+const MANSION_EN = {
+	角: 'Horn', 亢: 'Neck', 氐: 'Root', 房: 'Room', 心: 'Heart', 尾: 'Tail', 箕: 'Basket', 斗: 'Dipper', 牛: 'Ox', 女: 'Girl', 虚: 'Void', 危: 'Rooftop', 室: 'House', 壁: 'Wall',
+	奎: 'Legs', 娄: 'Bond', 胃: 'Stomach', 昴: 'Hairy Head', 毕: 'Net', 觜: 'Beak', 参: 'Three Stars', 井: 'Well', 鬼: 'Ghosts', 柳: 'Willow', 星: 'Star', 张: 'Bow', 翼: 'Wings', 轸: 'Chariot',
+};
+export function mansionName(zh){
+	const ch = `${zh || ''}`.slice(0, 1);
+	return lang === 'zh' || !MANSION_EN[ch] ? `${zh || ''}` : `${TERMS[`${ch}宿`].replace(/ \(.*$/, '')} · ${MANSION_EN[ch]}`;
+}
+
+// 星表里的内部写法 → 通行写法:「,kaVir」→「κ Vir」、「,41Ari」→「41 Ari」、「bsc5-424」→「HR 424」;别的原样
+const GREEK = {
+	al: 'α', be: 'β', ga: 'γ', de: 'δ', ep: 'ε', ze: 'ζ', et: 'η', th: 'θ', io: 'ι', ka: 'κ', la: 'λ', mu: 'μ',
+	nu: 'ν', xi: 'ξ', omi: 'ο', pi: 'π', rh: 'ρ', si: 'σ', ta: 'τ', up: 'υ', ph: 'φ', ch: 'χ', ps: 'ψ', ome: 'ω',
+};
+const RAISED = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+export function starCode(text){
+	const t = `${text === undefined || text === null ? '' : text}`;
+	const m = t.match(/^,?(?:(\d+)|([a-z]{2,3})(?:-(\d))?)([A-Z][A-Za-z]{2})$/);
+	if(m && m[1]){ return `${m[1]} ${m[4]}`; }
+	if(m && GREEK[m[2]]){ return `${GREEK[m[2]]}${m[3] ? RAISED[m[3]] : ''} ${m[4]}`; }
+	return t.replace(/\bbsc5-(\d+)/g, 'HR $1').replace(/^,(M|NGC)(\d+)$/, '$1 $2').replace(/^,(?=\S)/, '');
 }
 
 // 一组 [标签, 值] 行按当前语言换写法

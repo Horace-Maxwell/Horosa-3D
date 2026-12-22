@@ -4,7 +4,7 @@
 //   · 拖动中的预览 = 天文馆播放时用的本地投影(updateProjectedTime,只挪画面、不发请求);松手按单步(stepTime)落定
 // 场景坐标就是 Babylon 世界坐标(天球心在原点;头显那边挪的是人,不挪天)。
 import { skyDirectionFromVector, horizontalToEquatorial, equatorialToEcliptic, toSkyVector } from '../../components/planetarium/babylon/skyMath';
-import { projectedEquatorialItem } from '../../components/planetarium/planetariumProjection';
+import { projectedEquatorialItem, riseTransitSet } from '../../components/planetarium/planetariumProjection';
 import { LINE_RADIUS, BODY_RADIUS } from '../../components/planetarium/babylon/constants';
 import { skyStepArgs } from '../questXrBridge';
 
@@ -18,6 +18,7 @@ export function planetariumSky(inst){
 	let restoreTo = null;
 	let restoreSpeed = 0;   // 拖之前在播的那一档:作废时接着播
 	return {
+		bodyRadius: SKY_BODY_RADIUS,
 		// 此刻画面上的时刻与观测点:{ jd, obs, refr };还没投影过返回 null
 		frame(){
 			const r = R();
@@ -26,16 +27,28 @@ export function planetariumSky(inst){
 			}
 			return { jd: Number(r._readoutJd), obs: r._readoutObserver, refr: typeof r.refractionActive === 'function' ? !!r.refractionActive() : true };
 		},
-		// 一颗星(J2000 赤经赤纬)在 f 那一刻的场景位置(半径 radius)与视高度
+		// 一颗星(J2000 赤经赤纬;ofDate = 当日历元的)在 f 那一刻的场景位置(半径 radius)与视高度
 		project(star, f, radius = TRACE_RADIUS){
 			if(!f || !BAB()){
 				return null;
 			}
-			const p = projectedEquatorialItem({ ra: star.ra, decl: star.decl, epoch: 'J2000' }, f.jd, f.obs, f.refr);
+			const p = projectedEquatorialItem({ ra: star.ra, decl: star.decl, ...(star.ofDate ? {} : { epoch: 'J2000' }) }, f.jd, f.obs, f.refr);
 			const v = toSkyVector(p, radius);
 			return { x: v.x, y: v.y, z: v.z, alt: Number(p.altitudeAppa) };
 		},
-		// 场景里的一个方向,按 f 那一刻换成赤经与黄经(度)
+		// 赤经赤纬(当日历元)在 f 那一刻之后:几小时后升起、几小时后最高、最高多少度;never = 在这个纬度升不起来
+		risings(ra, decl, f){
+			const day = 24 / 1.00273791;   // 恒星转一圈
+			const r = riseTransitSet(ra, decl, f.jd, f.obs);
+			const ahead = (jd)=>(((jd - f.jd) * 24) % day + day) % day;
+			return {
+				never: !!r.neverRises,
+				rise: Number.isFinite(r.riseJd) ? ahead(r.riseJd) : null,
+				top: ahead(r.transitJd),
+				topAlt: 90 - Math.abs(Number(f.obs.lat) - decl),
+			};
+		},
+		// 场景里的一个方向,按 f 那一刻换成赤经、赤纬与黄经(度)
 		angles(dir, f){
 			const B = BAB();
 			if(!B || !f || !dir){
@@ -47,7 +60,7 @@ export function planetariumSky(inst){
 				return null;
 			}
 			const ec = equatorialToEcliptic(eq.ra, eq.decl, f.jd);
-			return { ra: eq.ra, lon: ec ? ec.lon : null };
+			return { ra: eq.ra, decl: eq.decl, lon: ec ? ec.lon : null };
 		},
 		clock: {
 			// 开始拖:在播就先停下;返回起点时刻(画面上这一帧)

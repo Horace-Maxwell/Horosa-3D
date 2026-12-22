@@ -12,9 +12,11 @@
 // 桌面版 /chart 另有四项附加内容(农历四柱 / 命度 / 郑氏恒星制二十八宿 / 行星落座释义),
 // 头显版的三个 3D 模块都不读,不补;需要时再补(docs/QUEST_PLAYBOOK.md「与桌面版的差异」)。
 
-// 与服务层常量同值(测试从源码核对)
-export const PD_WIRE_REV = 'pd_method_sync_v29';
-export const RUNTIME_VERSION = '3.16.1-runtime1';
+import { PD_SYNC_REV as PD_WIRE_REV } from '../../utils/primaryDirectionSync';
+
+// 与服务层常量同值(测试从源码核对);主限法协议代次直接用主仓前端那一个
+export { PD_WIRE_REV };
+export const RUNTIME_VERSION = '3.17.0-runtime1';
 export const GUOLAO_LIFE_REV = 'life_cotrans_v5_gumao_custom';
 export const SU28_MODE_ZHENG_SIDEREAL = 4;
 

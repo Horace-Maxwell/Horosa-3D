@@ -467,7 +467,7 @@ describe('与已有手势的衔接', ()=>{
 		expect(ins.show({ key: 'b:Sun' })).toBe('same');
 		expect(ins.locked).toBe(false);
 	});
-	test('第三页提示:天文馆讲摘星、拖太阳与描二十八宿;星盘讲摘星与拨相位线', ()=>{
+	test('第三页提示:天文馆讲摘星、拖太阳与面板上的新去处;星盘讲摘星与拨相位线', ()=>{
 		expect(moreHintText('planetarium')).toMatch(/太阳|Sun/);
 		expect(moreHintText('chart3d')).toMatch(/相位|aspect/i);
 		expect(moreHintText('').length).toBeGreaterThan(0);

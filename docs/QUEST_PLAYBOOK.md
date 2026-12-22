@@ -18,11 +18,11 @@
      └─ request()  ──本地计算通道(utils/localCompute)──►  quest/engine/routes.js
                                                          ├─ javaWire.js   服务层口径(入参整理 / 缺省 / 报错码 / 后处理)
                                                          └─ engineClient  ──postMessage──►  engine/worker.mjs(Web Worker)
-                                                                                             └─ Pyodide + horosa.zip(桌面版 astropy / flatlib 源码 + 精简星历)
+                                                                                             └─ boot.mjs:Pyodide + 引擎包(桌面版 astropy / flatlib 的字节码 + 精简星历)/ 内存快照
 ```
 
-- **零复制计算代码**:引擎入口 `horosa_engine.py` 只是「接口路径 → 桌面版计算服务端点方法」的映射表,原样调用 `WebChartSrv().index` / `PlanetariumSrv().state` / `Chart3DSrv().state` / `PredictSrv().pd3d`。计算服务改了,头显版重新打包即跟上。
-- **服务层(Java)不上头显**:它对这四条接口做的事(取参白名单 / 缺省值 / 公元前日期前缀 / 缺参错误码 / 计算服务报错转码 / `/chart` 回显与经纬度写回)逐条移植在 `javaWire.js`,由 `quest/__tests__/javaWire.test.js` **直接读服务层源码**逐键核对(服务层加键而头显版没跟 = 判红)。服务层另外给 `/chart` 加的农历 / 命度 / 郑氏宿度 / 星座文本,3D 模块不用,不移植。
+- **零复制计算代码**:引擎入口 `horosa_engine.py` 只是「接口路径 → 桌面版计算服务端点方法」的映射表,原样调用 `WebChartSrv().index` / `PlanetariumSrv().state` / `Chart3DSrv().state` / `PredictSrv().pd3d`。计算服务改了,头显版重新打包即跟上。桌面版没有的三条(`/sky/events` 接下来的天象、`/sky/eclipse` 一次食的盘面、`/sky/path` 一颗行星走过的路)写在 `engine/py/sky_events.py`,直接用瑞士星历算。
+- **服务层(Java)不上头显**:它对前四条接口做的事(取参白名单 / 缺省值 / 公元前日期前缀 / 缺参错误码 / 计算服务报错转码 / `/chart` 回显与经纬度写回)逐条移植在 `javaWire.js`,由 `quest/__tests__/javaWire.test.js` **直接读服务层源码**逐键核对(服务层加键而头显版没跟 = 判红)。服务层另外给 `/chart` 加的农历 / 命度 / 郑氏宿度 / 星座文本,3D 模块不用,不移植。
 - **桌面版零介入**:本地计算通道登记表为空时 `request()` 一行判断即走原路(`utils/__tests__/localCompute.test.js` 看守);头显版专属代码全部在本独立仓,主仓的不外投名单仍列着这些路径作防线。
 
 ## 1. 目录
@@ -30,8 +30,8 @@
 | 位置 | 内容 |
 |---|---|
 | `config/quest_release.json` | 头显版版本号、Pyodide 版本、依赖 wheel、源码目录、数据取舍、星历文件(**单一出处**) |
-| `engine/` | `worker.mjs` 引擎线程 · `py/horosa_engine.py` 入口 · `py/cherrypy/` 替身(计算服务只用到 `cherrypy.request.json` 等少数属性)· `build_engine.py` 打包 · `verify/` 对拍验收 · `toolchain/README.md` 运行时与 wheel 来历 + sha256 |
-| `scripts/` | `build_quest.sh` 一键构建 · `assemble_site.py` 组装站点 · `make_icons.py` 图标(取自现有应用图标)· `serve_site.py` 本机预览 · `site_check.mjs` 无头验收 · `quest_cdp.mjs` 头显远程调试 · `store_shots.mjs`(带界面)/ `store_scene_shots.mjs`(商店截图:只拍 3D 场景,头显自带截图只有 1440×1440)/ `make_store_art.py` / `store_assets.sh` 商店素材 · `package_store.sh` 打包前自检 |
+| `engine/` | `worker.mjs` 引擎线程 · `boot.mjs` 起引擎(头显、构建、验收共用)· `precompile.mjs` 构建时编字节码 / 导星表 / 做快照 · `py/horosa_engine.py` 入口 · `py/sky_events.py` 天象与食 · `py/swe_late.py` 快照里的星历库占位 · `py/cherrypy/` 替身(计算服务只用到 `cherrypy.request.json` 等少数属性)· `build_engine.py` 打包 · `verify/` 对拍验收 · `toolchain/` 运行时与依赖的来历(README)、四个 wheel 本体(`wheels/`)、摘要(`SHA256SUMS`,打包时逐个核对)|
+| `scripts/` | `build_quest.sh` 一键构建 · `assemble_site.py` 组装站点 · `make_icons.py` 图标(取自现有应用图标)· `serve_site.py` 本机预览 · `site_check.mjs` 无头验收 · `xr_sim.mjs` 模拟头显 · `boot_bench.mjs` 开机计时 · `make_host_patch.sh` 重做主仓补丁 · `quest_cdp.mjs` 头显远程调试 · `store_shots.mjs`(带界面)/ `store_scene_shots.mjs`(商店截图:只拍 3D 场景,头显自带截图只有 1440×1440)/ `make_store_art.py` / `store_assets.sh` 商店素材 · `package_store.sh` 打包前自检 |
 | `site/` | 离线缓存模板 `sw.template.js` · 隐私政策 `privacy.html` · 图标源图 `icon-source.png` |
 | `store/listing.md` | 商店文案(中英)与后台勾选建议 |
 | `build/` | 构建产物(站点 / 商店素材 / 引擎包 / `horosa-src` 主仓源码展开树;不入库) |
@@ -48,12 +48,15 @@
 ```bash
 # 打包(输出目录即站点里的 engine/;工具链缓存见 engine/toolchain/README.md)
 python3 engine/build_engine.py <输出目录>/engine --web build/horosa-src/Horosa-Web   # 先跑一次 scripts/horosa_src.sh
-# 验收:同一批 126 例(四接口),桌面版内置 Python(原生)对照 引擎包(Node 里的 Pyodide),按「数值等价」合同判定;先跑比较器自检
+# 验收:同一批 156 例(六条接口),桌面版内置 Python(原生)对照 引擎包(Node 里的 Pyodide,快照 / 普通两条起法都跑),按「数值等价」合同判定;先跑比较器自检
 bash engine/verify/verify_engine.sh <输出目录>/engine [工作目录]
 ```
 
-- 引擎包自给自足:验收的 Pyodide 一侧只挂打好的 `horosa.zip`,不挂源码目录。
-- `horosa.zip` 固定时间戳,同一输入两次打包逐字节相同(离线缓存按 `manifest.json` 里的 sha256 判更新)。
+- 引擎目录:`pyodide/` 运行时 · `horosa.pack.gz` 字节码 + 依赖 + 星历库 + 数据 · `snapshot-<摘要>.bin.gz` 内存快照 · `stars.json` 亮星星表 · `manifest.json`。验收只用这个目录,不挂源码。
+- 同一输入两次打包逐字节相同(时间戳写死、文件名排序、散列种子固定;离线缓存按内容判更新)。
+- **开机两条路,结果逐字节相同**:① 快照 = 把「解释器起好、计算模块全部导入完」那一刻的内存直接铺回来,省掉几百个模块的导入;星历库是原生扩展进不了快照,快照里是占位模块,铺回来后换成真的并补做导入期间的调用(`swe_late.py`)。② 普通 = 逐个导入;没有快照、快照和运行时对不上、铺的时候出错都自动走这条。
+- **星表单独走**:八千多颗星固定在 J2000,构建时导成 `stars.json`,`app/quest/engine/starCatalog.js` 读一次全应用共用;天文馆请求给引擎的 `starLimit` 改成 0,引擎只算会动的。取不到星表就照旧让引擎自己带。
+- 新加一条引擎接口:`horosa_engine.py` 的 `_SPEC`、`app/quest/engine/routes.js`、`engine/verify/cases.py` 三处一起(缺用例时打包当场失败)。
 - 星历只带 1200–2999 年(`sepl/semo/seas` 的 `_12/_18/_24` 九个文件):头显版日期选择器的范围就是这段。**加年代必须三类文件一起加**(只加行星文件 → 月亮 / 小行星缺表 → 凯龙等取不到 → 计算服务报 `param error`;12-08 实测踩过)。
 
 ### 2.1 「数值等价」合同(为什么不是逐字节)
@@ -76,7 +79,11 @@ bash engine/verify/verify_engine.sh <输出目录>/engine [工作目录]
 
 ## 3. 前端接线
 
-- `installQuestRoutes(engine)` 登记四条接口并打开**严格模式**:未登记的接口当场失败、绝不联网。
+- `installQuestRoutes(engine)` 登记六条接口并打开**严格模式**:未登记的接口当场失败、绝不联网。直接写 `fetch(服务地址)` 的代码不经过这里:桌面版排盘失败时会先去敲服务地址(线上是外部域名),补丁在 `chartFlow.js` 里挡掉;`site_check.mjs` 看到任何站外请求就判失败。
+- **桌面版开机的那一盘不真算**(`holdCharts`):应用自己开始排盘(`startAppCharts`)之前 `/chart` 一律回空,免得它排在第一片天空前面占着引擎。
+- **第一片天空先算**(`panes/skyFirst.js`):天文馆脚本还在下载时就让引擎把整片天(含全部星)算好,挂载之前放进天文馆自己的缓存,不走桌面版的三步重建。请求内容与天文馆自己发的逐键对照(`skyFirst.test.js`)。
+- **所在城市记着**(`horosa.quest.home.v1`):首次打开按系统时区名在离线城市库里认,认出来就存下;之后开机不再载四兆的城市库。时区变了、或该城市的时区已对不上,就重认。
+- **空替身**(`app/quest/stubs/`,由 `.umirc.quest.js` 换上):桌面版启动流程带进来、头显用不到的模块。`stubs.test.js` 看着:原件还在、别处取用的名字替身都有。查分包里装了什么:`HOROSA_QUEST_STATS=<输出 json>` 再构建。
 - `engineClient`:模块型 Worker;启动阶段 `starting → runtime → packages → source → ready` 上报给界面;第一次调用自动起引擎;调用按 id 配对;调用方放弃的请求立即 AbortError,迟到结果丢弃(引擎单线程,算到一半停不下来);启动失败时排队中的与之后的调用一律失败并给出原因。`routes.js` 记下最近一次计算失败(`lastQuestComputeError`),界面的失败条直接显示它。
 - `request()` 对同参请求有缓存与去重,写测试时每例用不同请求体。
 - **开机桩**(`src/quest/questBoot.js`,由 `.umirc.quest.js` 前置到入口最前、早于 dva 模型启动):桌面版开机会打 `/user/check`、`/common/time`、`/ziwei/rules` 与本机后端身份自检;头显上没有后端,这三条登记成本地桩(无账号 / 本机时钟 / 无规则),身份自检关掉。另外在头显上首次打开时把主限法天球的视角种成「球心」(桌面版默认外视整球;头显与桌面本机存储互不相干,切换后照常记住)。新增开机请求时,`scripts/` 下的无头验收会看见 `127.0.0.1:1xxxx` 的请求 = 漏桩。
@@ -95,15 +102,16 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 ```
 
 - 站点 = 前端产物 − 头显用不到的大目录(名人库 / 相法与风水视觉模型 / 塔罗画 / 风水图 / 中文字体子集)+ 引擎 + 图标 + 许可全文(`licenses/`)+ 隐私政策页(`privacy.html`)+ `manifest.webmanifest` + `sw.js`。
-- **离线缓存**(`site/sw.template.js`):等计算引擎起来才登记(首次打开时它和应用抢着下同一批文件,加载会慢一倍),每批 6 个、`no-cache`(没变的用浏览器刚下过的那份);安装时分批预缓存全部文件;版本 = 全部文件内容的摘要,内容不变版本不变;新版本装好后**等用户点「更新到新版本」**才切换(不打断正在看的盘);同源 GET 才接管;页面导航先找请求的那个文件本身(许可全文、隐私政策是独立页面),缓存里没有的才回 `index.html`(应用路由在 `#` 之后)。许可全文做成声明了 UTF-8 的网页(`licenses/*.html`),免得不带字符集的托管把中文显示成乱码。
-- **无头验收**(`site_check.mjs`):开机 → 三个模块逐个出图 → 命盘查地点并排盘 → 离线缓存就绪 → 断网重载仍能排盘;任何一步失败 exit 1。
+- **离线缓存**(`site/sw.template.js`):等计算引擎起来才登记(首次打开时它和应用抢着下同一批文件,加载会慢一倍),每批 6 个、`no-cache`(没变的用浏览器刚下过的那份);安装时分批预缓存全部文件,每个都核对内容摘要(发布到一半拿到新旧混着的文件时整次不装,下次再来),和上一版相同的直接从旧缓存搬,更新只下变了的几个;版本 = 全部文件内容的摘要,内容不变版本不变;新版本装好后**等用户点「更新到新版本」**才切换(不打断正在看的盘);同源 GET 才接管;页面导航先找请求的那个文件本身(许可全文、隐私政策是独立页面),缓存里没有的才回 `index.html`(应用路由在 `#` 之后)。许可全文做成声明了 UTF-8 的网页(`licenses/*.html`),免得不带字符集的托管把中文显示成乱码。
+- **无头验收**(`site_check.mjs`):开机 → 三个模块逐个出图 → 命盘查地点并排盘 → 离线缓存就绪 → 断网重载仍能排盘;任何一步失败、控制台报错、有站外请求都 exit 1。
+- **开机计时**(`boot_bench.mjs <playwright-core 目录> <chrome-headless-shell> <网址> <输出 json> [热启次数]`):冷启一次、热启几次,记引擎就绪与第一片天空出来的时刻。
 - **头显实测**:`adb reverse tcp:8813 tcp:8813` 后头显浏览器开 `http://localhost:8813/`;`adb forward tcp:9333 localabstract:chrome_devtools_remote` 后用 `scripts/quest_cdp.mjs eval / shot / reload / goto` 远程看页面(头显休眠时不出帧:截图会超时、新开标签打不开,用 `goto` 让已开的标签换地址)。
 
 ## 5. 沉浸模式
 
 **沉浸为先**:头显上一打开就站进天球里;平面界面只是退出来以后的「后台」。
 
-- **启动脚本**(`site/xr-boot.js`,装配站点时内联在 `index.html` 的 `<head>` 最前):按装好的应用打开时,网页一解析到就申请会话,并画「加载画面」(固定在世界里的星空 + 面前一块牌:进度环、当前在做什么、首次打开要下载约 60 MB)。应用脚本与计算引擎(首次要下载几十兆)在后面慢慢来。商店要求启动 4 秒内要有跟着头转的画面、或在头显里有加载提示(VRC.Quest.Performance.3),所以不能等引擎与命盘都好了才申请会话。应用起来后由会话管家 `adopt` 接手(当作停着的会话),第一个模块画好后交给它的引擎 —— 仍然只有一个会话。字与进度由 `xrLoading.js` 随引擎阶段更新;换模块时用同一个加载画面。脚本不依赖任何别的文件,功能清单必须等于 `KEEP_SESSION_INIT`、打开方式的判断必须等于 `launchedAsApp`(`xrBoot.test.js` 卡住)。
+- **启动脚本**(`site/xr-boot.js`,装配站点时内联在 `index.html` 的 `<head>` 最前):按装好的应用打开时,网页一解析到就申请会话,并画「加载画面」(固定在世界里的星空 + 面前一块牌:进度环、当前在做什么、首次打开要下载约 30 MB:Pages 传输时压缩,落到本机约 52 MB)。应用脚本与计算引擎(首次要下载几十兆)在后面慢慢来。商店要求启动 4 秒内要有跟着头转的画面、或在头显里有加载提示(VRC.Quest.Performance.3),所以不能等引擎与命盘都好了才申请会话。应用起来后由会话管家 `adopt` 接手(当作停着的会话),第一个模块画好后交给它的引擎 —— 仍然只有一个会话。字与进度由 `xrLoading.js` 随引擎阶段更新;换模块时用同一个加载画面。脚本不依赖任何别的文件,功能清单必须等于 `KEEP_SESSION_INIT`、打开方式的判断必须等于 `launchedAsApp`(`xrBoot.test.js` 卡住)。
 - **加载途中失败**:人已经在头显里,不能直接结束会话(会把应用关掉)—— 要命盘的模块失败就换到天文馆;天文馆或引擎也起不来,就把原因写在加载画面上留 8 秒,再退出。页面脚本没取到隔 1.5 秒重试两次,还不行由 `PaneBoundary` 接住(不接的话整个应用会被卸掉、会话跟着结束);引擎好了 90 秒还画不出来也按失败处理。
 - **启动**:按装好的应用打开(主屏 / 应用库图标,`display-mode` 为 standalone 或 fullscreen,或地址带 `?xr`)且头显支持时,当前模块一画好就自动进天球(图标那一下算用户点按,Meta 文档允许沉浸式网页应用一加载就请求会话);在浏览器里打开、或自动进入没被允许时,盖一层「进入天球」入口(`XrEntry.js`:三模块选一个,扳机点「进入天球」;「先在平面里看看」或 Esc 收起)。就绪判断走各模块的 `isReady()`,每 300 毫秒查一次,只在入口开着或排着自动进入时查。
 - **站位**:3D 星盘 / 主限法天球(`xr/threeXR.js`)**默认站在球心**(天球放大到半径约 4 米、球心对准头位;头位开场第三帧起取一次实测值,低于 0.5 米的读数先不采信、约 1 秒后仍很低(席地而坐)就照实采信,坐着也正好在球心;第一次测到时把天球正面转到人面前,测到得晚也照样对上;长按系统键重新居中时监听参考空间 `reset`,下一帧起头位重测、球心回到头上、天球正面再对一次),脚下一片半透明暗色地面(真实地板高度、中心在脚下,1 / 2 / 3 米淡金圈),地平以下的天球隔着它照样看得见;A / X 键或面板「视角」切「捧在面前」——球摆在**此刻**头的正前方 1.25 米、低 0.2 米(不是开场时的世界 −Z),放大时球心跟着往外推,球面离脸始终留 0.45 米。摇杆:站在球心时左右一推**分段转 30°**(往右推 = 人往右转一步,与头显上通行的分段转向同向;推过 0.6 触发、回到 0.3 以内才能再转,每步一下轻震;连续转会晕),捧在面前时平滑转;上下推缩放;两手摇杆取推得最远的那一只整根读,不把左手 x 与右手 y 拼起来。面板「复位」= 大小复原、天球正面对着人。系统菜单盖在上面(`visibilityState` 不是 visible)时不读手柄。天文馆(`xr/babylonXR.js`)站在地表观测者的位置(天球球心),脚下是天文馆自己的地面,不跟平面画面的相机走。
@@ -137,7 +145,7 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 - **自动进入时引擎起不来**:会话先停在管家手里,到模块的 `enterXR` 真正返回才算交给模块,之前失败可以退回上一个能用的模块(不能拿 `bindExit` 当准:两个引擎都是先建面板、登记退出,后挂会话)。
 - **旧引擎还在收尾就有人来接会话**:等它收完再交 —— 否则收尾完会给正用着的会话挂上停放超时,四分钟后应用被关掉。
 - **换模块换下的投影层**:新图层表生效后 2 秒内收回池里(销毁并不还内存,见下面「图层的内存收不回来」)。
-- 桌面版的「本地服务未就绪」弹窗在头显版里由 `noServiceDialog.js` 替掉(头显上没有本地服务)。
+- 桌面版的「本地服务未就绪」弹窗在头显版里由 `app/quest/stubs/noServiceDialog.js` 替掉(头显上没有本地服务)。
 
 ### 清晰度与性能(2026-12-10 晚)
 
@@ -210,8 +218,45 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 - **手上是那颗星本身**:适配器的 `figure(target)` 交回天上那个对象 —— 3D 星盘 = 行星字形精灵(`b.obj`)、主限法 = 该点的字形(`entry(pid).dot`)、天文馆 = 天体网格(`bodyMeshes`),星表里的星没有网格就交颜色和星等。three `heldFigures`(`threeXR.js`):克隆对象和材质、关深度、按精灵本身(不算光晕)缩到 7.5 厘米;Babylon `figure()`:`clone` 网格放第 4 组、按包围球缩到 3.5 厘米、慢慢转;星表星的小球按颜色上色、按星等定大小。
 - **放大镜开着时看着星就选**:`stepLensAim`,沿头 + 镜心方向(`lens.dir`)拾取、放宽 `max(0.05, 1/倍数)`(Babylon 0.08 / 1.5),停 0.35 秒选中并响一下;这时手的射线不再指星、捏天空不选星(拿着星的手再捏照样是放回;面板 / 卡片照常能点)。
 - **主限法方向全看得到**:信息卡的名单分页(`holo.paginate`,一页最多 8 条,下面「‹ 1–8 / 61 ›」),每条两行字 + 金色一行完整日期时刻(`sub`),不再截成「…」;点一条就播它;翻页按钮到头置灰、不可点;选中换了回到正在播那条所在的页。
-- 独立审查后补的:放大镜停留选中一次后、或镜心那颗本来就是选中的(手先选的)都不再计时(关掉卡片不会下一帧又弹回来;视线移开再回来才重新计),锁定时不计时(解锁后从头停够才选),镜心在门槛边一两帧拾不到时 0.2 秒内仍算对着它;three 判「指在卡片按钮上」用与 `cardHoverAt` 同一套卡片坐标(`cardUv`),卡片命中不再拿去比面板按钮;镜子收起时清掉镜心目标;天文馆手上的复制品放回就丢、拿着时天上那颗被重载换掉(材质变了 / 网格已释放)就按新的重做(复制品与天上那颗共用材质,整场数据重载会释放它);名单分页始终给「放回」键留位(拿起 / 放回时分页不变);拿着星的手射线**指在卡片 / 面板按钮上**时不判往外抛(伸手去点按钮;只扫过卡片空白处照样算抛 —— 模拟头显里往外抛时射线正好扫过卡片);Babylon 手上大小按本地包围球半径算(原来乘了源网格缩放,缩放非 1 时会错)。
+- 另外补的:放大镜停留选中一次后、或镜心那颗本来就是选中的(手先选的)都不再计时(关掉卡片不会下一帧又弹回来;视线移开再回来才重新计),锁定时不计时(解锁后从头停够才选),镜心在门槛边一两帧拾不到时 0.2 秒内仍算对着它;three 判「指在卡片按钮上」用与 `cardHoverAt` 同一套卡片坐标(`cardUv`),卡片命中不再拿去比面板按钮;镜子收起时清掉镜心目标;天文馆手上的复制品放回就丢、拿着时天上那颗被重载换掉(材质变了 / 网格已释放)就按新的重做(复制品与天上那颗共用材质,整场数据重载会释放它);名单分页始终给「放回」键留位(拿起 / 放回时分页不变);拿着星的手射线**指在卡片 / 面板按钮上**(「放回天上」除外:它占卡片顶上一整行,往外抛时射线正好扫过)时不判往外抛(伸手去点按钮;只扫过卡片空白处照样算抛 —— 模拟头显里往外抛时射线正好扫过卡片);Babylon 手上大小按本地包围球半径算(原来乘了源网格缩放,缩放非 1 时会错)。
 - 探针新增:`card()`(卡片按钮、名单分页、每行文字)、`cardPoint(id)`(按钮中心的世界坐标,模拟头显拿来点)、`heldShape()`、`lensAim()`、`handlePoint()`;`pick` 多回 `kicker`。
+
+### 找星 / 天象 / 看天的地方(2026-12-21,只天文馆)
+
+- **找星页**(`xr/skyGuide.js`):日月行星、二十颗亮星、二十八宿(四方各七)。点一颗 → `lookAt(id)` 只转水平方向,把它转到人正前方(`stepFace`;人自己转了、锁定了就停),同时打开信息卡。地平线下的变暗,点了说几点升起,「跳到它最高时」改时刻再转过去。升落用天文馆自己的 `riseTransitSet`,不另写。
+- **天象页**(`xr/skyEvents.js` ← `/sky/events`):今天(日出日落、最高、晨昏蒙影)、月相、行星(合冲、大距、留)、节气、日月食、流星雨。一页八条,点一条跳到那一刻并转过去;日食在此地看不到、或只看得到偏食时多一个「去那里看」。换了地方,单子按新地方重算(点着的那一件留着);月食在此地月出 / 月落时还没完的写「带食月出 / 月落」。
+- **日月食照真的画**(`xr/eclipseView.js` ← `/sky/eclipse`):天文馆里日月画得比真的大,重合时月亮整个藏进太阳,看不出是食。快到朔望、日月靠得够近时向引擎要这一次的盘面(此地看去,每两分钟一格),日食换上一块日面(月亮按真实比例咬进去,食既露出日冕,天跟着暗),月食在月亮前面罩上地影。藏起原来的日月用 `layerMask = 0`(显隐开关宿主每帧要改、点选也认它),名牌用 `visibility`。
+- **行星走过的路**(`xr/skyPath.js` ← `/sky/path`):找星页点一颗行星后给「看它走的路」。前后各半年左右(水星 75 天、金星 160 天),J2000 坐标;顺行淡蓝、逆行玫红,每月一号一个点、写月份,转向处写日期。线、点、名牌用天文馆自己的 `registerProjectable*` 登记,重投影、随天转、线加粗合批、名牌合图都由现成的机制管,不另写逐帧代码。时刻挪出中间一半就以新时刻重算;天文馆换盘清掉图层时下一帧补画。与天文馆自带的「行星轨迹」图层(全部行星 ±45 天、无日期)并存。
+- **流星雨**(天象页「流星雨」,`xr/meteorView.js` ← `/sky/events` 的 `meteors`):十三场,极大黄经、辐射点、速度、流量照国际流星组织(IMO)2027 年历表 5,只推 1950–2100。列的时刻 = 极大前后各半天里此地天黑着、辐射点最高的那一刻;「每小时约几颗」= ZHR × sin 高度(夜空全黑时),月亮在天上又超过三成五亮就写「有月光」。点了跳过去、转向辐射点,流星一颗颗从辐射点往外划(快慢按入大气速度与离辐射点的远近算),疏密放快、倍数写在说明里;离极大一天以上、天亮、辐射点落下就不划。
+- 头显版自己加的图层(路线、辐射点)共用 `xr/skyLayer.js`:开一层、收干净一层。
+- **看天的地方**(视角页一行):命盘地点、北极、赤道、南北对换。只换看天的地点,不改命盘。
+- **名牌往上挪**(主仓补丁 `labelRise`):原来沿世界正上方挪,星快到头顶时名牌叠在星上;现在站在地上看时沿视线里的正上方挪。
+- **信息卡不被面板挡住**(`hudLayout.cardPose` 的 `over`):面板开着、卡片会和它叠上时,卡片绕着头抬到面板上沿以上 2°。
+- **两颗星相距几度**:开着一颗星的信息卡再指向另一颗,名牌上直接写「距月亮 23.4°」。
+- **英文名**:二十八宿写「Kang · Neck」(`mansionName`),星表里的内部写法换成通行写法(`starCode`:「,kaVir」→「κ Vir」、「bsc5-424」→「HR 424」)。信息卡每一行标签都有英文,由 `xrInspect.test.js` 直接读主仓源码核对。
+- 播放多了 600 倍一档(一秒十分钟,看升落正好)和「一天一步」(`xr/dayStep.js`):每 200 毫秒恰好过一个恒星日,星空不动、只有日月行星挪位,配着「它走的路」看逆行。仍走天文馆自己的播放:该走一步时才放它跑一帧,起播时刻设成那一步、起播墙钟设到将来(它算出已过 0 秒)。这一档天色一律按夜里画;退出沉浸时停下(平面画面没有这一档)。
+- 食的快放:日面每帧贴着太阳当下的位置(`placeNow`;`getAbsolutePosition` 按渲染号缓存,拿到的是上一帧的),天色只在进出食既时换一次。
+- 模拟头显 `guide` 一遍跑上面这些(约两分钟)。
+
+### 写实夜空(2026-12-22,只天文馆,平面与沉浸同用)
+
+桌面版缺省不显恒星,头显版照搬了,头一次进去天上只有北斗的连线。现在头显版缺省显全部恒星与银河(`PlanetariumPane` 的 `SKY_DEFAULTS`,经补丁里的 `HOROSA_PLANETARIUM_DEFAULTS` 交给宿主;用过旧版的补开一次,`adoptSkyDefaults`),画法也整套换掉:
+
+- **`xr/realSky.js`** 装卸与逐帧参数。宿主自己的天幕 / 星点 / 光晕 / 地平光带只藏不删(`layerMask 0`),点选、搜索、重投影照旧用它们;宿主按昼夜五档重画天幕画布、每次重投影把八千颗星重传显卡这两件事停掉。渲染器一换就重装,卸下逐样放回。
+- **天幕**(`xr/skyShade.js`):`app/assets/sky/sky.bin` 是离线算好的天色表(太阳高度 × 仰角 × 离太阳的方位差;`scripts/sky/bake_sky.py`,瑞利 / 气溶胶 / 臭氧、多次散射、十一个波长合成颜色,再按眼睛适应定曝光),每个像素查一次;月夜拿同一张表按月亮的位置再查一次。银河是真的全天照片(J2000 赤道坐标,u = (90° − 赤经) / 360°)。
+- **星星**(`xr/skyStars.js`):一次画完,J2000 → 场景一个矩阵在显卡上转;大小、亮度按星等,颜色按色温,近地平按大气质量减光、发红、闪烁。看得见几等由太阳高度、月光定(`limitMag`),放大镜里看得更暗。**着色器注释里不能有英文分号**(引擎按它断句;`shaderComments.test.js` 看着)。
+- **日月行星**(`xr/skyBodies.js`、`xr/planets.js`):真实影像 + 按此刻太阳方向打光(月相、金星盈亏是照出来的),自转轴与本初子午线取国际天文学联合会常数,土星带环(环缝、互相的影子)。`planets.js` 的轨道根数只用来打光与做模型,**天上的位置一律用引擎给的**;与引擎星历对过:1700–2130 年日心方向差不到半度,更远慢慢变大。「显示」页的「真实大小」= 日月半度、行星一点光。
+- **地面**:照片全景里自带一片日落,不管几点都亮着,构建时裁掉天空(`scripts/sky/cut_ground.py` → `app/assets/sky/ground.webp`;主仓换了图,`assemble_site.py` 会停下来提醒重做),按此刻天光上色。沉浸里把同一张照片投影到真的地板高度,四周长一圈真的草(`xr/groundNear.js`),低头有远近。
+- **点选**:满天是星时随手一指总挨着一颗暗的,所以平时只点得到 4.2 等以内的(`PICK_MAG`),放大镜里越放大点得到越暗的;天色里看不见的不点。
+- **走进星空**(「宇宙」页,`xr/deepStars.js` + `app/assets/sky/star3d.bin`):八千颗星的距离与自行(依巴谷 / 盖亚,`scripts/sky/make_star3d.py` 从本机 Stellarium 自带的星表里按位置、星等对出来,次序同 `stars.json`——**星表变了要重做**,个数对不上前端就不认)。散开后一米 = 八光年,出发点是散开那一刻人的头;亮度按人到星的真实距离重算;拇指前后划 / 摇杆 / 「往前飞」朝看的方向飞。年代 ±10 万年按自行直线推。这时天文馆的图层组整组收起(`mute`),指向改按真位置认(`renderer._questDeep`)。
+- **太阳系模型**(「宇宙」页,`xr/orrery.js`):挂在人本地坐标里,与天文馆同一时钟。「太阳系」距离压缩过;「内圈」按真实比例,地球 → 选中行星的视线落在刻度环上,留一串光迹(逆行时往回走;测试拿引擎算的留日期对)。
+- **今晚**(「天象」页头一类,`xr/tonight.js`):从天黑起挑最多八样,按方位排;「带我看一遍」每样十来秒,打开面板就等着。肉眼看得见的八处星团星云星系也在这里登记(平时天够黑也指得到)。
+- **手**(`xr/handShape.js`,三个模块共用):二十五个关节连成胶囊,先写深度再上色;引擎自己的关节点 `layerMask 0`。
+- **看见房间**(「更多」页,`xr/roomView.js` + `site/xr-boot.js`):透视要在开会话时就要(`immersive-ar`),而装好的应用里会话一结束应用就关,所以是「下次打开时生效」;要不到就照常开,上次一要就出事(`roomTry` 没擦掉)下次不再要。开成之后 不看 / 压暗 / 全亮 随时换。three 在透视会话里底色总是透明的,`threeXR` 先垫一层黑。**真机没验过。**
+- 影像的作者与授权在 `app/assets/sky/CREDITS.md`,构建时排进「第三方声明」页最前。没写授权的不用。
+- **环境声**(`xr/ambience.js`):风、虫鸣、星空里的底音,现场合成,与手势音效共用一个音频上下文;「更多」页可关。
+- 着色器这台机器编不过、影像没取到,都退回宿主原来的画法(`realSky` 的 `broken`、`skyBodies` 的 `bad`),不留一片黑。被地面盖住的天幕与全景提前跳过(`floorFrom` / `nearFrom`):这两样各要查天色表,是显卡上最费的。
+- 预设(「显示」页):只看星空 / 西方星座 / 中国星官 / 黄道与宫位(`SKY_PRESETS`)。
 
 ### 手势实跑:模拟头显(2026-12-19)
 
@@ -219,8 +264,10 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 
 ```bash
 python3 scripts/serve_site.py build/site 8814 &   # 已开着就不用
-node scripts/xr_sim.mjs <playwright-core 所在目录> <chrome-headless-shell> <iwer 包目录> http://127.0.0.1:8814/ <输出目录> [planetarium|chart3d|pdsphere]
+node scripts/xr_sim.mjs <playwright-core 所在目录> <chrome-headless-shell> <iwer 包目录> http://127.0.0.1:8814/ <输出目录> [planetarium|guide|chart3d|pdsphere|profile]
 ```
+
+- **`profile`** 不判对错,只量:每个模块一帧主线程多少毫秒、几次绘制、多少顶点(两眼合计)、最费时的函数。要看函数名,先 `COMPRESS=none` 重建(量完记得照常重建)。模拟器自己的 `getParameter` 会排在最前,不算应用的。手部 25 个关节点合成一次绘制(`threeXR.handDots`)就是这么量出来的:3D 星盘每帧 256 → 160 次,主限法天球 338 → 242 次。
 
 - 读数靠 `xr/xrProbe.js` 的探针:只有页面加载前有 `window.__horosaXRProbe` 才挂(头显、网页里没有,什么都不做)。挂上后有 `read()`(视角、空手与否、朝向四元数、放大镜、摘着哪颗、拖太阳状态、提示板文字、面板开没开、描宿进度)、`pick(方向)` / `posOf(key)` / `dirOf(key)`(按模块自己的 pick 找星、取位置)、`sounds`(放过的音效名;钟音 `note:频率`、拨弦 `strum:相位线`),天文馆另有 `setTrace` / `traceInfo`,3D 星盘有 `aspectInfo`,两边都有 `closeCard`(同卡片上的 ×)。
 - **IWER 要 `installRuntime({ forceInstall: true })`**:无头 Chromium 自带一个不支持沉浸的 `navigator.xr`,不强装它会让开。装上后 UA 变成 Quest,页面会先盖「进入天球」入口(脚本点「先在平面里看看」再走顶栏按钮)。
@@ -254,6 +301,7 @@ node scripts/xr_sim.mjs <playwright-core 所在目录> <chrome-headless-shell> <
 |---|---|
 | 商店文案(中英)、后台勾选建议 | `store/listing.md` |
 | 隐私政策 | `site/privacy.html`,随站点发布在 `<站点>/privacy.html`;页末「联系」里的邮箱是写死的,换支持邮箱时和 `config/quest_release.json` 的 `supportEmail`(「关于」面板显示它)一起改 |
+| 沉浸画面的截图(2560×1440) | `XR_SIM_SIZE=2560x1440 PROBE_JS=scripts/store_vr.probe.js node scripts/xr_sim.mjs … build/store/vr probe`(银河 / 猎户座 / 日落 / 太阳系 / 走进星空) |
 | 截图 / 封面 / 头图 / 图标 | `bash scripts/store_assets.sh <playwright-core 目录> <chrome-headless-shell>` → `build/store/`(截图用固定示例盘,每次一样;商店上传 `screenshots/` 五张场景图,横 / 方 / 竖封面 2560×1440 / 1440×1440 / 1008×1440,图标 24 位实心直角) |
 | 应用内法律声明 | 顶栏「关于」:AGPL 声明、许可全文、第三方组件 |
 | 打包前自检 | `bash scripts/package_store.sh <站点 https 地址/>` |
@@ -280,7 +328,7 @@ node scripts/xr_sim.mjs <playwright-core 所在目录> <chrome-headless-shell> <
 ```bash
 git log --oneline | head                                                             # 头显版提交(本仓)
 cat HOROSA_REF; git -C ../Horosa-Public log --oneline -1 "$(cat HOROSA_REF)"          # 钉住的主仓提交
-bash scripts/test_quest.sh                                                           # 头显版测试 + 用到的共享模块(构建树里跑)
+bash scripts/test_quest.sh --maxWorkers=2                                            # 头显版测试 + 用到的共享模块(构建树里跑)
 python3 engine/verify/compare_selftest.py
 adb devices                                                                          # 头显是否连着(需用户已授权 USB 调试)
 ```

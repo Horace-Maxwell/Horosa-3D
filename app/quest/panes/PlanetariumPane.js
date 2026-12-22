@@ -1,5 +1,5 @@
 // 天文馆:桌面版 PlanetariumMain 原样挂载(观测时间地点取当前命盘;改时间 / 地点 / 播放都在天文馆自己的控件里)。
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { releaseBabylonEngine } from '../xr/releaseGl';
 import PlanetariumMain from '../../components/planetarium/PlanetariumMain';
 
@@ -7,11 +7,14 @@ import { findPlanetariumScene } from '../xr/babylonXR';
 import { installSkyLines } from '../xr/skyLines';
 import { installLabelBundles } from '../xr/labelBundle';
 import { installSkyTurn } from '../xr/skyTurn';
-import DateTime from '../../components/comp/DateTime';
+import { createDayStep, DAY_STEP_SPEED } from '../xr/dayStep';
+import { roomVeil } from '../xr/roomView';
+import { clockTime } from '../clockTime';
 import { clockIn } from '../questProfile';
 import { L } from '../questI18n';
 import { retrying } from '../xrLoading';
 import { skyStepArgs } from '../questXrBridge';
+import { askSky } from './skyFirst';
 // 星官数据(天文馆本来就载入的那份):头显里「描二十八宿」用其中二十八宿的星与连线
 import CHINESE_ASTERISMS from '../../data/chineseAsterisms.json';
 
@@ -35,24 +38,73 @@ export function loadBabylonScript(doc = document, win = window){
 		doc.head.appendChild(el);
 	});
 }
-let preloading = null;
-export function preload(){
-	if(!preloading){
-		preloading = loadBabylonScript()
-			.then(()=>import(/* webpackChunkName: "planetarium-babylon" */ '../../components/planetarium/PlanetariumBabylon'))
-			.catch((e)=>{ preloading = null; throw e; });
+let scripts = null;
+function loadScripts(){
+	if(!scripts){
+		scripts = loadBabylonScript()
+			.then(()=>Promise.all([
+				import(/* webpackChunkName: "planetarium-babylon" */ '../../components/planetarium/PlanetariumBabylon'),
+				import(/* webpackChunkName: "planetarium-babylon" */ '../../components/planetarium/babylon/sceneParams'),
+			]))
+			.catch((e)=>{ scripts = null; throw e; });
 	}
-	return preloading;
+	return scripts;
+}
+// 挂载之前:脚本取好,这一盘(命盘或等它定下来的 Promise)的天空也算好、放进天文馆的缓存(见 skyFirst.js)
+export function preload(fields = null){
+	const sky = Promise.resolve(fields).then((f)=>(f ? askSky(f) : null));
+	sky.catch(()=>{});
+	return loadScripts().then(async ([, scene])=>{
+		const data = await sky.catch(()=>null);
+		if(data){ scene.cachePlanetariumState(data); }
+	});
 }
 // 名牌纹理按 4 倍画(补丁里的 HOROSA_LABEL_SUPERSAMPLE):头显浏览器报 dpr = 1,天文馆按 2 倍画字;
 // 沉浸里名牌按视角放大好几倍(见 labelPref),2 倍画的字放大着看发糊。名牌只在建时画,所以在本模块载入时
 // (天文馆渲染核心按需载入之前)就设好。不能在这里静态引天文馆的渲染模块:它载入时就要 window.BABYLON
 export const LABEL_SUPERSAMPLE = 4;
+// 头显版的出厂图层:桌面版缺省不显恒星(开盘图简洁);头显里人站在夜空下,没有星星就不成天空。肉眼看得见的全显,加上银河
+export const SKY_DEFAULTS = { layers: { stars: true, milkyWay: true }, magLimit: 6.5 };
+const SKY_KEY = 'horosa.planetarium.settings.v1';
+const SKY_SEEN = 'horosa.quest.skyDefaults.v1';
+// 用过旧版的:那时缺省没有星星,随手改过一项就把「不显恒星」一起存下来了。换到新夜空时补开一次,之后照用户自己的
+export function adoptSkyDefaults(store = (typeof localStorage !== 'undefined' ? localStorage : null)){
+	try{
+		if(!store || store.getItem(SKY_SEEN)){ return false; }
+		store.setItem(SKY_SEEN, '1');
+		const saved = JSON.parse(store.getItem(SKY_KEY) || 'null');
+		if(!saved || !saved.values){ return false; }
+		const v = saved.values;
+		if(v.layers){ v.layers = { ...v.layers, ...SKY_DEFAULTS.layers }; }
+		if(v.magLimit === undefined || v.magLimit === 4){ v.magLimit = SKY_DEFAULTS.magLimit; }
+		store.setItem(SKY_KEY, JSON.stringify(saved));
+		return true;
+	}catch(e){
+		return false;
+	}
+}
 if(typeof window !== 'undefined'){
 	window.HOROSA_LABEL_SUPERSAMPLE = LABEL_SUPERSAMPLE;
+	window.HOROSA_PLANETARIUM_DEFAULTS = SKY_DEFAULTS;
+	adoptSkyDefaults();
+}
+// 一键换一种看法:每套只写开着的那些,其余一律关(场景两项不动)
+const ALWAYS = ['atmosphere', 'ground'];
+export const SKY_PRESETS = [
+	{ id: 'clean', label: ['只看星空', 'Just the sky'], on: ['stars', 'bodies', 'milkyWay'] },
+	{ id: 'west', label: ['西方星座', 'Constellations'], on: ['stars', 'bodies', 'milkyWay', 'starNames', 'constellationLines', 'horizon', 'ecliptic', 'celestialPoles'] },
+	{ id: 'china', label: ['中国星官', 'Chinese sky'], on: ['stars', 'bodies', 'milkyWay', 'su28', 'threeEnclosures', 'beidou', 'xingguan', 'horizon', 'ecliptic', 'celestialPoles'] },
+	{ id: 'astro', label: ['黄道与宫位', 'Zodiac & houses'], on: ['stars', 'bodies', 'milkyWay', 'horizon', 'equator', 'ecliptic', 'zodiacSectors', 'houses'] },
+];
+export function presetLayers(id, now){
+	const p = SKY_PRESETS.find((x)=>x.id === id);
+	if(!p){ return null; }
+	const out = {};
+	Object.keys(now || {}).forEach((k)=>{ out[k] = ALWAYS.includes(k) ? now[k] : p.on.includes(k); });
+	return out;
 }
 // 沉浸面板里的播放档与常用图层(与平面画面同名同义;更细的图层仍在平面画面里调)
-const PLAY_SPEEDS = [[0, '暂停', 'Pause'], [1, '实时', 'Real time'], [60, '60 倍', '60×'], [3600, '3600 倍', '3600×']];
+const PLAY_SPEEDS = [[0, '暂停', 'Pause'], [1, '实时', 'Real time'], [60, '60 倍', '60×'], [600, '600 倍', '600×'], [3600, '3600 倍', '3600×'], [DAY_STEP_SPEED, '一天一步', 'Day by day']];
 // 沉浸面板里的图层:天文馆平面画面「图层」一栏的全部开关,分组、键与中文名同它(constants.js 的 LAYER_GROUPS,
 // 测试逐项对照;这里不能直接引那个文件:它载入时就要 window.BABYLON),英文名头显版自己给。分到面板三页:
 // 显示(场景、天体)/ 参考圈(参考圈、网格)/ 刻度(刻度标注、极点与高阶)
@@ -60,7 +112,7 @@ export const XR_LAYER_GROUPS = [
 	{ id: 'scene', page: 'show', label: ['场景', 'Scene'], chips: [['atmosphere', '大气层', 'Atmosphere'], ['ground', '地面', 'Ground']] },
 	{ id: 'objects', page: 'show', label: ['天体', 'Objects'], chips: [
 		['stars', '恒星', 'Stars'], ['bodies', '星体', 'Planets'], ['starNames', '星名', 'Star names'], ['su28', '二十八宿', 'Lunar mansions'],
-		['su28Sectors', '宿区间', 'Mansion sectors'], ['threeEnclosures', '三垣', 'Three Enclosures'], ['beidou', '北斗', 'Big Dipper'], ['xingguan', '星官', 'Asterisms'],
+		['su28Sectors', '宿区间', 'Mansion sectors'], ['threeEnclosures', '三垣', 'Enclosures'], ['beidou', '北斗', 'Big Dipper'], ['xingguan', '星官', 'Asterisms'],
 	] },
 	{ id: 'circles', page: 'circles', label: ['参考圈', 'Circles'], chips: [
 		['horizon', '地平/子午', 'Horizon'], ['equator', '天赤道', 'Equator'], ['ecliptic', '黄道', 'Ecliptic'], ['zodiacSectors', '星座区间', 'Zodiac sectors'],
@@ -76,6 +128,14 @@ export const XR_LAYER_GROUPS = [
 		['precessionCircle', '岁差圈', 'Precession'], ['analemma', '日行迹', 'Analemma'], ['planetTrails', '行星轨迹', 'Planet trails'],
 	] },
 ];
+// 面板上这几行按钮的写法(排版测试也用它:中英文都要放得下)
+export const playItems = (speed = 0)=>PLAY_SPEEDS.map(([v, zh, en])=>({ id: `play:${v}`, label: L(zh, en), active: speed === v }));
+export const presetItems = ()=>[...SKY_PRESETS.map((p)=>({ id: `preset:${p.id}`, label: L(p.label[0], p.label[1]) })), { id: 'preset:pro', label: L('加专业坐标', 'Add grids') }, { id: 'preset:reset', label: L('重置图层', 'Reset layers') }];
+// 「真实大小」不是天文馆的图层:日月半度、行星一点光(见 xr/realSky.js);缺省放大了好认。truth = null:还没取到那个模块
+export const layerGroups = (item, truth)=>XR_LAYER_GROUPS.map((g)=>({
+	page: g.page, label: L(g.label[0], g.label[1]),
+	items: [...g.chips.map(item), ...(g.id === 'scene' && truth !== null ? [{ id: 'toggle:trueSize', label: L('真实大小', 'True size'), on: truth }] : [])],
+}));
 // 星等上限(只管恒星层):平面画面是 1.0–6.5 的滑块,面板给几档常用的;6.5 = 全部
 export const XR_MAG_STEPS = [2, 3, 4, 5, 6, 6.5];
 
@@ -197,6 +257,7 @@ export function calmAsterismBuild(r, { now = ()=>(typeof performance !== 'undefi
 //    地表观测的眼高(5)就被改掉了
 // ② 播放改由沉浸帧循环驱动:沉浸期间浏览器的逐帧回调可能不走,开了「实时 / 60 倍」天球也不动。
 //    用一个常驻的渲染前观察者取排着的那一帧(Babylon 在通知途中新加的观察者会在同一轮里被调到,逐帧重排会原地死循环)
+const clockMs = ()=>(typeof performance !== 'undefined' ? performance.now() : Date.now());
 export function prepareForXR(inst, scene){
 	const undo = [];
 	const r = inst && inst.renderer;
@@ -226,8 +287,10 @@ export function prepareForXR(inst, scene){
 		let turnOf = null;
 		let uncalm = ()=>{};
 		const memo = {};
+		const step = createDayStep(inst);
 		// 一进沉浸就装、每帧先分好哪些随天转(赶在连线与名牌合并之前,见 skyTurn);渲染器换了(页面重建画布)给新的装上
 		const ensureTurn = ()=>{
+			step.sky(inst.renderer);
 			if(turnOf !== inst.renderer){
 				if(turn){ turn.dispose(); }
 				uncalm();
@@ -239,19 +302,22 @@ export function prepareForXR(inst, scene){
 		ensureTurn();
 		const pump = playbackPump({
 			run: (frame)=>{
-				holdPlaybackState(inst, memo, typeof performance !== 'undefined' ? performance.now() : Date.now());
+				if(!step.on()){ holdPlaybackState(inst, memo, clockMs()); }
 				if(turn){ turn.playing(frame); }else{ frame(); }
 			},
 		});
-		const obs = scene.onBeforeRenderObservable.add(()=>{ ensureTurn(); pump.tick(); });
+		// 排在最前:时刻与天的转角先走到这一帧,别的逐帧活儿(日月食、名牌)再照着画
+		const obs = scene.onBeforeRenderObservable.add(()=>{ ensureTurn(); if(!step.on() || step.due(clockMs())){ pump.tick(); } }, undefined, true);
 		inst.setPlaybackFrameSource({ request: pump.request, cancel: pump.cancel });
 		undo.push(()=>{
 			scene.onBeforeRenderObservable.remove(obs);
 			if(turn){ try{ turn.dispose(); }catch(e){ /* 已随场景释放 */ } turn = null; }
 			uncalm();
 			if(!inst._isUnmounted){
+				if(step.on()){ inst.changeSpeed(0); }   // 平面画面没有这一档:停在走到的那一天
 				inst.setPlaybackFrameSource(null);   // 播放中就从最后一帧接着用浏览器逐帧播
 			}
+			step.dispose();
 		});
 	}
 	let done = false;
@@ -284,24 +350,57 @@ export function installXrSkyLines(inst, scene){
 export function observationNow(fields, now = new Date(), zoneNow = null){
 	const zone = zoneNow || (fields && fields.zone && fields.zone.value) || '+08:00';
 	const c = clockIn(zone, now);
-	const dt = new DateTime();
-	dt.setZone(zone);
-	const t = dt.parse(`${c.date} ${c.time}`, 'YYYY-MM-DD HH:mm:ss');
-	if(t && typeof t.calcJdn === 'function'){
-		t.calcJdn();
-	}
-	return t;
+	return clockTime(`${c.date} ${c.time}`, zone);
 }
 
 function PlanetariumPane({ height, fields }, ref){
 	const hook = useRef({}).current;
 	const mainRef = useRef(null);   // 外层载入壳(看载入失败)
+	const sizeRef = useRef(null);   // 写实天幕模块里「真实大小」那两个函数(按需载入,取到才有)
+	const inXrRef = useRef(false);  // 在沉浸里
+	const realRef = useRef(null);   // 写实天幕那一套(见下)
 	const instRef = useRef(null);   // 天文馆页组件实例:沉浸面板调它自己的时间 / 播放 / 图层方法(与平面画面同一套)
 	// 卸载(换模块)时:布局清理先于宿主组件的卸载,在这里记下引擎,等宿主拆完画布再交还上下文(见 xr/releaseGl.js)
 	useLayoutEffect(()=>()=>{
 		const scene = findPlanetariumScene();
 		const engine = scene && typeof scene.getEngine === 'function' ? scene.getEngine() : null;
 		if(engine){ releaseBabylonEngine(engine); }
+	}, []);
+	// 日月食照真的画(平面与沉浸同用,见 xr/eclipseView.js):画布建好后装上,换了渲染器重装
+	useEffect(()=>{
+		let gone = false;
+		let on = null;       // 装在哪个渲染器上
+		let off = null;
+		let real = null;     // 写实的天幕、星星、地面(见 xr/realSky.js)
+		const drop = ()=>{
+			[off, real].forEach((f)=>{ if(f){ try{ f.dispose(); }catch(e){ /* 已随场景释放 */ } } });
+			off = null;
+			real = null;
+			realRef.current = null;
+		};
+		const timer = setInterval(()=>{
+			const inst = instRef.current;
+			const r = inst && inst.renderer;
+			if(!r || !r.scene || r === on){ return; }
+			on = r;
+			drop();
+			Promise.all([
+				retrying(()=>import(/* webpackChunkName: "quest-eclipse" */ '../xr/eclipseView')),
+				retrying(()=>import(/* webpackChunkName: "quest-eclipse" */ '../xr/planetariumSky')),
+				retrying(()=>import(/* webpackChunkName: "quest-eclipse" */ '../xr/realSky')),
+			]).then(([{ installEclipseView }, { planetariumSky }, { installRealSky, trueSize, setTrueSize }])=>{
+				sizeRef.current = { trueSize, setTrueSize };
+				if(!gone && on === r && inst.renderer === r){
+					off = installEclipseView(window.BABYLON, inst, planetariumSky(inst));
+					real = installRealSky(window.BABYLON, inst, planetariumSky(inst));
+					realRef.current = real;
+					if(real && inXrRef.current){ real.immerse(true, ()=>roomVeil(inXrRef.current)); }
+					if(window.__horosaXRProbe){ window.__horosaXRProbe.realSky = ()=>(real ? real.check() : null); }
+					if(window.__horosaXRProbe){ window.__horosaXRProbe.eclipse = ()=>(off && off.state ? { ...off.state, ...off.check() } : null); }   // 离屏模拟头显读它(见 xr/xrProbe.js)
+				}
+			}).catch(()=>{ /* 取不到就按天文馆原来的样子画 */ });
+		}, 120);
+		return ()=>{ gone = true; clearInterval(timer); drop(); };
 	}, []);
 	useImperativeHandle(ref, ()=>({
 		isReady(){
@@ -331,13 +430,13 @@ function PlanetariumPane({ height, fields }, ref){
 					now: ()=>inst.jumpToTime(observationNow(inst.props.fields, new Date(), inst.state.time && inst.state.time.zone)),
 				},
 				play: {
-					options: ()=>PLAY_SPEEDS.map(([v, zh, en])=>({ id: `play:${v}`, label: L(zh, en), active: (inst.state.speed || 0) === v })),
+					options: ()=>playItems(inst.state.speed || 0),
 					set: (v)=>inst.changeSpeed(v),
 				},
 				toggles: {
 					list: ()=>XR_LAYER_GROUPS.flatMap((g)=>g.chips).map(layerItem),
-					groups: ()=>XR_LAYER_GROUPS.map((g)=>({ page: g.page, label: L(g.label[0], g.label[1]), items: g.chips.map(layerItem) })),
-					toggle: (k)=>inst.toggleLayer(k),
+					groups: ()=>layerGroups(layerItem, sizeRef.current ? sizeRef.current.trueSize() : null),
+					toggle: (k)=>{ if(k === 'trueSize'){ if(sizeRef.current){ sizeRef.current.setTrueSize(!sizeRef.current.trueSize()); } }else{ inst.toggleLayer(k); } },
 				},
 				mag: {
 					options: ()=>XR_MAG_STEPS.map((v)=>({
@@ -348,8 +447,15 @@ function PlanetariumPane({ height, fields }, ref){
 					set: (v)=>inst.changeMagLimit(v),
 				},
 				presets: {
-					options: ()=>[{ id: 'preset:pro', label: L('对标专业星图', 'Pro chart') }, { id: 'preset:reset', label: L('重置图层', 'Reset layers') }],
-					apply: (k)=>{ if(k === 'pro'){ inst.applyPreset(); }else if(k === 'reset'){ inst.resetLayers(); } },
+					options: presetItems,
+					apply: (k)=>{
+						const layers = presetLayers(k, inst.state.layers);
+						if(layers){
+							inst.setState({ layers });
+							const kept = scripts ? scripts.then(([page])=>page.PLANETARIUM_PAGE_SETTINGS.save({ layers })) : null;
+							if(kept){ kept.catch(()=>{}); }
+						}else if(k === 'pro'){ inst.applyPreset(); }else if(k === 'reset'){ inst.resetLayers(); }
+					},
 				},
 			};
 		},
@@ -357,6 +463,9 @@ function PlanetariumPane({ height, fields }, ref){
 			const { enterBabylonXR } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/babylonXR'));
 			const { planetariumInspect } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumInspect'));
 			const { planetariumSky } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/planetariumSky'));
+			const { skyGuide } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/skyGuide'));
+			const { createMeteors } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/meteorView'));
+			const { createSkyPath } = await retrying(()=>import(/* webpackChunkName: "quest-xr-babylon" */ '../xr/skyPath'));
 			const scene = findPlanetariumScene();
 			if(!scene){
 				throw new Error('天文馆还没画好');
@@ -364,6 +473,8 @@ function PlanetariumPane({ height, fields }, ref){
 			const prepared = prepareForXR(instRef.current, scene);
 			let linesOff = null;
 			const undo = ()=>{
+				inXrRef.current = false;
+				if(realRef.current){ realRef.current.immerse(false); }
 				if(linesOff){ const off = linesOff; linesOff = null; try{ off(); }catch(e){ /* 已随场景释放 */ } }
 				prepared();
 			};
@@ -377,12 +488,15 @@ function PlanetariumPane({ height, fields }, ref){
 					inspect: ()=>planetariumInspect(inst),
 					// 拖太阳 / 月亮改时间、描二十八宿:天空几何与时钟(天文馆自己的换算与投影),星宿图形用画星官的那份数据
 					sky: ()=>planetariumSky(inst),
+					cosmos: ()=>realRef.current,
 					asterisms: CHINESE_ASTERISMS,
+					// 面板「找星」「天象」两页与观测地点(找到了转过去、跳到那一刻、换个纬度看天)
+					guide: (sky)=>skyGuide(inst, { sky, asterisms: CHINESE_ASTERISMS, makePath: (o)=>createSkyPath(window.BABYLON, inst, sky, o), makeMeteors: (o)=>createMeteors(window.BABYLON, inst, sky, o) }),
 					// 「从外面看」:天文馆切到天球外观的场景(不动相机;沉浸里的视角由头显那边的人节点管)
 					sceneMode: (mode)=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.setSceneMode === 'function'){ inst.renderer.setSceneMode(mode); } },
 					// 沉浸里换语言:当场重画名牌(经事件的重画靠窗口逐帧回调,沉浸时未必跑)
 					repaintLabels: ()=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.repaintTextLabels === 'function'){ inst.renderer.repaintTextLabels(); } },
-					onEntered: ()=>{ if(!linesOff){ linesOff = installXrSkyLines(inst, scene); } },
+					onEntered: (session)=>{ inXrRef.current = session || true; if(realRef.current){ realRef.current.immerse(true, ()=>roomVeil(session)); } if(!linesOff){ linesOff = installXrSkyLines(inst, scene); } },
 					onEnd: ()=>{ undo(); if(onEnd){ onEnd(); } },
 				});
 			}catch(e){

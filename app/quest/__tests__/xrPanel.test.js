@@ -1,8 +1,9 @@
 // 沉浸「调整」面板:版面不越界、按钮不重叠、uv 命中对得上按钮;面板 ↔ 应用的桥接按 id 执行对应动作。
-import { layoutPanel, hitPanel, PANEL_W, PANEL_H, panelPose, yawOfForward, EXIT_ARM_SECONDS, gazeNear, HANDLE_GAZE_DEG } from '../xr/xrPanel';
+import { layoutPanel, noteLines, hitPanel, textWidth, PANEL_W, PANEL_H, panelPose, yawOfForward, EXIT_ARM_SECONDS, gazeNear, HANDLE_GAZE_DEG } from '../xr/xrPanel';
 import { createPanelController } from '../xr/panelController';
 import { buildXrPanelState, runXrAction, launchedAsApp } from '../questXrBridge';
 import { setLang } from '../questI18n';
+import { roomItems } from '../xr/roomView';
 
 // 这一组断言的是中文界面的字(版面 / 行为与语言无关;英文另见 questI18nApp 与下面「提示」一条)
 beforeAll(()=>{ setLang('zh'); });
@@ -20,16 +21,22 @@ const planetSurface = (log)=>({
 	toggles: { list: ()=>[['stars', '恒星'], ['constellationLines', '星座连线'], ['starNames', '星名'], ['milkyWay', '银河'], ['ground', '地面'], ['atmosphere', '大气'], ['horizon', '地平'], ['ecliptic', '黄道'], ['equator', '赤道'], ['su28', '二十八宿']].map(([k, l])=>({ id: `toggle:${k}`, label: l, on: true })), toggle: (k)=>log.push(['toggle', k]) },
 });
 // 天文馆的全部图层(按组、分三页)+ 星等 + 预设:面板最满的一版
-const { XR_LAYER_GROUPS, XR_MAG_STEPS } = require('../panes/PlanetariumPane');   // eslint-disable-line global-require
+const { XR_LAYER_GROUPS, XR_MAG_STEPS, layerGroups, playItems, presetItems } = require('../panes/PlanetariumPane');   // eslint-disable-line global-require
 const { L } = require('../questI18n');   // eslint-disable-line global-require
+const { EVENT_CATS } = require('../xr/skyEvents');   // eslint-disable-line global-require
+let FIND_CATS;
+let GUIDE_STARS;
+let GUIDE_PLACES;
+beforeAll(()=>{ ({ FIND_CATS, GUIDE_STARS, GUIDE_PLACES } = require('../xr/skyGuide')); });   // eslint-disable-line global-require
 const fullSurface = (log)=>({
 	...planetSurface(log),
 	toggles: {
 		...planetSurface(log).toggles,
-		groups: ()=>XR_LAYER_GROUPS.map((g)=>({ page: g.page, label: L(g.label[0], g.label[1]), items: g.chips.map(([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: k.length % 2 === 0 })) })),
+		groups: ()=>layerGroups(([k, zh, en])=>({ id: `toggle:${k}`, label: L(zh, en), on: k.length % 2 === 0 }), false),
 	},
 	mag: { options: ()=>XR_MAG_STEPS.map((v)=>({ id: `mag:${v}`, label: v >= 6.5 ? L('全部', 'All') : L(`${v} 等`, `≤ ${v}`), active: v === 4 })), set: (v)=>log.push(['mag', v]) },
-	presets: { options: ()=>[{ id: 'preset:pro', label: L('对标专业星图', 'Pro chart') }, { id: 'preset:reset', label: L('重置图层', 'Reset layers') }], apply: (k)=>log.push(['preset', k]) },
+	play: { options: ()=>playItems(0), set: (v)=>log.push(['speed', v]) },
+	presets: { options: presetItems, apply: (k)=>log.push(['preset', k]) },
 });
 const fullState = (surface)=>({
 	...buildXrPanelState({ profile: profiles[0], profiles, module: 'planetarium', computing: false, surface }),
@@ -40,7 +47,32 @@ describe('版面', ()=>{
 	const lensRow = [{ id: 'lens:s', label: '小' }, { id: 'lens:m', label: '中', active: true }, { id: 'lens:l', label: '大' }, { id: 'lens:xl', label: '特大' }];
 	const langRow = [{ id: 'lang:en', label: 'English' }, { id: 'lang:zh', label: '中文', active: true }];
 	const labelRow = [{ id: 'label:m', label: '标准' }, { id: 'label:l', label: '大', active: true }, { id: 'label:xl', label: '特大' }, { id: 'label:xxl', label: '超大' }];
-	const fullest = (tab)=>({ ...fullState(fullSurface([])), lens: lensRow, labels: labelRow, langs: langRow, tab });
+	// 天文馆自己的两页与观测地:字最多的写法
+	const guidePages = ()=>({
+		find: {
+			cats: FIND_CATS.map(([id, zh, en])=>({ id: `findcat:${id}`, label: L(zh, en), active: id === 'stars' })),
+			items: GUIDE_STARS.map(([n, zh, en], i)=>({ id: `find:star:bsc5-${n}`, label: L(zh, en), dim: i % 2 === 0 })),
+			note: L('海王星:在地平线下 45°,约 22:31 升起 · 1月10日 转逆行', 'Neptune: 45° below the horizon, rises ~22:31 · Jan 10 · retrograde'),
+			actions: [{ id: 'find-path', label: L('收起它的路', 'Hide path'), active: true }, { id: 'play:430820453', label: L('一天一步', 'Day by day') }, { id: 'find-top', label: L('跳到它最高时', 'When highest') }],
+		},
+		events: {
+			cats: EVENT_CATS.map((c)=>({ id: `evcat:${c.id}`, label: c.label(), active: c.id === 'eclipse' })),
+			items: Array.from({ length: 8 }, (_, i)=>({ id: `event:${i}`, label: L('日全食', 'Total solar eclipse'), sub: `2027-08-02 18:06 · ${L('此地看不到', 'not visible here')}`, active: i === 3 })),
+			note: L('食甚处在 25.5°N 133.2°W', 'Best seen from 25.5°N 133.2°W'),
+			actions: [{ id: 'event-place', label: L('去那里看', 'Go there') }, { id: 'place:home', label: L('回命盘地点', 'Back home') }, { id: 'event-back', label: '‹', dim: true }, { id: 'event-ahead', label: '›' }],
+		},
+		places: [{ id: 'place:home', label: L('命盘地点', 'Chart place'), active: true }, ...GUIDE_PLACES.map(([id, zh, en])=>({ id: `place:${id}`, label: L(zh, en) }))],
+	});
+	const spacePage = ()=>({
+		models: [{ id: 'orrery:all', label: L('太阳系', 'Solar system') }, { id: 'orrery:inner', label: L('内圈与视线', 'Inner planets') }, { id: 'orrery:off', label: L('收起', 'Put away'), active: true }],
+		stars: [{ id: 'deep:dome', label: L('贴在天上', 'On the sky') }, { id: 'deep:open', label: L('真实远近', 'True distances'), active: true }],
+		fly: [{ id: 'deep:fwd', label: L('往前飞', 'Forward') }, { id: 'deep:back', label: L('往后退', 'Back') }, { id: 'deep:home', label: L('回到太阳', 'Back to the Sun') }],
+		eras: [-100000, -50000, 0, 50000, 100000].map((y)=>({ id: `era:${y}`, label: L(`${y / 10000} 万年`, `${y / 1000}k yr`) })),
+		note: L('一米是八光年,现在离太阳 128 光年。朝着看的方向飞;走两步也算', 'One metre is 8 light-years. You are 128 light-years from the Sun. You fly where you look'),
+	});
+	const fullest = (tab)=>({ ...fullState(fullSurface([])), ...guidePages(), space: spacePage(), room: roomItems(null),
+		toggles: [{ id: 'local:sound', label: L('手势音效', 'Sounds'), on: true }, { id: 'local:air', label: L('环境声', 'Ambience'), on: true }, { id: 'local:trace', label: L('描二十八宿', 'Trace mansions') }],
+	 lens: lensRow, labels: labelRow, langs: langRow, tab });
 	const insideAndApart = (lay)=>{
 		lay.buttons.forEach((b)=>{
 			expect(b.x).toBeGreaterThanOrEqual(0);
@@ -57,8 +89,8 @@ describe('版面', ()=>{
 			}
 		}
 	};
-	test('最满的一版(天文馆:全部图层按组分三页 + 星等 + 预设 + 名牌大小)分六页:每页全在板内、互不重叠;各页板高一样(切页不跳);中英文都不越界', ()=>{
-		const TABS = ['time', 'show', 'circles', 'marks', 'view', 'more'];
+	test('最满的一版(天文馆:全部图层按组分三页 + 找星 + 天象 + 星等 + 预设 + 名牌大小)分九页:每页全在板内、互不重叠;各页板高一样(切页不跳);中英文都不越界', ()=>{
+		const TABS = ['time', 'find', 'events', 'space', 'show', 'circles', 'marks', 'view', 'more'];
 		['zh', 'en'].forEach((lang)=>{
 			setLang(lang);
 			const heights = new Set();
@@ -70,14 +102,39 @@ describe('版面', ()=>{
 				expect(lay.tabs).toEqual(TABS);
 				expect(lay.overflow).toBe(false);
 				insideAndApart(lay);
+				// 按钮上的字不截(命盘名除外;0.58 字号是往宽里估的)
+				lay.buttons.filter((b)=>!/^profile:/.test(b.id)).forEach((b)=>expect([b.label, textWidth(b.label, 38) * (lang === 'en' ? 0.85 : 1) <= b.w - 24 || !!b.sub]).toEqual([b.label, true]));
 				heights.add(lay.height);
 			});
 			expect(heights.size).toBe(1);
 			// 每个图层开关都在某一页上(一个不落)
 			XR_LAYER_GROUPS.forEach((g)=>g.chips.forEach(([k])=>expect(seen.has(`toggle:${k}`)).toBe(true)));
-			['mag:4', 'mag:6.5', 'preset:pro', 'preset:reset', 'label:xxl'].forEach((id)=>expect(seen.has(id)).toBe(true));
+			['mag:4', 'mag:6.5', 'preset:pro', 'preset:reset', 'label:xxl', 'find:star:bsc5-936', 'findcat:south', 'event:7', 'event-ahead', 'toggle:trueSize', 'local:trace', 'room:ask', 'deep:open', 'era:100000', 'place:sp'].forEach((id)=>expect(seen.has(id)).toBe(true));
 		});
 		setLang('zh');
+	});
+	test('分类一排:铺满整行、各按字宽,中英文都不截字;说明写不下折成两行,三颗动作按钮都在时也写得全', ()=>{
+		['zh', 'en'].forEach((lang)=>{
+			setLang(lang);
+			const wide = (t)=>textWidth(t, 32) * (lang === 'en' ? 0.9 : 1);   // 0.58 字号是往宽里估的
+			const g = { measureText: (t)=>({ width: wide(t) }) };
+			['find', 'events'].forEach((tab)=>{
+				const lay = layoutPanel(fullest(tab));
+				const cats = lay.buttons.filter((b)=>/^(findcat|evcat):/.test(b.id));
+				cats.forEach((b)=>expect(b.w - 24).toBeGreaterThanOrEqual(textWidth(b.label, 38)));
+				expect(cats[cats.length - 1].x + cats[cats.length - 1].w).toBeGreaterThan(PANEL_W - 60);
+				const note = lay.labels.find((l)=>l.note);
+				const lines = noteLines(g, note.text, note.w);
+				expect(lines.length).toBeLessThanOrEqual(2);
+				expect(lines.join('')).not.toContain('…');
+				lines.forEach((t)=>expect(wide(t)).toBeLessThanOrEqual(note.w));
+			});
+		});
+		setLang('zh');
+		const g = { measureText: (t)=>({ width: textWidth(t, 32) }) };
+		expect(noteLines(g, '短', 400)).toEqual(['短']);
+		expect(noteLines(g, 'rises about 22:31 · Jan 10', 330)).toEqual(['rises about 22:31', 'Jan 10']);
+		expect(noteLines(g, '一二三四五六七八九十'.repeat(3), 320)[1]).toMatch(/…$/);
 	});
 	test('每页只出自己的行:时间页有当前时刻与「此刻」,往前 / 往后两行按单位上下对齐;模块与语言在「更多」', ()=>{
 		const t = layoutPanel(fullest('time'));
@@ -99,6 +156,21 @@ describe('版面', ()=>{
 		setLang('en');
 		const pd = layoutPanel({ ...fullest('more'), modules: [{ id: 'module:pdsphere', label: 'Primary directions' }] }).buttons.find((b)=>b.id === 'module:pdsphere');
 		expect(pd.w - 24).toBeGreaterThanOrEqual(require('../xr/xrPanel').textWidth('Primary directions', 38));
+		setLang('zh');
+	});
+	test('找星 / 天象两页:说明写到动作按钮跟前为止;单子还没来也占着位置,板高不变;字都写得下', ()=>{
+		['zh', 'en'].forEach((lang)=>{
+			setLang(lang);
+			['find', 'events'].forEach((tab)=>{
+				const lay = layoutPanel(fullest(tab));
+				const note = lay.labels.find((l)=>l.note);
+				const first = Math.min(...lay.buttons.filter((b)=>Math.abs(b.y + b.h / 2 - note.y) < 1).map((b)=>b.x));
+				expect(note.x + note.w).toBeLessThanOrEqual(first);
+				lay.buttons.filter((b)=>b.sub).forEach((b)=>expect(textWidth(b.sub, 32)).toBeLessThanOrEqual(b.w - 48));
+				const s = fullest(tab);
+				expect(layoutPanel({ ...s, [tab]: { ...s[tab], items: [], actions: [] } }).height).toBe(lay.height);
+			});
+		});
 		setLang('zh');
 	});
 	test('没内容的页不出;只有一页时不画页签', ()=>{

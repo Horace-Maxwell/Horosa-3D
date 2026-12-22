@@ -9,6 +9,7 @@ import { registerLocalComputeRoute } from '../utils/localCompute';
 import { safeLocalStorageGet, safeLocalStorageSet } from '../utils/safeStorage';
 import { getEngine } from './engine/engineClient';
 import { installQuestRoutes } from './engine/routes';
+import { starLoader } from './engine/starCatalog';
 
 export const QUEST_ENGINE_BASE = './engine/';
 
@@ -16,7 +17,7 @@ registerLocalComputeRoute('/user/check', ()=>null);
 registerLocalComputeRoute('/common/time', ()=>Date.now());
 registerLocalComputeRoute('/ziwei/rules', ()=>null);
 safeLocalStorageSet('horosaBackendIdentityOff', '1');   // 存不了也只是多一次本机握手失败,不影响使用
-installQuestRoutes(getEngine({ baseUrl: QUEST_ENGINE_BASE }));
+installQuestRoutes(getEngine({ baseUrl: QUEST_ENGINE_BASE }), { holdCharts: true, stars: starLoader(`${QUEST_ENGINE_BASE}stars.json`) });
 
 // 主限法天球首次打开就站在球心(桌面版默认是外视整球的「天球仪」档)。只在头显上从没选过视角时种下;
 // 之后用户在天球里切换的视角照常被记住。头显版的本机存储与桌面版互不相干

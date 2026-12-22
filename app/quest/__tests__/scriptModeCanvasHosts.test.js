@@ -18,6 +18,8 @@ const LIBS = {
 		['xr/threeXR.js', /ins\.relabel\(\)/],
 		['xr/babylonXR.js', /ins\.relabel\(\)/],
 	],
+	// 太阳系模型的行星名与说明
+	'xr/orrery.js': [['xr/babylonXR.js', /orrery\.repaint\(\)/]],
 };
 
 function walk(dir, out){

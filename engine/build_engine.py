@@ -4,48 +4,39 @@
 用法:python3 build_engine.py <输出目录> --web <主仓源码树的 Horosa-Web> [--cache <工具链缓存>](build_quest.sh 会传)
 
 输出目录结构:
-  worker.mjs            引擎线程(Web Worker,模块型)
-  pyodide/              Pyodide 运行时(5 个文件)
-  wheels/               依赖 wheel(pyswisseph 为本仓自编的 wasm 版,其余为 Pyodide 官方包)
-  horosa.zip            引擎入口 + 桌面版计算服务源码 + 运行所需数据(星表 / 精简星历)
+  worker.mjs / boot.mjs 引擎线程(Web Worker,模块型)与起引擎的公用部分
+  pyodide/              Pyodide 运行时(5 个文件;标准库编成字节码)
+  horosa.pack.gz        引擎入口 + 桌面版计算服务源码(字节码)+ 依赖 + 星历库 + 运行所需数据(星表 / 精简星历)
+  snapshot-<摘要>.bin.gz 解释器起好、计算模块导入完的内存快照:第二次打开起直接铺回来(没有它也能起,只是慢)
+  stars.json            亮星星表(按列;前端直接读,不经引擎)
   manifest.json         版本 / 清单 / 各文件 sha256
 
 取舍(config/quest_release.json 单一出处):
   · 源码:sourceDirs 下全部 .py(不按实测裁剪 —— 冷门选项走到的 import 也在);
   · 数据:dataFiles + sourceDirs 下的小数据文件(排除 dataExcludeDirs / dataExcludeSuffixes);
   · 星历:ephemerisFiles(1200–3000 年,第 0 阶段实测与全量一致)。
-工具链缓存默认 ~/Library/Caches/horosa-quest(pyodide-<版本>/ 与 wheels/;来历见 toolchain/README.md)。
+运行时取自本机缓存 ~/Library/Caches/horosa-quest(pyodide-<版本>/),依赖 wheel 在仓里 toolchain/wheels/;来历见 toolchain/README.md。
 """
 import argparse
 import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUEST = os.path.dirname(HERE)
 PYODIDE_FILES = ['pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json']
 SWE_DIR = 'flatlib-ctrad2/flatlib/resources/swefiles'
-# zip 内固定时间戳:同一输入两次打包逐字节相同(离线缓存按 sha256 判更新)
-ZIP_TIME = (2026, 1, 1, 0, 0, 0)
-
-
 def sha256(path):
     h = hashlib.sha256()
     with open(path, 'rb') as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b''):
             h.update(chunk)
     return h.hexdigest()
-
-
-def zip_add(z, src, arc):
-    info = zipfile.ZipInfo(arc, ZIP_TIME)
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = 0o644 << 16
-    with open(src, 'rb') as fh:
-        z.writestr(info, fh.read(), compresslevel=9)
 
 
 def collect_sources(web, cfg):
@@ -72,6 +63,28 @@ def collect_sources(web, cfg):
     return files
 
 
+def patch_runtime(path):
+    """铺内存快照之前先把内存扩到装得下:这一版 Pyodide 按快照长度设的初始内存不起作用(内存是 wasm 模块自带的),
+    快照比出厂的 30 MB 大就铺不回来。"""
+    s = open(path, encoding='utf-8').read()
+    old = 'return Module.HEAP8.set(t),l};'
+    new = 'return Module.HEAP8.length<t.length&&growMemory(t.length),Module.HEAP8.set(t),l};'
+    if s.count(old) != 1 or 'growMemory=' not in s:
+        sys.exit('Pyodide 换了版本?找不到铺快照的那一句,补丁没打上(见 patch_runtime)')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(s.replace(old, new))
+
+
+def check_toolchain(cache):
+    """运行时与 wheel 的内容要与登记的一致(缓存被换过、下错版本当场停)。"""
+    for line in open(os.path.join(HERE, 'toolchain', 'SHA256SUMS'), encoding='utf-8'):
+        want, rel = line.split()
+        path = os.path.join(os.path.join(HERE, 'toolchain') if rel.startswith('wheels/') else cache, rel)
+        got = hashlib.sha256(open(path, 'rb').read()).hexdigest() if os.path.isfile(path) else '缺文件'
+        if got != want:
+            sys.exit('工具链与 engine/toolchain/SHA256SUMS 对不上:%s(%s)' % (path, got))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out')
@@ -82,38 +95,55 @@ def main():
     web = os.path.realpath(args.web)
     out = os.path.realpath(args.out)
     pyodide_dir = os.path.join(args.cache, 'pyodide-%s' % cfg['pyodide'])
-    wheel_dir = os.path.join(args.cache, 'wheels')
-    for need in (pyodide_dir, wheel_dir):
-        if not os.path.isdir(need):
-            sys.exit('缺工具链缓存:%s(见 engine/toolchain/README.md)' % need)
+    wheel_dir = os.path.join(HERE, 'toolchain', 'wheels')
+    if not os.path.isdir(pyodide_dir):
+        sys.exit('缺工具链缓存:%s(见 engine/toolchain/README.md)' % pyodide_dir)
+    check_toolchain(args.cache)
 
     if os.path.isdir(out):
         shutil.rmtree(out)
     os.makedirs(os.path.join(out, 'pyodide'))
-    os.makedirs(os.path.join(out, 'wheels'))
-    shutil.copy2(os.path.join(HERE, 'worker.mjs'), os.path.join(out, 'worker.mjs'))
     for f in PYODIDE_FILES:
         shutil.copy2(os.path.join(pyodide_dir, f), os.path.join(out, 'pyodide', f))
-
-    wheels = []
-    for prefix in cfg['wheels']:
-        hits = sorted(f for f in os.listdir(wheel_dir) if f.startswith(prefix + '-') and f.endswith('.whl'))
-        if len(hits) != 1:
-            sys.exit('wheel 不唯一或缺失:%s → %s' % (prefix, hits))
-        shutil.copy2(os.path.join(wheel_dir, hits[0]), os.path.join(out, 'wheels', hits[0]))
-        wheels.append(hits[0])
+    patch_runtime(os.path.join(out, 'pyodide', 'pyodide.asm.mjs'))
 
     sources = collect_sources(web, cfg)
     missing = [p for p in sources if not os.path.isfile(p)]
     if missing:
         sys.exit('源文件缺失:%s' % missing[:5])
-    zpath = os.path.join(out, 'horosa.zip')
-    with zipfile.ZipFile(zpath, 'w') as z:
-        for arc, src in (('engine/horosa_engine.py', os.path.join(HERE, 'py', 'horosa_engine.py')),
-                         ('engine/cherrypy/__init__.py', os.path.join(HERE, 'py', 'cherrypy', '__init__.py'))):
-            zip_add(z, src, arc)
+    node = os.environ.get('HOROSA_QUEST_NODE', 'node')
+    with tempfile.TemporaryDirectory(prefix='horosa-engine-') as tree:
+        def put(src, arc):
+            dst = os.path.join(tree, arc)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+        for cur, _, names in os.walk(os.path.join(HERE, 'py')):
+            for n in names:
+                if n.endswith('.py'):
+                    p = os.path.join(cur, n)
+                    put(p, 'engine/' + os.path.relpath(p, os.path.join(HERE, 'py')))
         for p in sources:
-            zip_add(z, p, os.path.relpath(p, web))
+            put(p, os.path.relpath(p, web))
+        # 依赖 wheel 拆开并进同一个包(site/):开机时不必逐个装
+        for prefix in cfg['wheels']:
+            hits = sorted(f for f in os.listdir(wheel_dir) if f.startswith(prefix + '-') and f.endswith('.whl'))
+            if len(hits) != 1:
+                sys.exit('wheel 不唯一或缺失:%s → %s' % (prefix, hits))
+            with zipfile.ZipFile(os.path.join(wheel_dir, hits[0])) as z:
+                z.extractall(os.path.join(tree, 'site'))
+        for f in ('boot.mjs', 'worker.mjs'):
+            shutil.copy2(os.path.join(HERE, f), os.path.join(out, f))
+        # 编成字节码、打包、做快照(要用头显上那一个 Pyodide 来做,见 precompile.mjs)
+        cases = os.path.join(os.path.dirname(tree), os.path.basename(tree) + '-cases.json')
+        with open(cases, 'w', encoding='utf-8') as fh:
+            subprocess.run([sys.executable, os.path.join(HERE, 'verify', 'cases.py')], stdout=fh, check=True)
+        try:
+            r = subprocess.run([node, os.path.join(HERE, 'precompile.mjs'), out, tree, cases], stdout=subprocess.PIPE, text=True)
+        finally:
+            os.remove(cases)
+        if r.returncode:
+            sys.exit('引擎预编译失败:%s' % (r.stdout.strip() or '见上'))
+        made = json.loads(r.stdout.strip().split('\n')[-1])
 
     files = {}
     for cur, _, names in os.walk(out):
@@ -123,15 +153,15 @@ def main():
     manifest = {
         'version': cfg['version'],
         'pyodide': cfg['pyodide'],
-        'wheels': wheels,
-        'source': 'horosa.zip',
+        'source': 'horosa.pack.gz',
+        'snapshot': made['snapshot'],
         'files': files,
     }
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=1, sort_keys=True)
     total = sum(v['bytes'] for v in files.values())
-    print('engine built: %s  %.1f MB  (horosa.zip %.1f MB, %d source/data files)' % (
-        out, total / 1e6, os.path.getsize(zpath) / 1e6, len(sources)))
+    print('engine built: %s  %.1f MB  (源码与数据 %d 件 %.1f MB,快照 %.1f MB,铺回来 %d ms)' % (
+        out, total / 1e6, made['files'], files['horosa.pack.gz']['bytes'] / 1e6, files[made['snapshot'] + '.gz']['bytes'] / 1e6, made['thawMs']))
 
 
 if __name__ == '__main__':

@@ -6,7 +6,8 @@
   · 数值:|差| ≤ max(ABS_TOL, REL_TOL·|值|)。
       ABS_TOL = 1e-5(度量单位多为度:1e-5° = 0.036 角秒,肉眼与任何显示精度都分辨不出)。
       第 0 阶段实测最大差 2.7e-6°(拓扑法位置圈,swisseph 自身病态)。
-  · 时刻文本(YYYY-MM-DD / YYYY/MM/DD hh:mm:ss):允许相差 ±1 秒(主限应期四舍五入到秒,末位舍入会跨秒)。
+  · 时刻文本(YYYY-MM-DD / YYYY/MM/DD hh:mm:ss):允许相差 ±1 秒(主限应期四舍五入到秒,末位舍入会跨秒);
+    日期与钟点分在 date / time 两格的,合起来按同一条判。
   · 并列行:数组里的对象若只是先后不同(值相等的并列项),整体排序后再比。
   · 角度回绕:0 与 360 视同(差值按 360 取模后再判)。
   · 对冲点平手:MC/IC、Asc/Desc、北交/南交 两两正对(相距恰 180°),到二者的容许度数学上完全相等;
@@ -26,6 +27,7 @@ import sys
 
 ABS_TOL = 1e-5
 REL_TOL = 1e-12
+CLOCK = ('date', 'time')
 DT_RE = re.compile(r'^(-?\d{1,4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})$')
 
 
@@ -111,6 +113,11 @@ def walk(a, b, p, acc):
         if opposite_tie(a, b):
             acc.ties += 1
             skip |= {'id', 'asp'}
+        if all(isinstance(d.get(k), str) for d in (a, b) for k in CLOCK) \
+                and (a['date'], a['time']) != (b['date'], b['time']) \
+                and dt_close('%(date)s %(time)s' % a, '%(date)s %(time)s' % b):
+            acc.dt_1s += 1   # 日期与钟点分两格写的同一个时刻(天象单子)
+            skip |= set(CLOCK)
         for k in a:
             if k in b and k not in skip:
                 walk(a[k], b[k], '%s.%s' % (p, k), acc)

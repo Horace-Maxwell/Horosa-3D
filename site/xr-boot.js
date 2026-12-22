@@ -7,6 +7,7 @@
 //   promise    申请的结果:会话,或 null(没申请 / 没申请到)
 //   session / painter
 //   setStatus({ text, sub, frac })   加载画面上的字与进度(0–1);换模块时的加载画面共用
+//   engine     提前起好的计算引擎线程 { worker, messages, error, taken }(起不了是 null)
 //   leaving    应用自己决定退出(不是系统收走会话):不再自动回来
 //   createPainter(session, opts)     往会话里画加载画面 → { ready, release(), stop() }(会话管家换模块时也用它)
 (function(win){
@@ -32,10 +33,21 @@
 	var status = {
 		title: zh ? '星阙 3D' : 'Horosa 3D',
 		text: zh ? '正在载入…' : 'Loading…',
-		sub: firstRun ? (zh ? '首次打开约下载 60 MB,之后几秒即开、断网可用' : 'First launch downloads about 60 MB. After that it opens in seconds, even offline.') : '',
+		sub: firstRun ? (zh ? '首次打开约下载 30 MB,之后几秒即开、断网可用' : 'First launch downloads about 30 MB. After that it opens in seconds, even offline.') : '',
 		frac: 0.05,
 	};
 	var statusRev = 1;
+
+	// 计算引擎的线程现在就起:等应用脚本下载、解析完再起要白等近一秒(头显上更久)。应用起来后接过去
+	// (quest/engine/engineClient.js);接手之前它报的消息先记着
+	function startEngine(){
+		try{
+			var e = { worker: new win.Worker(new win.URL('engine/worker.mjs', doc.baseURI), { type: 'module' }), messages: [], error: null, taken: false };
+			e.worker.onmessage = function(ev){ e.messages.push(ev.data); };
+			e.worker.onerror = function(ev){ e.error = ev || {}; };
+			return e;
+		}catch(err){ return null; }   // 起不了:应用自己会再起一次并报原因
+	}
 
 	function setStatus(next){
 		var changed = false;
@@ -356,6 +368,7 @@
 	// marks:申请 / 拿到会话 / 加载画面第一帧的时刻(毫秒,从网页打开算起),真机核对「4 秒内出画面」用
 	var boot = { marks: {}, state: 'idle', session: null, painter: null, promise: null, error: null, leaving: false, setStatus: setStatus, getStatus: function(){ return Object.assign({}, status); }, createPainter: createPainter, INIT: INIT };
 	win.HorosaXrBoot = boot;
+	boot.engine = startEngine();
 
 	// 会话已经结束、页面却又摆在人面前:头显浏览器会把还活着的旧页面接给新一次打开(从主页回来、重开得快时都见过),
 	// 启动脚本早跑过了,不管的话人看到的就是一个平面窗口。重新载入 = 当成一次新的打开,照样直接进沉浸。
@@ -447,12 +460,41 @@
 		asking += 1;
 		var done = function(){ asking -= 1; };
 		var p;
-		try{ p = nav.xr.requestSession(mode, init); }catch(e){ p = Promise.reject(e); }
+		try{ p = open(mode, init); }catch(e){ p = Promise.reject(e); }
 		return p.then(function(s){ done(); track(s); return s; }, function(e){ done(); throw e; });
 	};
 
+	// 看见房间(见 app/quest/xr/roomView.js):用户在面板里选了,就要透视的会话;要不到照常开沉浸的。
+	// 要之前先记一笔,应用自己画稳了(roomView.roomSteady)、或者好好退出时擦掉:万一这台头显一要透视就出事,
+	// 下次打开见着这一笔就不再要,不会反复打不开。这一次被拒过,这次打开就不再要
+	var ROOM = 'horosa.quest.room.v1';
+	var TRY = 'horosa.quest.roomTry.v1';
+	function store(k, v){ try{ if(v === undefined){ return win.localStorage.getItem(k); } win.localStorage.setItem(k, v); }catch(e){ /* 存不了 */ } return null; }
+	var refused = false;
+	function open(mode, init){
+		if(mode !== 'immersive-vr' || refused || store(ROOM) !== '1'){ return nav.xr.requestSession(mode, init); }
+		if(store(TRY) === '1'){
+			store(ROOM, '0');
+			store(TRY, '0');
+			return nav.xr.requestSession(mode, init);
+		}
+		store(TRY, '1');
+		var p;
+		try{ p = nav.xr.requestSession('immersive-ar', init); }catch(e){ p = Promise.reject(e); }
+		return p.then(function(s){
+			var calm = function(){ store(TRY, '0'); };
+			s.addEventListener('end', calm);
+			win.addEventListener('pagehide', calm);
+			return s;
+		}, function(e){
+			store(TRY, '0');
+			if(e && e.name === 'InvalidStateError'){ throw e; }      // 别的页面占着会话:照原来的办法再试
+			refused = true;
+			return nav.xr.requestSession(mode, init);
+		});
+	}
 	function attempt(i){
-		var go = function(){ return nav.xr.requestSession('immersive-vr', INIT); };
+		var go = function(){ return open('immersive-vr', INIT); };
 		var wait = whenVisible();
 		return (wait ? wait.then(go) : go()).catch(function(e){
 			boot.error = e;

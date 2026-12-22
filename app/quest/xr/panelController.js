@@ -1,9 +1,11 @@
 // 「调整」面板的开合 / 悬停 / 点选逻辑(与引擎无关;three.js 与 Babylon 两边的沉浸模式共用)。
 //   app:应用给的 { getState(): 面板状态, act(id): 执行 }(时间、命盘、模块、各模块自己的显示项)
-//   local:引擎这边自己管的 { view(): 视角按钮, toggles(): 本地开关, lens(): 放大镜大小, labels(): 名牌大小(天文馆), owns(id), act(id), exit() }
+//   local:引擎这边自己管的 { view(): 视角按钮, toggles(): 本地开关, lens(): 放大镜大小, labels(): 名牌大小(天文馆), space?(): 「宇宙」页, session?(): 当前会话(「房间」那一行看它能不能透视), owns(id), act(id), exit(),
+//     pages?(tab): 天文馆自己的几页 { find, events, places },shown?(tab): 换到了某一页 }
 // 分页(时间 / 显示 / 视角 / 更多)的当前页由这里记着,点页签只换页、不交给应用
 import { layoutPanel, hitPanel, panelSignature, EXIT_ARM_SECONDS } from './xrPanel';
 import { LANGS, getLang, setLang } from '../questI18n';
+import { roomAct, roomItems } from './roomView';
 
 export const PRESS_SECONDS = 0.16;
 
@@ -32,6 +34,9 @@ export function createPanelController({ app, local = {} }){
 			view: local.view ? local.view() : (base.view || []),
 			lens: local.lens ? local.lens() : (base.lens || []),
 			labels: local.labels ? local.labels() : (base.labels || []),
+			space: local.space ? local.space() : null,
+			room: local.session ? roomItems(local.session()) : [],
+			...(local.pages ? local.pages(tab) : {}),
 			tab,
 			// 语言一行:两种引擎、三个模块都有(换了之后整个头显版的字跟着换)
 			langs: LANGS.map((l)=>({ id: `lang:${l.id}`, label: l.label, active: getLang() === l.id })),
@@ -144,8 +149,11 @@ export function createPanelController({ app, local = {} }){
 				}
 			}else if(id.startsWith('tab:')){
 				tab = id.slice('tab:'.length);
+				if(local.shown){ local.shown(tab); }
 			}else if(id.startsWith('lang:')){
 				setLang(id.slice('lang:'.length));   // 订阅了语言变化的各处(面板 / 名牌 / 信息卡 / 平面画面)自己重画
+			}else if(id.startsWith('room:')){
+				roomAct(id);
 			}else if(local.owns && local.owns(id)){
 				local.act(id);
 			}else if(app && app.act){

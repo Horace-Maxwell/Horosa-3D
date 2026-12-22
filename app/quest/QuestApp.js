@@ -17,12 +17,12 @@ import { fieldsToParams } from '../models/astro/fields';
 import { randomStr } from '../utils/helper';
 import { getEngine } from './engine/engineClient';
 import { installSceneLabelLang } from './questCanvasLang';
-import { lastQuestComputeError } from './engine/routes';
+import { lastQuestComputeError, startAppCharts } from './engine/routes';
 import { QUEST_ENGINE_BASE } from './questBoot';
 import BootScreen from './BootScreen';
 import { xrBoot, setXrLoading, xrLoadingText, XR_FAIL_READ_MS, XR_STALL_MS, CRASH_AGAIN_MS, retrying } from './xrLoading';
 import ProfilePanel from './ProfilePanel';
-import { nowProfile, deviceNowProfile, profileToFields, profileFromFields, patchFields, profileSummary, profileDisplayName } from './questProfile';
+import { nowProfile, homeNowProfile, deviceNowProfile, profileToFields, profileFromFields, patchFields, profileSummary, profileDisplayName } from './questProfile';
 import { loadProfiles, saveProfile, removeProfile, loadSession, saveSession } from './questStore';
 import { SCALE_PRESETS, readScalePref, applyScale } from './questScale';
 import { MODULES } from './questModules';
@@ -41,10 +41,13 @@ installSceneLabelLang();
 const moduleNeedsChart = (key)=>!!(MODULES.find((m)=>m.key === key) || {}).needsChart;
 // 「没算出来」又没有更具体的原因:状态里存这个记号,显示时按当前语言写(切语言后跟着换)
 const NO_CHART = 'quest:no-chart';
+const PLACE_WAIT_MS = 4000;   // 认所在城市最多等这么久(城市库没下载下来等),之后先按北京算
 const failureMessage = (f)=>(f === NO_CHART ? L('没能算出这一盘', 'Couldn’t calculate this chart') : f);
 
+// 当前命盘(天文馆挂载之前先算好它的天空用);settled = 地点定下来了(首次打开要先认头显在哪座城市)
+const skyFields = { current: null, settled: Promise.resolve() };
 const LOAD = {
-	planetarium: ()=>import(/* webpackChunkName: "quest-planetarium" */ './panes/PlanetariumPane').then((m)=>(m.preload ? m.preload().then(()=>m) : m)),
+	planetarium: ()=>import(/* webpackChunkName: "quest-planetarium" */ './panes/PlanetariumPane').then((m)=>(m.preload ? m.preload(skyFields.settled.then(()=>skyFields.current)).then(()=>m) : m)),
 	chart3d: ()=>import(/* webpackChunkName: "quest-chart3d" */ './panes/Chart3DPane'),
 	pdsphere: ()=>import(/* webpackChunkName: "quest-pdsphere" */ './panes/PdSpherePane'),
 };
@@ -82,7 +85,7 @@ function initialProfile(){
 			return hit;
 		}
 	}
-	return nowProfile();
+	return homeNowProfile() || nowProfile();
 }
 
 function initialModule(){
@@ -135,6 +138,7 @@ export default function QuestApp(){
 	const [profiles, setProfiles] = useState(()=>loadProfiles());
 	const [profile, setProfile] = useState(initialProfile);
 	const [fields, setFields] = useState(()=>profileToFields(profile));
+	const [placed, setPlaced] = useState(()=>profile.id !== 'now' || !!homeNowProfile());
 	const [chartObj, setChartObj] = useState(null);
 	const [computing, setComputing] = useState(false);
 	const [failure, setFailure] = useState(null);
@@ -244,6 +248,7 @@ export default function QuestApp(){
 	const chartSeq = useRef(0);
 	const fieldsRef = useRef(fields);
 	fieldsRef.current = fields;
+	skyFields.current = fields;
 	const profileIdRef = useRef(profile.id);
 	profileIdRef.current = profile.id;
 
@@ -294,9 +299,9 @@ export default function QuestApp(){
 		if(engineSettled){ registerQuestPwa(); }
 	}, [engineSettled]);
 
-	// 盘:fields 变了且引擎就绪 → 重算(只认最新一发)
+	// 盘:fields 变了且引擎就绪 → 重算(只认最新一发);首次打开等地点认完,不先算一张没人要的
 	useEffect(()=>{
-		if(!ready){
+		if(!ready || !placed){
 			return;
 		}
 		const seq = ++chartSeq.current;
@@ -304,6 +309,7 @@ export default function QuestApp(){
 		param.cid = null;
 		param.includePrimaryDirection = false;
 		setComputing(true);
+		startAppCharts();
 		const fail = (fallback)=>{
 			const err = lastQuestComputeError();
 			setFailure(err ? err.message : fallback);
@@ -331,21 +337,25 @@ export default function QuestApp(){
 			setComputing(false);
 			fail((e && e.message) || NO_CHART);
 		});
-	}, [fields, ready]);
+	}, [fields, ready, placed]);
 
-	// 首次打开(没有上次的命盘):把「此刻」换成头显所在城市(离线城市库按系统时区名找)
+	// 没有上次的命盘、也还不知道头显在哪座城市:按系统时区名在离线城市库里认,把「此刻」换成那里
 	useEffect(()=>{
-		if(profile.id !== 'now'){
+		if(placed){
 			return;
 		}
-		deviceNowProfile().then((p)=>{
-			if(!mountedRef.current || profileIdRef.current !== 'now'){
-				return;   // 用户已经换了别的命盘
+		skyFields.settled = Promise.race([deviceNowProfile(), new Promise((r)=>{ window.setTimeout(r, PLACE_WAIT_MS); })]).catch(()=>null).then((p)=>{
+			if(!mountedRef.current){
+				return;
 			}
-			const next = profileToFields(p);
-			fieldsRef.current = next;
-			setProfile(p);
-			setFields(next);
+			if(p && profileIdRef.current === 'now'){   // 等的时候用户已经换了别的命盘:不动
+				const next = profileToFields(p);
+				fieldsRef.current = next;
+				skyFields.current = next;
+				setProfile(p);
+				setFields(next);
+			}
+			setPlaced(true);
 		});
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);

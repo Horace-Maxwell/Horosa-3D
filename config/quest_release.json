@@ -6,7 +6,6 @@
   "wheels": [
     "pyswisseph",
     "jsonpickle",
-    "pyyaml",
     "six",
     "python_dateutil"
   ],

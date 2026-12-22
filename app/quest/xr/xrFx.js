@@ -103,6 +103,7 @@ export function createSounds({ enabled = ()=>true, makeContext = null } = {}){
 		return ctx;
 	};
 	return {
+		context: ensure,      // 环境声(ambience)用同一个
 		// 进沉浸那一下(点按钮的用户手势里)先建好:之后在头显里响就不会被自动播放策略拦
 		prime(){
 			const c = ensure();

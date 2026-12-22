@@ -1,7 +1,7 @@
 // 头显版命盘层:校验 / 命盘 ↔ fields / 3D 页回写 / 离线地名 / 本机存储 / 界面大小。
 import {
-	validateProfile, isLeapYear, normalizeTime, nowProfile, deviceNowProfile, clockIn, profileToFields, profileFromFields,
-	patchFields, searchPlaces, zoneForPlace, profileSummary, placeRecord, zoneOfDate,
+	validateProfile, isLeapYear, normalizeTime, nowProfile, deviceNowProfile, homeNowProfile, HOME_KEY, zoneOfDate, clockIn, profileToFields, profileFromFields,
+	patchFields, searchPlaces, zoneForPlace, profileSummary, placeRecord,
 } from '../questProfile';
 import { loadProfiles, saveProfile, removeProfile, loadSession, saveSession, PROFILES_KEY, MAX_PROFILES } from '../questStore';
 import { autoScale, resolveScale, SCALE_MIN, SCALE_MAX } from '../questScale';
@@ -114,6 +114,27 @@ describe('此刻 / 摘要', ()=>{
 		const bad = await deviceNowProfile(d, 'Etc/Unknown_Place');
 		expect(bad.place.name).toBe('北京');
 		expect(bad.zone).toBe('+08:00');
+	});
+	test('认出过所在城市就记着:下次开机当场就有,不再载城市库;换了时区名或时区已对不上就不算', async ()=>{
+		const d = new Date(Date.UTC(2026, 11, 8, 3, 45, 0));
+		const place = { name: '上海', en: 'Shanghai', region: '中国', gpsLat: 31.23, gpsLon: 121.47 };
+		window.localStorage.removeItem(HOME_KEY);
+		expect(homeNowProfile(d, 'Asia/Shanghai')).toBeNull();
+		window.localStorage.setItem(HOME_KEY, JSON.stringify({ tz: 'Asia/Shanghai', place }));
+		const here = zoneOfDate(d) === '+08:00';
+		const p = homeNowProfile(d, 'Asia/Shanghai');
+		if(here){
+			expect(p).toMatchObject({ id: 'now', zone: '+08:00', time: '11:45:00', place: { name: '上海', en: 'Shanghai' } });
+			expect(await deviceNowProfile(d, 'Asia/Shanghai')).toEqual(p);
+		}else{
+			expect(p).toBeNull();
+		}
+		expect(homeNowProfile(d, 'Asia/Tokyo')).toBeNull();
+		window.localStorage.setItem(HOME_KEY, '{坏的');
+		expect(homeNowProfile(d, 'Asia/Shanghai')).toBeNull();
+		window.localStorage.setItem(HOME_KEY, JSON.stringify({ tz: 'Asia/Shanghai', place: { name: 'x' } }));
+		expect(homeNowProfile(d, 'Asia/Shanghai')).toBeNull();
+		window.localStorage.removeItem(HOME_KEY);
 	});
 	test('profileSummary', ()=>{
 		expect(profileSummary(base)).toBe('1990-06-15 08:30 · 北京');

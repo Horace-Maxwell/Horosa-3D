@@ -3,7 +3,7 @@
 // 模块交进来一个 adapter:
 //   pick(ray)         → target | null    ray = { origin:{x,y,z}, direction:{x,y,z} }(世界坐标)
 //                        target = { key, ... }(key 唯一认这个对象;其余字段模块自用)
-//   label(target)     → { title, kicker }(名牌上写的;要便宜,每次换悬停对象调一次)
+//   label(target, from) → { title, kicker }(名牌上写的;要便宜,每次换悬停对象调一次);from = 开着信息卡的那一个(没有 / 就是它自己 = null)
 //   detail(target)    → { kicker, title, subtitle, rows: [[标签, 值]], list?: { title, items: [{ id, text, active }] } }
 //   position(target)  → 此刻的世界坐标 {x,y,z} | null(播放时会动;准星、信息卡、锁定都跟它)
 //   emptyPick?(ray)   → target | null    点空处时给个「这片天区」之类的读数对象(天文馆);没有就收起信息卡
@@ -90,7 +90,7 @@ export function createInspector(adapter, { clock } = {}){
 		tag = null;
 		if(hover){
 			try{
-				tag = a.label ? a.label(hover) : { title: hover.key };
+				tag = a.label ? a.label(hover, selected && keyOf(selected) !== keyOf(hover) ? selected : null) : { title: hover.key };
 			}catch(e){
 				tag = { title: hover.key };
 			}

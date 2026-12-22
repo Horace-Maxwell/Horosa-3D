@@ -21,6 +21,13 @@ CONFIG = os.path.join(QUEST, 'config', 'quest_release.json')
 # 桌面版 public/ 里头显三模块用不到的大件(名人库 / 相法与风水视觉模型 / 塔罗牌面 / 导出 PDF 用字体)
 PRUNE_DIRS = ('astrodata', 'xf-vision', 'fs-vision', 'tarot-art', 'fengshui', 'fonts')
 
+# 目录要留、里面这几张源码里没人用的图不留
+PRUNE_FILES = ('planetarium/ground-observatory.png', 'planetarium/foreground-ground.jpg')
+PANORAMA = 'planetarium/horizon-panorama'
+# 换成裁掉天空的那一份(scripts/sky/cut_ground.py 从主仓这张图做出来的);主仓换了图要重做
+PANORAMA_SRC = '199540d2572b8ac0'
+SKY = os.path.join(QUEST, 'app', 'assets', 'sky')
+
 SPLASH = '''<div id="root"><div class="q-splash" role="status" aria-live="polite">
 <svg viewBox="0 0 300 300" aria-hidden="true"><circle cx="150" cy="150" r="120" class="q-t"/><circle cx="150" cy="150" r="7" class="q-s"/></svg>
 <div><div class="q-n">星阙 3D</div><div class="q-m">正在载入…</div></div></div>
@@ -39,6 +46,37 @@ def sha_file(path):
         for chunk in iter(lambda: fh.read(1 << 20), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def slim(root):
+    """只为少下载:用不到的图去掉;天文馆的地面全景 PNG(5 MB)换成同尺寸、裁掉天空的 WebP(四百多 KB);
+    字体每款只留 woff2(头显浏览器只会取它)。"""
+    for f in PRUNE_FILES:
+        os.remove(os.path.join(root, f))   # 主仓哪天改了名会在这里停下
+    png = os.path.join(root, PANORAMA + '.png')
+    if sha_file(png)[:16] != PANORAMA_SRC:
+        raise SystemExit('主仓的地面全景图换过了:用 scripts/sky/cut_ground.py 重做 app/assets/sky/ground.webp,再改 PANORAMA_SRC')
+    os.remove(png)
+    shutil.copytree(SKY, os.path.join(root, 'sky'))
+    os.rename(os.path.join(root, 'sky', 'ground.webp'), os.path.join(root, PANORAMA + '.webp'))
+    os.remove(os.path.join(root, 'sky', 'CREDITS.md'))      # 写进第三方声明那一页
+    hits = 0
+    for n in sorted(os.listdir(root)):
+        if n.endswith('.js'):
+            p = os.path.join(root, n)
+            code = open(p, encoding='utf-8').read()
+            if PANORAMA + '.png' in code:
+                hits += 1
+                with open(p, 'w', encoding='utf-8') as fh:
+                    fh.write(code.replace(PANORAMA + '.png', PANORAMA + '.webp'))
+    if not hits:
+        raise SystemExit('没有脚本引用地面全景图了?换成 WebP 的那一步要跟着改')
+    fonts = os.path.join(root, 'static')
+    names = set(os.listdir(fonts))
+    kept = {n.split('.')[0] for n in names if n.endswith('.woff2')}
+    for n in names:
+        if n.endswith(('.ttf', '.woff')) and n.split('.')[0] in kept:
+            os.remove(os.path.join(fonts, n))
 
 
 def rewrite_index(path, cfg):
@@ -84,6 +122,7 @@ def main():
     shutil.copytree(a.app, a.out)
     for d in PRUNE_DIRS:
         shutil.rmtree(os.path.join(a.out, d), ignore_errors=True)
+    slim(a.out)
     shutil.copytree(a.engine, os.path.join(a.out, 'engine'))
     subprocess.run([sys.executable, os.path.join(HERE, 'make_icons.py'), os.path.join(a.out, 'icons')],
                    check=True, stdout=subprocess.DEVNULL)
@@ -97,6 +136,8 @@ def main():
     for src, dst, title in (('LICENSE', 'LICENSE.html', 'GNU Affero General Public License v3'),
                             ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.html', 'Third-party notices')):
         text = open(os.path.join(repo, src), encoding='utf-8').read()
+        if src != 'LICENSE':      # 头显版自己加的天文影像,署名排在最前
+            text = open(os.path.join(SKY, 'CREDITS.md'), encoding='utf-8').read() + '\n\n' + text
         with open(os.path.join(a.out, 'licenses', dst), 'w', encoding='utf-8') as fh:
             fh.write('<!doctype html>\n<html><head><meta charset="utf-8">'
                      '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -155,12 +196,14 @@ def main():
             files.append(rel)
     files.sort()
     total = 0
+    sums = {}
     for rel in files:
         full = os.path.join(a.out, rel)
         total += os.path.getsize(full)
-        digest.update(rel.encode('utf-8') + b'\0' + sha_file(full).encode('ascii') + b'\n')
+        sums[rel] = sha_file(full)
+        digest.update(rel.encode('utf-8') + b'\0' + sums[rel].encode('ascii') + b'\n')
     version = digest.hexdigest()[:16]
-    precache = ['./'] + [f'./{rel}' for rel in files]
+    precache = [['./', sums['index.html'][:16]]] + [[f'./{rel}', sums[rel][:16]] for rel in files]
     sw = open(os.path.join(QUEST, 'site', 'sw.template.js'), encoding='utf-8').read()
     sw = sw.replace('__VERSION__', version).replace('__PRECACHE__', json.dumps(precache, ensure_ascii=False))
     with open(os.path.join(a.out, 'sw.js'), 'w', encoding='utf-8') as fh:

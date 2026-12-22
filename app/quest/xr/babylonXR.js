@@ -25,15 +25,21 @@ import { createPluck, createBallFlight } from './pluck';
 import { createAngleDrag, skyPointDir, sunHours, moonDays, shiftText } from './skyDrag';
 import { mansionFigures, createTrace, pickFigure } from './mansionTrace';
 import { babylonTraceView } from './traceView';
+import { createOrrery } from './orrery';
+import { STEADY_FRAMES, roomSteady } from './roomView';
+import { createAmbience, readAmbience, writeAmbience } from './ambience';
+import { babylonHands } from './handShape';
+import { ERAS, FLY_LY } from './deepStars';
+import { bodyLabel } from './skyEvents';
 import { createMicroGestures, countMicro, hasMicro, playToggle } from './microGestures';
 import { xrProbe, attachProbe, cardProbe } from './xrProbe';
 import { magnetPick } from './magnet';
 import { createSounds, readSoundPref, writeSoundPref, createFlash, createDust, dustRate, drawGlow, drawRing, DUST_LIFE, traceNote } from './xrFx';
 import { watchChartScript } from '../../utils/chartDrawGuard';
-import { L, onLangChange } from '../questI18n';
+import { L, onLangChange, mansionName } from '../questI18n';
 import { createInspector } from './inspector';
-import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody, hitCard } from './holo';
-import { hudFrame, reticlePose, tagPose, cardPose, tagSide } from './hudLayout';
+import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody, cardStopsToss } from './holo';
+import { hudFrame, reticlePose, tagPose, cardPose, tagSide, cardSide } from './hudLayout';
 import { v3, add, sub, dot, scale as vscale, norm, len as vlen, qmul, qnorm, qconj, qrot, qyaw, qarc, qslerp, qangle, qlevel, ease, QI } from './vecMath';
 import {
 	PANEL_W, PANEL_H, PANEL_M, HANDLE_W, HANDLE_H, HANDLE_M, HINT_W, HINT_H, HINT_M,
@@ -44,6 +50,8 @@ import { createPanelController } from './panelController';
 import { createFade } from './fade';
 
 const HINT_SECONDS = 12;
+const FACE_SECONDS = 6;          // 「找星」转过去最多转这么久
+const FACE_DONE = 0.004;         // 差这么一点(弧度)就算转到了
 const LABEL_FRAMES = 30;         // 名牌放大每隔这么多帧重算一次(新建的名牌最多晚半秒放大)
 const REFRESH_FRAMES = 12;       // 面板内容每隔这么多帧比一次指纹(高倍速播放时不至于每几帧就重传整张贴图)
 // 渲染组:天文馆自己用满了 0–3(星名标牌在 2、选中环 / 测距弧在 3),面板放 4、射线放 5,才不会被天文馆的东西压住。
@@ -482,6 +490,7 @@ export function babylonFx(B, scene, ui){
 						const c = lk.mesh.clone(`quest-xr-held-${id}`, null, true);
 						c.parent = null;
 						c.renderingGroupId = UI_GROUP;
+						c.layerMask = 0x0FFFFFFF;       // 天上那颗可能正藏着(真实大小时画成一点光)
 						c.isPickable = false;
 						c.metadata = { questXR: true };
 						c.rotationQuaternion = null;
@@ -583,6 +592,7 @@ export function xrPressTracker(scene){
 
 // opts.inspect():天文馆交来的「指向与查看」接口(见 planetariumInspect);opts.sceneMode(mode):切天文馆的地表 / 外观场景(不动相机)
 const NEAR_M = 0.05;   // 近裁剪面(米)
+const RAD = Math.PI / 180;
 
 // 放大镜圆盘的贴图坐标按「离屏渲染图」摆正:Babylon 的 CreateDisc 把圆盘顶端对到 v = 0,
 // 而渲染目标的图 v = 0 是画面底边 —— 原样贴上去镜内整幅上下颠倒(天空在下、地面在上)。左右本来就对(u 随 x 增)。
@@ -677,7 +687,7 @@ function projectionLayerOf(B, exp){
 }
 
 // opts.sky = 天文馆的天空几何与时钟(见 planetariumSky.js;拖太阳 / 月亮改时间、描二十八宿用),opts.asterisms = 星官数据(描二十八宿)
-export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null, xr: xrApi = null, sky: skyOpt = null, asterisms = null } = {}){
+export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null, xr: xrApi = null, sky: skyOpt = null, asterisms = null, guide: guideOpt = null, cosmos = null } = {}){
 	const B = (typeof window !== 'undefined' && window.BABYLON) || null;
 	const RM = B && B.RenderingManager;
 	const groupsWas = RM ? RM.MAX_RENDERINGGROUPS : null;
@@ -828,7 +838,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 	});
 	// 会话已建好:调用方此时才换沉浸专用的画法(天文馆的带子连线等),等授权那段平面画面不受影响
 	if(onEntered){
-		try{ onEntered(); }catch(e){ /* 换不上就照旧画 */ }
+		try{ onEntered(exp.sessionManager.session); }catch(e){ /* 换不上就照旧画 */ }
 	}
 	// 退出。Babylon 的 exitXRAsync 只在「已在沉浸」(状态 2)时才关会话,而状态要等第一帧到了才从「进入中」变成 2:
 	// 第一帧之前(搭面板出错、应用在会话建好前就卸载)直接让会话管理器结束会话,不然会话根本不关
@@ -949,7 +959,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			if(ui){ handTrack.meshes.forEach((m)=>{ if(m.parent !== ui){ m.parent = ui; } }); }
 		};
 		const sm = exp.sessionManager;
-		const rs = { view: VIEW_GROUND, q: { ...QI }, S: 1, P: v3(0, 0, 0), lockDir: null, lens: 1, outM: OUT_RADIUS_M };
+		const rs = { view: VIEW_GROUND, q: { ...QI }, S: 1, P: v3(0, 0, 0), lockDir: null, face: null, lens: 1, outM: OUT_RADIUS_M };
 		const applyRig = ()=>{
 			if(!rig){
 				return;
@@ -1030,6 +1040,9 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 手势音效(面板「显示」页可关);进沉浸这一下先建好声音上下文
 		let soundOn = readSoundPref();
 		const sounds = createSounds({ enabled: ()=>soundOn });
+		let airOn = readAmbience();
+		const air = createAmbience({ context: ()=>sounds.context(), enabled: ()=>airOn });
+		extras.push(air);
 		extras.push(sounds);   // 搭到一半出错也释放(收尾再放一次无妨)
 		sounds.prime();
 		// 天文馆的天空几何与时钟(拖太阳 / 月亮、描二十八宿);给不出就没有这几样
@@ -1039,6 +1052,64 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		}catch(e){
 			skyApi = null;
 		}
+		// 「带路」(找星、天象、观测地点;见 skyGuide):没有天空几何就没有
+		let guide = null;
+		try{
+			guide = skyApi && typeof guideOpt === 'function' ? guideOpt(skyApi) : null;
+		}catch(e){
+			guide = null;
+		}
+		if(guide && guide.dispose){ extras.push(guide); }
+		// 天转过去、让这一个(单子上的写法,如 body:Mars)到正前方,并打开它的信息卡;刚跳了时刻的等那片天落地再转
+		const lookAt = (id)=>{
+			if(ins){ ins.unlock(); }
+			rs.face = id ? { id, dir: null, left: FACE_SECONDS, shown: false } : null;
+		};
+		// 带着看一遍:转到一样、说一句,隔十来秒换下一样;打开面板就等着(面板上可以停)
+		const tour = { left: 0 };
+		const stepTour = (dt)=>{
+			if(!guide || !guide.events.touring || ctl.open || rs.face){ return; }
+			tour.left -= dt;
+			if(tour.left > 0){ return; }
+			const it = guide.events.next();
+			if(!it){ say(L('今晚就看这些', 'That is tonight\'s sky'), 4); return; }
+			lookAt(it.id);
+			say(it.text, 10);
+			tour.left = 10.5;
+			sounds.play('snap');
+		};
+		// 白天进来天上没有星:开场提示收起后说一声怎么看到星(每次沉浸一回)
+		let dayTold = false;
+		const tellDay = ()=>{
+			const c = dayTold || hintLeft > 0 || ctl.open ? null : cosmosApi();
+			if(!c || !c.on){ return; }
+			dayTold = true;
+			if(c.night() < 0.15 && !(c.deep && c.deep.active) && rs.view === VIEW_GROUND){
+				say(L('现在是白天。想看星星:面板「天象」里的「今晚」,或者在「显示」里关掉大气层', 'It is daytime here. For stars: Menu, Events, Tonight. Or turn off Atmosphere under Show'), 9);
+			}
+		};
+		// 找星、天象、带着看都是对着贴在天上的星说的:正走在星空里、或拨到了别的年代,先回来
+		const comeBack = ()=>{ const d = deepNow(); if(d && d.active){ d.reset(); } };
+		const guideAct = (id)=>{
+			if(/^(find|event|place):|^(find-top|event-place|tour)$/.test(id)){ comeBack(); }
+			const cut = id.indexOf(':');
+			const key = cut < 0 ? '' : id.slice(cut + 1);
+			switch(cut < 0 ? id : id.slice(0, cut)){
+			case 'findcat': guide.find.setCat(key); break;
+			case 'find': guide.find.go(key); lookAt(key); break;
+			case 'find-top': lookAt(guide.find.top()); break;
+			case 'find-path': guide.find.path(); break;
+			case 'evcat': guide.events.setCat(key); break;
+			case 'event': lookAt(guide.events.go(Number(key))); break;
+			case 'tour': guide.events.tour(!guide.events.touring); tour.left = 0; if(guide.events.touring){ ctl.toggle(); syncPanel(); } break;
+			case 'event-place': lookAt(guide.events.there()); break;
+			case 'event-back': guide.events.turn(-1); break;
+			case 'event-ahead': guide.events.turn(1); break;
+			default: guide.places.go(key);
+			}
+			sounds.play('select');
+		};
+		const GUIDE_ID = /^(find|findcat|evcat|event|place):|^(find-top|find-path|event-place|event-back|event-ahead|tour)$/;
 		// 描二十八宿(面板「显示」页开关):figs = 二十八宿图形,idx / fig / t = 正在描的那宿与描法,done = 这次沉浸描完的
 		const trace = { on: false, figs: null, idx: -1, fig: null, t: null, done: new Set(), pos: [], posVer: 0, jd: null, holdPid: null, hover: null, celebrate: 0, clock: 0 };
 		const traceFigs = ()=>{
@@ -1067,22 +1138,60 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				{ id: `view:${VIEW_OUTSIDE}`, label: L('从外面看', 'From outside'), active: rs.view === VIEW_OUTSIDE },
 				{ id: 'view:reset', label: L('复位', 'Reset'), active: false },
 			],
+			session: ()=>session,
 			lens: ()=>lensItems(lensSize),
 			labels: ()=>labelItems(labelSize),
+			space: ()=>{
+				if(!skyApi || !ui){ return null; }
+				const d = deepNow();
+				const open = !!(d && d.open);
+				const century = (y)=>(y === 0 ? L('现在', 'Now') : L(`${y > 0 ? '+' : '−'}${Math.abs(y) / 10000} 万年`, `${y > 0 ? '+' : '−'}${Math.abs(y) / 1000}k yr`));
+				return {
+					models: [
+						{ id: 'orrery:all', label: L('太阳系', 'Solar system'), active: orreryMode() === 'all' },
+						{ id: 'orrery:inner', label: L('内圈与视线', 'Inner planets'), active: orreryMode() === 'inner' },
+						{ id: 'orrery:off', label: L('收起', 'Put away'), active: orreryMode() === 'off' },
+					],
+					stars: d ? [{ id: 'deep:dome', label: L('贴在天上', 'On the sky'), active: !open }, { id: 'deep:open', label: L('真实远近', 'True distances'), active: open }] : [],
+					fly: d ? [{ id: 'deep:fwd', label: L('往前飞', 'Forward'), dim: !open }, { id: 'deep:back', label: L('往后退', 'Back'), dim: !open }, { id: 'deep:home', label: L('回到太阳', 'Back to the Sun'), dim: !open }] : [],
+					eras: d ? ERAS.map((y)=>({ id: `era:${y}`, label: century(y), active: d.era === y })) : [],
+					note: d && d.era !== 0 ? L('每颗星按现在的走向直线推过去,看星座怎么散架', 'Each star keeps its present course: watch the constellations come apart')
+						: open ? L(`一米是八光年,现在离太阳 ${Math.round(cosmosApi().away())} 光年。朝着看的方向飞;走两步也算`, `One metre is 8 light-years. You are ${Math.round(cosmosApi().away())} light-years from the Sun. You fly where you look`)
+							: L('把太阳系摆在面前,或者走进星空:每颗星退到真实的距离', 'Put the solar system in front of you, or step into the stars at their true distances'),
+				};
+			},
 			toggles: ()=>[
 				{ id: 'local:sound', label: L('手势音效', 'Sounds'), on: soundOn },
+				{ id: 'local:air', label: L('环境声', 'Ambience'), on: airOn },
 				...(canTrace() ? [{ id: 'local:trace', label: L('描二十八宿', 'Trace mansions'), on: trace.on }] : []),
 			],
-			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:') || id.startsWith('label:') || id === 'local:sound' || id === 'local:trace',
+			// 只排看得见的那一页的单子(找星要逐颗算在不在天上);别的页只占住位置
+			pages: (tab)=>{
+				if(!guide){ return {}; }
+				if(tab === 'events'){ guide.events.sync(); }
+				const page = (g, on)=>({ cols: g.cols, cats: g.cats(), items: on ? g.items() : [], note: on ? g.note() : '', actions: on ? g.actions() : [] });
+				return { find: page(guide.find, tab === 'find'), events: page(guide.events, tab === 'events'), places: guide.places.items() };
+			},
+			shown: (tab)=>{ if(guide && tab === 'events'){ guide.events.ensure(); } },
+			owns: (id)=>(!!guide && GUIDE_ID.test(id)) || id.startsWith('view:') || id.startsWith('lens:') || id.startsWith('label:') || id.startsWith('orrery:') || id.startsWith('deep:') || id.startsWith('era:') || id === 'local:sound' || id === 'local:air' || id === 'local:trace',
 			act: (id)=>{
-				if(id === 'local:trace'){
+				if(guide && GUIDE_ID.test(id)){
+					guideAct(id);
+				}else if(id === 'local:trace'){
 					setTrace(!trace.on);
+				}else if(id === 'local:air'){
+					airOn = !airOn;
+					writeAmbience(airOn);
 				}else if(id === 'local:sound'){
 					soundOn = !soundOn;
 					writeSoundPref(soundOn);
 					sounds.play('toggle');
 				}else if(id.startsWith('lens:')){
 					setLensSize(id.slice(5));
+				}else if(id.startsWith('deep:') || id.startsWith('era:')){
+					deepAct(id);
+				}else if(id.startsWith('orrery:')){
+					setOrrery(id.slice(7));
 				}else if(id.startsWith('label:')){
 					setLabelSize(id.slice(6));
 				}else if(id === 'view:reset'){
@@ -1091,6 +1200,87 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					setView(id.slice(5));
 				}
 			},
+		};
+		// 走进星空(见 deepStars.js):由写实天幕那一套管着,这里只传动作
+		const cosmosApi = ()=>{ try{ return typeof cosmos === 'function' ? cosmos() : null; }catch(e){ return null; } };
+		const deepNow = ()=>{ const c = cosmosApi(); return c ? c.deep : null; };
+		const flyBy = (ly)=>{
+			const d = deepNow();
+			const g = gazeLocal();
+			if(!d || !d.open || !g){ return false; }
+			d.fly(qrot(rs.q, norm(v3(g.x, g.y, g.z))), ly);
+			sounds.play(ly > 0 ? 'zoomIn' : 'zoomOut');
+			return true;
+		};
+		const deepAct = (id)=>{
+			const d = deepNow();
+			if(!d){ return; }
+			if(id.startsWith('era:')){
+				if(guide && guide.events.touring){ guide.events.tour(false); }
+				d.travel(Number(id.slice(4)));
+				sounds.play('toggle');
+			}else if(id === 'deep:fwd' || id === 'deep:back'){
+				flyBy(id === 'deep:fwd' ? FLY_LY : -FLY_LY);
+			}else if(id === 'deep:home'){
+				d.goHome();
+				sounds.play('toggle');
+			}else{
+				if(rs.view !== VIEW_GROUND){ setView(VIEW_GROUND); }
+				if(ins){ ins.close(); }
+				if(guide && guide.events.touring){ guide.events.tour(false); }
+				rs.lens = 1;
+				d.spread(id === 'deep:open', toWorld(headV()));
+				sounds.play('toggle');
+			}
+		};
+		// 摆在面前的太阳系模型(见 orrery.js):要用时才建
+		let orrery = null;
+		const orreryMode = ()=>(orrery ? orrery.mode : 'off');
+		const setOrrery = (mode)=>{
+			if(!orrery){
+				if(mode === 'off'){ return; }
+				orrery = createOrrery(B, scene, ui, { group: UI_GROUP, plane: (...a)=>canvasPlane(B, scene, ...a), name: (id)=>(id === 'Earth' ? L('地球', 'Earth') : bodyLabel(id)) });
+				extras.unshift(orrery);
+			}
+			const was = orrery.mode;
+			orrery.set(mode);
+			if(was === 'off' && orrery.mode !== 'off'){
+				const f = flatForward();
+				orrery.put(headV(), Math.atan2(f.x, f.z));
+			}
+			orreryText = '';
+			orreryAt = 0;
+			handleYaw = null;
+			sounds.play('toggle');
+		};
+		let orreryText = '';
+		let orreryAt = 0;
+		const stepOrrery = (dt)=>{
+			const f = orreryMode() === 'off' ? null : skyApi.frame();
+			if(!f){ return; }
+			const sel = ins && ins.selected ? /^b:(\w+)$/.exec(ins.selected.key) : null;
+			if(sel && orrery.aim(sel[1])){ orreryText = ''; }
+			orreryAt -= dt;
+			if(orreryAt <= 0 || !orreryText){
+				orreryAt = 0.25;
+				const day = `${(((app && app.getState && app.getState()) || {}).time || {}).current || ''}`.slice(0, 10);
+				orreryText = orreryMode() === 'inner'
+					? L(`${day}  距离按真实比例  视线:地球 → ${bodyLabel(orrery.target)}`, `${day}   true distances   line of sight: Earth to ${bodyLabel(orrery.target)}`)
+					: L(`${day}  次序与方向是真的,距离压缩过`, `${day}   order and directions are real, distances are squeezed`);
+			}
+			// 从地球看月亮的方向:取天上那颗的赤经赤纬(当日历元),扣掉岁差换到 J2000 黄道
+			const m = guide && guide.target ? guide.target('body:Moon') : null;
+			const p = m && adapter.position ? adapter.position(m) : null;
+			const a = p ? skyApi.angles(p, f) : null;
+			let moonDir = null;
+			if(a){
+				const [x, y, z] = [Math.cos(a.decl * RAD) * Math.cos(a.ra * RAD), Math.cos(a.decl * RAD) * Math.sin(a.ra * RAD), Math.sin(a.decl * RAD)];
+				const [ey, ez] = [y * 0.917482 + z * 0.397777, -y * 0.397777 + z * 0.917482];
+				const lon = Math.atan2(ey, x) - 1.3969 * RAD * (f.jd - 2451545) / 36525;
+				const c = Math.hypot(x, ey);
+				moonDir = [Math.cos(lon) * c, Math.sin(lon) * c, ez];
+			}
+			orrery.tick({ jd: f.jd, moonDir, dt, text: orreryText });
 		};
 		const ctl = createPanelController({ app, local: ctlLocal });
 		let hands = usingHands(session);
@@ -1273,6 +1463,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			ctl.dirty.handle = true;
 			if(hintMesh){ hintMesh.metadata.repaint(); }
 			if(ins){ ins.relabel(); }
+			if(orrery){ orrery.repaint(); orreryText = ''; }
 			if(lens.rim){ lens.rim.metadata.repaint(); }
 		});
 		offLang = onLangChange(()=>{
@@ -1281,6 +1472,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			ctl.dirty.handle = true;
 			if(hintMesh){ hintMesh.metadata.repaint(); }
 			if(ins){ ins.relabel(); }
+			if(orrery){ orrery.repaint(); orreryText = ''; }
 			if(lens.rim){ lens.rim.metadata.repaint(); }
 			if(typeof repaintLabels === 'function'){ try{ repaintLabels(); }catch(e){ /* 名牌重画失败:退出后按事件再画 */ } }
 		});
@@ -1328,6 +1520,11 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			lastYaw = yawOfForward(f.x, f.z);
 			return lastYaw;
 		};
+		// 人正对着的水平方向(单位向量,人本地);仰头看天顶时取上一次的(yawOfForward 的 0 = −Z,故带负号)
+		const flatForward = ()=>{
+			const g = gazeLocal();
+			return g && Math.hypot(g.x, g.z) > 0.2 ? norm(v3(g.x, 0, g.z)) : v3(-Math.sin(lastYaw), 0, -Math.cos(lastYaw));
+		};
 		// 一块板摆到 p、正面对着眼睛(Babylon 的平面正面朝 −Z:让 +Z 指向「从眼睛穿过板心再往外」的那一点)
 		const face = (mesh, p, h)=>{
 			mesh.position.set(p.x, p.y, p.z);
@@ -1374,7 +1571,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			if(Math.abs(d) > 0.87){
 				handleYaw = yaw;   // 转身超过 50° 才把把手挪过去,平时不动、不晃
 			}
-			put(handleMesh, handleYaw, HANDLE_POSE);
+			put(handleMesh, handleYaw, orreryMode() === 'off' ? HANDLE_POSE : { ...HANDLE_POSE, drop: 0.72 });      // 面前摆着模型:把手让到下面
 			if(!ctl.open && !handleMesh.isEnabled()){
 				handleMesh.setEnabled(true);
 			}
@@ -1416,8 +1613,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		const outScale = ()=>OUT_BODY_RADIUS / rs.outM;
 		const enterOutside = ()=>{
 			const h = headV();
-			const g = gazeLocal() || v3(0, 0, 1);
-			const fh = Math.hypot(g.x, g.z) > 0.2 ? norm(v3(g.x, 0, g.z)) : v3(Math.sin(lastYaw), 0, Math.cos(lastYaw));
+			const fh = flatForward();
 			rs.outM = OUT_RADIUS_M;
 			rs.S = outScale();
 			rs.P = add(add(h, vscale(fh, OUT_DIST)), v3(0, -OUT_DROP, 0));
@@ -1439,6 +1635,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			if((v !== VIEW_GROUND && v !== VIEW_OUTSIDE) || v === rs.view){
 				return;
 			}
+			if(v === VIEW_OUTSIDE && deepNow()){ deepNow().reset(); }      // 从外面看的是贴着星的那个球
 			rs.view = v;
 			rs.lens = 1;
 			if(ins){ ins.unlock(); }
@@ -1462,14 +1659,52 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		};
 		// 天球内容在人本地坐标里绕 P 转 D:R' = R·D⁻¹(T 由 applyRig 按 P 重算)
 		const turnContent = (D)=>{
+			rs.face = null;   // 人自己转了:不再替他转
 			rs.q = qnorm(qmul(rs.q, qconj(D)));
 		};
 
 		// —— 锁定 ——
 		// 地面:只转身(绕竖直轴)把它摆到锁定那一刻的正前方方位,并一直跟着(播放时它在动);不俯仰,地面不歪。放大镜开着就对准它
 		// 外面:天球转过来,让它正对着人;解锁后慢慢摆正
+		// 「找星」「天象」点了一个:只绕竖直轴转,把它的方位转到正前方就停(锁定才一直跟着)
+		const stepFace = (dt)=>{
+			const f = rs.face;
+			if(!f || !guide.settled()){
+				return;
+			}
+			if(!f.shown){
+				f.shown = true;
+				const t = guide.target(f.id);
+				if(ins && t){ ins.show(t); }
+				relabel = true;
+			}
+			const p = guide.position(f.id);
+			if(!p){
+				rs.face = null;
+				return;
+			}
+			const outside = rs.view !== VIEW_GROUND;
+			if(f.dir === null){
+				const g = outside ? sub(headV(), rs.P) : flatForward();   // 从外面看:转到球朝着人的那一面
+				f.dir = Math.atan2(g.x, g.z);
+			}
+			const v = sub(toLocal(p), outside ? rs.P : headV());
+			const off = f.dir - Math.atan2(v.x, v.z);
+			const turn = Math.atan2(Math.sin(off), Math.cos(off));
+			f.left -= dt;
+			if(f.left <= 0 || Math.abs(turn) < FACE_DONE || Math.hypot(v.x, v.z) < 1e-6){
+				rs.face = null;
+				return;
+			}
+			rs.q = qnorm(qmul(rs.q, qconj(qyaw(turn * ease(dt, LOCK_TAU)))));
+		};
 		const updateLock = (dt)=>{
 			if(!ins){
+				return;
+			}
+			if(ins.locked){ rs.face = null; }
+			if(rs.face){
+				stepFace(dt);
 				return;
 			}
 			if(!ins.locked){
@@ -1488,10 +1723,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const sl = toLocal(p);
 			let D = null;
 			if(rs.view === VIEW_GROUND){
-				if(!rs.lockDir){
-					const g = gazeLocal() || v3(0, 0, 1);
-					rs.lockDir = Math.hypot(g.x, g.z) > 0.15 ? norm(v3(g.x, 0, g.z)) : v3(Math.sin(lastYaw), 0, Math.cos(lastYaw));
-				}
+				if(!rs.lockDir){ rs.lockDir = flatForward(); }
 				const v = sub(sl, h);
 				if(Math.hypot(v.x, v.z) < 1e-6){
 					return;
@@ -1562,14 +1794,9 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				hide(holo.card, holo.leader);
 				return;
 			}
-			// 卡片放在指着它的那只手的另一边(右手指 → 卡在左;射线不穿过卡片,连按两下也点得到星),选中时定一次
-			if(holo.sideKey !== sel.key){
-				holo.sideKey = sel.key;
-				const o = lastAimOrigin ? toLocal(lastAimOrigin) : null;
-				holo.side = o && dot(sub(o, h), f.right) > 0 ? -1 : 1;
-			}
+			cardSide(holo, sel.key, f, ()=>(lastAimOrigin ? toLocal(lastAimOrigin) : null));
 			if(!cardAimed || !holo.card.isEnabled()){
-				const cp = cardPose(f, CARD_M, holo.cardRatio, { side: holo.side });
+				const cp = cardPose(f, CARD_M, holo.cardRatio, { side: holo.side, over: ctl.open && panelMesh ? { center: panelMesh.position, width: PANEL_M.width, height: PANEL_M.height * bodyRatio } : null });
 				// 板高已由 trimmer 缩成 ratio(scaling.y = ratio):这里按 k 等比放大
 				show(holo.card, cp.pos, cp.k, cp.k * holo.cardRatio, h);
 				holo.cardAt = cp;
@@ -1776,6 +2003,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		}catch(e){
 			fx = null;   // 反馈只是辅助:建不出来照常沉浸
 		}
+		let gloves = null;
 		const handOf = (h)=>{
 			const f = handTrack.feature;
 			try{
@@ -1784,6 +2012,10 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				return null;
 			}
 		};
+		// 两只手的样子(见 handShape):建不出来就还是引擎自己的关节点
+		if(B && ui && B.ShaderMaterial){
+			try{ gloves = babylonHands(B, scene, ui, { hands: handOf, group: UI_GROUP }); extras.unshift(gloves); }catch(e){ gloves = null; }
+		}
 		// 空手捏下去:亮一下、响一声(手没有震动)
 		const onPinch = (ev)=>{
 			const src = ev && ev.inputSource;
@@ -1863,7 +2095,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				let yes = false;
 				hovers.forEach((h, id)=>{
 					// 指在按钮上才算(卡片上空白处不算:往外抛时射线常从卡片上扫过)
-					const btn = onButton(h) || (h && h.target === 'card' && ins && h.uv && hitCard(ins.layout, h.uv.u, h.uv.v));
+					const btn = onButton(h) || (h && h.target === 'card' && ins && h.uv && cardStopsToss(ins.layout, h.uv.u, h.uv.v));
 					const c = btn ? controllerOf(id) : null;
 					if(c && c.inputSource === src){ yes = true; }
 				});
@@ -2116,7 +2348,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const where = whereIs(fig);
 			say(L(
 				`描二十八宿 · ${fig.name}(${fig.symbol})${where ? ` · ${where}` : ''} · 从一闪一闪的那颗起,捏住一颗颗连下去`,
-				`Trace the mansions · ${fig.english || fig.pinyin}${where ? ` · ${where}` : ''} · Start at the twinkling star and pinch from star to star`,
+				`Trace the mansions · ${mansionName(fig.name)}${where ? ` · ${where}` : ''} · Start at the twinkling star and pinch from star to star`,
 			), 7);
 		};
 		const nextFigure = ()=>{
@@ -2192,7 +2424,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				trace.holdPid = null;
 				say(L(
 					`${trace.fig.name}(${trace.fig.symbol})描好了 · 已描 ${trace.done.size} / ${traceFigs().length}`,
-					`${trace.fig.english || trace.fig.name} done · ${trace.done.size} / ${traceFigs().length}`,
+					`${mansionName(trace.fig.name)} done · ${trace.done.size} / ${traceFigs().length}`,
 				), 3);
 			}
 		};
@@ -2257,6 +2489,14 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		// 拇指微手势(见 microGestures.js):左右划 = 转一步、前后划 = 放大 / 缩小、点一下 = 播放 / 暂停、点两下 = 开合面板
 		const micro = createMicroGestures();
 		// 测试探针(见 xrProbe.js):只有离屏模拟头显放了探针对象才挂
+		// 面板 / 信息卡上一颗按钮的中心在参考空间的位置(给手去瞄):w × h = 画布上有内容那一截的像素,size = 板的米数
+		const buttonAt = (lay, id, mesh, w, h, size)=>{
+			const b = lay && mesh && mesh.isEnabled() ? lay.buttons.find((x)=>x.id === id) : null;
+			if(!b){ return null; }
+			const at = new B.Vector3(((b.x + b.w / 2) / w - 0.5) * size.width, (0.5 - (b.y + b.h / 2) / h) * size.height, 0);
+			const v = toLocal(B.Vector3.TransformCoordinates(at, mesh.computeWorldMatrix(true)));
+			return { x: v.x, y: v.y, z: -v.z };
+		};
 		extras.push({ dispose: attachProbe(xrProbe(), {
 			engine: 'babylon',
 			adapter,
@@ -2282,10 +2522,24 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			},
 			extra: {
 				setTrace: (on)=>setTrace(on),   // 同面板「显示」页「描二十八宿」
+				tag: ()=>(ins ? ins.tag : null),   // 指着的那一个的名牌
+				meteors: ()=>(guide && guide.meteorState ? guide.meteorState() : null),
+				skyPath: ()=>(guide && guide.pathState ? guide.pathState() : null),   // 画着的行星的路
 				closeCard: ()=>{ if(ins){ ins.close(); } },   // 同信息卡右上角的 ×
 				card: ()=>cardProbe(ins),
+				orrery: ()=>(orrery ? orrery.check() : null),
+				gloves: ()=>(gloves ? gloves.check() : null),
 				lensAim: ()=>lensAim.key,
 				handlePoint: ()=>(handleMesh && handleMesh.isEnabled() ? { x: handleMesh.position.x, y: handleMesh.position.y, z: -handleMesh.position.z } : null),
+				// 面板此刻的页、按钮与说明;一颗按钮在参考空间的位置(给手去瞄)
+				panel: ()=>(ctl.open && ctl.layout ? {
+					buttons: ctl.layout.buttons.map((b)=>({ id: b.id, label: b.label, sub: b.sub || '', active: !!b.active, dim: !!b.dim })),
+					notes: ctl.layout.labels.filter((l)=>l.note).map((l)=>l.text), height: ctl.layout.height,
+				} : null),
+				panelPoint: (id)=>(ctl.open ? buttonAt(ctl.layout, id, panelMesh, PANEL_W, PANEL_H * bodyRatio, PANEL_M) : null),
+				cardPoint: (id)=>(ins ? buttonAt(ins.layout, id, holo.card, CARD_W, CARD_H * holo.cardRatio, CARD_M) : null),
+				targetOf: (key)=>(ins && ins.selected && ins.selected.key === key ? ins.selected : (guide && /^b:/.test(key) ? guide.target(`body:${key.slice(2)}`) : null)),
+				face: ()=>(rs.face ? rs.face.id : null),   // 正替人转过去的那一个
 				// 手上显示着的:复制来的那颗球(名字、材质)/ 小球(颜色)
 				heldShape: ()=>scene.meshes.filter((m)=>m.isEnabled() && /^quest-xr-(held|orb)-/.test(m.name) && !/glow/.test(m.name)).map((m)=>({
 					name: m.name,
@@ -2329,7 +2583,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				sounds.play('snap');
 			}
 			const zooms = n.forward - n.backward;
-			if(zooms){
+			if(zooms && !flyBy(zooms * FLY_LY)){
 				if(rs.view === VIEW_GROUND){
 					const next = rs.lens * Math.pow(LENS_STEP, zooms);
 					rs.lens = Math.min(LENS_MAX, next < 1.04 ? 1 : next);
@@ -2644,6 +2898,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 		let lastT = null;
 		return exp.sessionManager.onXRFrameObservable.add((xrFrame)=>{
 			frames += 1;
+			if(frames === STEADY_FRAMES){ roomSteady(); }
 			if(winFrames){ winFrames.tick(performance.now()); }
 			quality.frame(performance.now(), xrFrame, sm.referenceSpace);
 			pruneHovers();
@@ -2684,7 +2939,10 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 					snapArmed = false;
 					pulse(s.src, 0.2, 14);
 				}
-				if(dz(s.y)){
+				if(dz(s.y) && deepNow() && deepNow().open){
+					const g = gazeLocal();
+					if(g){ deepNow().fly(qrot(rs.q, norm(v3(g.x, g.y, g.z))), -dz(s.y) * dt * 36); }      // 走进星空时:前推 = 往前飞
+				}else if(dz(s.y)){
 					const before = rs.lens;
 					rs.lens = Math.min(LENS_MAX, Math.max(1, rs.lens * Math.exp(-dz(s.y) * dt * 2)));
 					if(before <= 1.04 && rs.lens > 1.04){ pulse(s.src, 0.15, 12); }
@@ -2731,6 +2989,12 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			stepClock();
 			stepTrace(dt);
 			stepBanner(dt);
+			stepOrrery(dt);
+			stepTour(dt);
+			tellDay();
+			const mood = cosmosApi();
+			air.tick(dt, { night: mood && mood.night ? mood.night() : 0, ground: rs.view === VIEW_GROUND, space: mood && mood.deep ? mood.deep.amount : 0, on: sessionVisible(session) });
+			if(gloves){ gloves.tick(dt); }
 			if(fx){ fx.step(dt, handOf, rs.S); }
 			if(hintMesh){
 				const hintWas = hintLeft;
@@ -2758,7 +3022,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 				}
 				const vis = (hintLeft > 0 || (bannerLeft > 0 && !ctl.open)) && headReady();
 				if(hintMesh.isEnabled() !== vis){ hintMesh.setEnabled(vis); }
-				if(vis){ put(hintMesh, handleYaw === null ? headYaw() : handleYaw, HINT_POSE); }
+				if(vis){ put(hintMesh, handleYaw === null ? headYaw() : handleYaw, orreryMode() === 'off' ? HINT_POSE : { ...HINT_POSE, drop: 0.62 }); }
 			}
 			// 「调整」把手:人没看着它时点不中(射线穿过它照样落到后面的卡片 / 天空上)
 			if(handleMesh){ handleMesh.isPickable = !!gazeNear(gazeLocal(), headV(), handleMesh.position); }

@@ -1,5 +1,5 @@
 // 沉浸模式(three.js / Babylon):进入时把场景摆好、按手柄转动缩放;面板的开合 / 点选;退出后场景变换与渲染器状态原样还原。
-import { enterThreeXR } from '../xr/threeXR';
+import { enterThreeXR, handDots } from '../xr/threeXR';
 
 // jest 里 three 走全局万能 stub(真 three 进不了 jest,见 jest.config.js);本测试只用到向量 / 四元数 / 场景,给一份够用的最小实现
 jest.mock('three', ()=>{
@@ -44,7 +44,19 @@ jest.mock('three', ()=>{
 			return o ? [{ object: o, uv: spec.uv || { x: 0.5, y: 0.5 }, distance: 1.1, point: new Vector3(0, 1, -1) }] : [];
 		}
 	}
+	// 只记平移与缩放:关节点的矩阵用得到的就这两样
+	class Matrix4{
+		constructor(){ this.at = [0, 0, 0]; this.s = 1; }
+		copy(o){ this.at = [...o.at]; this.s = o.s; return this; }
+		scale(v){ this.s *= v.x; return this; }
+	}
+	class InstancedMesh extends Object3D{
+		constructor(geometry, material, count){ super(); this.geometry = geometry; this.material = material; this.count = count; this.set = []; this.instanceMatrix = { setUsage(){} }; }
+		setMatrixAt(i, m){ this.set[i] = { at: [...m.at], s: m.s }; }
+		dispose(){ this.disposed = true; }
+	}
 	return {
+		Matrix4, InstancedMesh,
 		Vector3, Quaternion, Scene: Object3D, Group: Object3D, PerspectiveCamera: Object3D, Mesh, Line: Mesh,
 		PlaneGeometry: Geo, CircleGeometry: Geo, RingGeometry: Geo, BufferGeometry: Geo, SphereGeometry: Geo,
 		MeshBasicMaterial: Mat, LineBasicMaterial: Mat, CanvasTexture, Raycaster,
@@ -1522,4 +1534,28 @@ test('只跑头显的帧:没带 XRFrame 的调用(three 挂在窗口上的那份
 	window.requestAnimationFrame(cb);
 	renderer.loop(1048);
 	expect(cb).toHaveBeenCalled();
+});
+
+test('用手时的关节点:一只手只画一次,没追到的关节不画,收尾时从手上拿掉', ()=>{
+	const joint = (x, visible = true, r)=>{ const m = new THREE.Matrix4(); m.at = [x, 0, 0]; return { matrix: m, visible, jointRadius: r }; };
+	const hand = new THREE.Group();
+	hand.joints = { wrist: joint(1, true, 0.02), 'thumb-tip': joint(2, false, 0.01), 'index-finger-tip': joint(3, true, 0.001) };
+	const dots = handDots();
+	dots.update(null);
+	dots.update({});                                  // 还没有关节:什么都不建
+	dots.update(hand);
+	dots.update(hand);
+	expect(hand.children).toHaveLength(1);            // 不管几帧、几个关节,只有一个网格
+	const mesh = hand.children[0];
+	expect(mesh.count).toBe(2);
+	expect(mesh.set[0].at).toEqual([1, 0, 0]);
+	expect(mesh.set[0].s).toBeCloseTo(0.015);
+	expect(mesh.set[1].at).toEqual([3, 0, 0]);
+	expect(mesh.set[1].s).toBeCloseTo(0.0035);        // 太细的给个看得见的下限
+	Object.values(hand.joints).forEach((j)=>{ j.visible = false; });
+	dots.update(hand);
+	expect(mesh.count).toBe(0);                       // 手离开视野:一个点也不留
+	dots.dispose();
+	expect(hand.children).toHaveLength(0);
+	expect(mesh.disposed).toBe(true);
 });

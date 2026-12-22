@@ -5,12 +5,13 @@
 //   { type: 'warm', paths: [...] }     空闲时预先 import(不计算)
 // 本线程 → 主线程
 //   { type: 'stage', stage, ms }       启动进度:runtime / packages / source / ready
-//   { type: 'ready', timings }
+//   { type: 'ready', timings, mode }   mode = 起法(snapshot / plain,见 boot.mjs)
 //   { type: 'result', id, ok, text?, error?, ms }
 //   { type: 'fatal', error, stage }
 //
-// 目录(相对本文件):pyodide/ 运行时、wheels/ 依赖、horosa.zip 源码与数据、manifest.json 清单。
+// 目录(相对本文件)见 boot.mjs。
 import { loadPyodide } from './pyodide/pyodide.mjs';
+import { bootEngine, gunzip } from './boot.mjs';
 
 const base = new URL('./', import.meta.url);
 const t0 = performance.now();
@@ -34,7 +35,7 @@ function errorText(e){
 	return lines[lines.length - 1] || msg;
 }
 
-// 取文件:服务器给的是错误页(404 / 503)也算没取到
+// 取文件:服务器给的是错误页(404 / 503)也算没取到。gz 由本线程自己解(有的服务器会先替你解开:看头两个字节认)
 async function get(name){
 	const res = await fetch(new URL(name, base));
 	if(!res.ok){
@@ -42,37 +43,53 @@ async function get(name){
 	}
 	return res;
 }
+async function getPacked(name){
+	const raw = await (await get(name)).arrayBuffer();
+	const head = new Uint8Array(raw, 0, 2);
+	return head[0] === 0x1f && head[1] === 0x8b ? gunzip(raw) : raw;
+}
+
+// 快照只在本机已经存着时用:第一次打开时它还没下载,多下几兆换不来时间 —— 那一次逐个导入,快照随离线缓存在后台取
+async function getSnapshot(name){
+	try{
+		const url = new URL(`${name}.gz`, base).href;
+		if(!name || !(await self.caches.match(url))){
+			return null;
+		}
+		return new Uint8Array(await getPacked(`${name}.gz`));
+	}catch(e){
+		return null;
+	}
+}
 
 async function boot(){
+	const pack = getPacked('horosa.pack.gz');
+	pack.catch(()=>{});   // 在 bootEngine 里等它、报它;这里只为不留「没人接的失败」
 	const manifest = await (await get('manifest.json')).json();
-	const py = await loadPyodide({
+	const started = await bootEngine({
+		loadPyodide,
 		indexURL: new URL('pyodide/', base).href,
-		env: { HOROSA_DESKTOP_MONGO_OPTIONAL: '1', HOME: '/home/pyodide' },
-		stdout: () => {},
-		stderr: (s) => console.debug('[engine]', s),
+		pack,
+		snapshot: getSnapshot(manifest.snapshot),
+		mark: (name)=>{ mark(name); stage = name === 'runtime' ? 'packages' : 'source'; },
+		options: { stderr: (s)=>console.debug('[engine]', s) },
+		onFallback: (e)=>console.warn('[engine] snapshot not usable, starting the long way', e),
 	});
-	mark('runtime');
-	stage = 'packages';
-	// 某个依赖包没下载下来时 loadPackage 只报一声、不抛错:数一数,少了就算没起来(由主线程重来),不带着缺件往下走
-	const failed = [];
-	await py.loadPackage(manifest.wheels.map((w)=>new URL(`wheels/${w}`, base).href), { messageCallback: () => {}, errorCallback: (m)=>failed.push(`${m}`) });
-	if(Object.keys(py.loadedPackages).length < manifest.wheels.length){
-		throw new Error(failed[0] || '依赖没有下载完整');
-	}
-	mark('packages');
-	stage = 'source';
-	const zip = await (await get(manifest.source)).arrayBuffer();
-	py.unpackArchive(zip, 'zip', { extractDir: '/horosa' });
-	py.runPython(`
-import sys, os
-sys.path[:0] = ['/horosa/engine', '/horosa/astropy', '/horosa/flatlib-ctrad2']
-os.chdir('/horosa/astropy')
-`);
-	engine = py.pyimport('horosa_engine');
-	mark('source');
+	engine = started.engine;
 	stage = 'ready';
 	mark('ready');
-	self.postMessage({ type: 'ready', timings, version: manifest.version });
+	self.postMessage({ type: 'ready', timings, version: manifest.version, mode: started.mode });
+}
+
+// 逐个导入起的(第一次打开):各接口的模块还没载全,趁空一条一条先载好,头一次换模块就不用等
+function warmRest(paths){
+	const next = ()=>{
+		const p = paths.shift();
+		if(!p){ try{ engine.load_tables(); }catch(e){ console.debug('[engine] tables', e); } return; }
+		try{ engine.warm(p); }catch(e){ console.debug('[engine] warm failed', p, e); }
+		setTimeout(next, 200);
+	};
+	setTimeout(next, 1500);
 }
 
 function run(msg){
@@ -91,6 +108,10 @@ function run(msg){
 		self.postMessage({ type: 'result', id: msg.id, ok: true, text, ms: Math.round(performance.now() - started) });
 	}catch(e){
 		console.debug('[engine] call failed', msg.path, e && e.message);
+		if(e && e.pyodide_fatal_error){   // 解释器本身崩了,这个线程再也算不了:由主线程换一个
+			self.postMessage({ type: 'fatal', stage, error: errorText(e) });
+			return;
+		}
 		self.postMessage({ type: 'result', id: msg.id, ok: false, error: errorText(e), ms: Math.round(performance.now() - started) });
 	}
 }
@@ -108,6 +129,7 @@ boot().then(()=>{
 	while(queue.length){
 		run(queue.shift());
 	}
+	warmRest(engine.paths().toJs());
 }).catch((e)=>{
 	console.error('[engine] boot failed', e);
 	self.postMessage({ type: 'fatal', stage, error: errorText(e) });

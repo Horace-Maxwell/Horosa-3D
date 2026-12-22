@@ -48,10 +48,30 @@ export function tagSide(f, avoid){
 	return dot(norm(sub(avoid, f.head)), f.right) > 0 ? -1 : 1;
 }
 
+// 信息卡放星的哪边:背着指着它的那只手(手到星的射线不穿过卡片)。选中时判一次;之后星在眼前挪开较多(连捏两下锁定、
+// 自己转过身)再判 —— 还照原来那边,卡片正好挡在手与星之间,再捏两下解锁就点到卡片上了。
+//   st = { sideKey, side, sideHand, sideDir }(调用方存着,sideKey = null 即重判);hand() = 那只手此刻的位置(与 f 同一坐标)
+const RESIDE_COS = Math.cos(12 * DEG);
+const RESIDE_MIN = 0.03;      // 手几乎正对着星时两边都行:不来回换
+export function cardSide(st, key, f, hand){
+	if(st.sideKey !== key){
+		st.sideKey = key;
+		st.sideHand = hand() || null;
+		st.sideDir = null;
+	}
+	if(!st.sideDir || dot(st.sideDir, f.dir) < RESIDE_COS){
+		const off = st.sideHand ? dot(sub(st.sideHand, f.head), f.right) : 0;
+		if(!st.sideDir || Math.abs(off) > RESIDE_MIN){ st.side = off > 0 ? -1 : 1; }
+		st.sideDir = f.dir;
+	}
+	return st.side;
+}
+
 // 信息卡:在 cardDist 处、目标方向偏右;卡顶比目标略高。ratio = 卡片有内容那一截占整张画布的比例
 // 返回 { pos(卡心), k(缩放), from(引线起点:目标方向上的点), to(引线终点:卡片左上角附近) }
 // side:1 = 目标右边(缺省),−1 = 左边(指着它的手在右边时放左边,免得射线正好穿过卡片)
-export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = CARD_DEG, gapDeg = 4, side = 1 } = {}){
+// over:开着的调整面板 { center, width, height }(正对着眼睛):卡片会和它叠上时抬到面板上沿以上(找星页一点就出卡,不抬的话下半截被面板挡住)
+export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = CARD_DEG, gapDeg = 4, side = 1, over = null } = {}){
 	const d = Math.min(cardDist, f.D);
 	const k = (2 * d * Math.tan(cardDeg / 2 * DEG)) / cardM.width;
 	const w = cardM.width * k;
@@ -62,5 +82,27 @@ export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = CARD_DEG,
 	const sr = scale(f.right, side < 0 ? -1 : 1);
 	const c = add(at, add(scale(sr, gap + w / 2), scale(f.up, topAbove - h / 2)));
 	const corner = add(at, add(scale(sr, gap), scale(f.up, topAbove - Math.min(h * 0.08, d * 0.04))));
-	return { pos: c, k, w, h, from: add(at, scale(sr, d * Math.tan(1.8 * DEG))), to: corner };
+	const lift = over ? sub(liftOver(f.head, c, w, h, over), c) : v3();
+	return { pos: add(c, lift), k, w, h, from: add(at, scale(sr, d * Math.tan(1.8 * DEG))), to: add(corner, lift) };
+}
+
+// 卡心绕着头往上转,转到卡片下沿高出面板上沿 LIFT_GAP 度;左右错得开、本来就在上面的不动
+const LIFT_GAP = 2 * DEG;
+const LIFT_MAX = 75 * DEG;
+const polar = (head, p)=>{
+	const d = sub(p, head);
+	return { r: len(d), yaw: Math.atan2(d.x, d.z), alt: Math.atan2(d.y, Math.hypot(d.x, d.z)) };
+};
+function liftOver(head, c, w, h, over){
+	const p = polar(head, over.center);
+	const a = polar(head, c);
+	const apart = Math.abs(Math.atan2(Math.sin(a.yaw - p.yaw), Math.cos(a.yaw - p.yaw)));
+	if(apart > Math.atan(over.width / 2 / p.r) + Math.atan(w / 2 / a.r)){
+		return c;
+	}
+	const alt = Math.min(LIFT_MAX, p.alt + Math.atan(over.height / 2 / p.r) + LIFT_GAP + Math.atan(h / 2 / a.r));
+	if(a.alt >= alt){
+		return c;
+	}
+	return add(head, scale(v3(Math.sin(a.yaw) * Math.cos(alt), Math.sin(alt), Math.cos(a.yaw) * Math.cos(alt)), a.r));
 }

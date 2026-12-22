@@ -5,10 +5,17 @@ import { STORAGE_KEY_REGISTRY } from '../utils/storageKeyRegistry';
 export const QUEST_STORAGE_KEYS = [
 	{ key: 'horosa.quest.profiles.v1', kind: 'user-data', backup: true, format: 'json', restoreReplace: '头显版的命盘列表,整份随头显本机走', label: '头显版命盘列表' },
 	{ key: 'horosa.quest.session.v1', kind: 'settings', backup: true, format: 'json', label: '头显版上次状态(当前命盘 / 模块)' },
+	{ key: 'horosa.quest.home.v1', kind: 'device-local', backup: false, label: '头显版按系统时区认出的所在城市' },
 	{ key: 'horosa.quest.uiScale.v1', kind: 'device-local', backup: false, label: '头显版界面大小' },
 	{ key: 'horosa.quest.xrLens.v1', kind: 'device-local', backup: false, label: '头显版沉浸放大镜大小' },
 	{ key: 'horosa.quest.xrLabel.v1', kind: 'device-local', backup: false, label: '头显版沉浸天文馆名牌大小' },
 	{ key: 'horosa.quest.xrSound.v1', kind: 'device-local', backup: false, label: '头显版沉浸手势音效开关' },
+	{ key: 'horosa.quest.skyDefaults.v1', kind: 'device-local', backup: false, label: '头显版天文馆的新出厂图层补开过没有' },
+	{ key: 'horosa.quest.trueSize.v1', kind: 'device-local', backup: false, label: '头显版天文馆的日月行星按真实大小画' },
+	{ key: 'horosa.quest.room.v1', kind: 'device-local', backup: false, label: '头显版下次打开时看见房间(混合现实)' },
+	{ key: 'horosa.quest.roomLook.v1', kind: 'device-local', backup: false, label: '头显版看见房间时压暗还是全亮' },
+	{ key: 'horosa.quest.roomTry.v1', kind: 'device-local', backup: false, label: '头显版正在试开混合现实会话(没成就关掉)' },
+	{ key: 'horosa.quest.ambience.v1', kind: 'device-local', backup: false, label: '头显版天文馆环境声开关' },
 	{ key: 'horosa.quest.lang.v1', kind: 'settings', backup: true, format: 'text', label: '头显版界面语言(英文 / 中文)' },
 ];
 

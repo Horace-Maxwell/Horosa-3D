@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""头显版引擎验收用例(固定种子,可复现):四条接口,入参形状 = 服务层整理后交给计算服务的形状
-(quest/engine/javaWire.js 的产物)。年份取头显版星历覆盖的 1200–2999。
+"""头显版引擎验收用例(固定种子,可复现):桌面版四条接口(入参形状 = 服务层整理后交给计算服务的形状,
+quest/engine/javaWire.js 的产物)+ 头显版自己的天象预报。年份取头显版星历覆盖的 1200–2999。
 
 用法:python3 cases.py > cases.json
 """
@@ -9,7 +9,7 @@ import random
 import sys
 
 rng = random.Random(20261209)
-WIRE = {'_wireRev': 'pd_method_sync_v29', '_runtimeVer': '3.16.0-runtime1'}
+WIRE = {'_wireRev': 'verify', '_runtimeVer': 'verify'}   # 服务层拿来做缓存键的两项,计算不读
 CENTERS = ['geo', 'helio', 'moon', 'mercury', 'venus', 'mars', 'jupiter', 'saturn']
 PD_METHODS = ['core_alchabitius', 'placidus', 'regiomontanus', 'campanus', 'topocentric',
               'in_zodiaco_lon', 'in_zodiaco_abs', 'horosa_legacy', 'meridian', 'morinus']
@@ -116,8 +116,36 @@ def pd3d(n):
     return out
 
 
+def sky_events(n):
+    out = []
+    cats = ['today', 'moon', 'eclipse', 'planets', 'terms', 'meteors']
+    for i in range(n):
+        year = rng.randint(1850, 2100) if rng.random() < 0.6 else rng.randint(1210, 2980)
+        jd = 2451545.0 + (year - 2000) * 365.2425 + rng.uniform(0, 365)
+        lat, lon, _, _ = geo()
+        _, _, zone = when()
+        out.append({'path': '/sky/events', 'body': {'cat': cats[i % len(cats)], 'jd': round(jd, 6), 'zone': zone, 'lat': round(lat, 4),
+                                                   'lon': round(lon, 4), 'back': i % 3 == 2, 'count': 8}})
+    return out
+
+
+def eclipses():
+    """食的盘面:日全 / 日环 / 日偏 / 月全 / 月偏 / 半影,以及「此地看不到」与远年。"""
+    spots = [(2461619.92, 25.69, 32.64), (2461265.2, 64.15, -21.94), (2460232.2, 29.42, -98.49), (2464572.5, 39.9, 116.4),
+             (2461619.9, 31.2, 121.5), (2461102.98, 31.2, 121.5), (2461280.7, 51.5, 0.0), (2461457.5, -33.9, 151.2),
+             (2159400.0, 34.3, 108.9), (2816385.0, -89.9, 0.0)]
+    return [{'path': '/sky/eclipse', 'body': {'jd': jd, 'lat': lat, 'lon': lon}} for jd, lat, lon in spots]
+
+
+def paths():
+    """行星走过的路:八颗各一次,连同历法交界与远年。"""
+    names = ['Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto']
+    jds = [2461396.0, 2299160.4, 2163000.25, 2816385.0]
+    return [{'path': '/sky/path', 'body': {'body': n, 'jd': jds[i % 4], 'zone': ['+08:00', '-05:00', '+05:30'][i % 3]}} for i, n in enumerate(names)]
+
+
 def main():
-    cases = chart(40) + planetarium(24) + chart3d(32) + pd3d(30)
+    cases = chart(40) + planetarium(24) + chart3d(32) + pd3d(30) + sky_events(24) + eclipses() + paths()
     for idx, c in enumerate(cases):
         c['id'] = idx
     json.dump(cases, sys.stdout, ensure_ascii=False)

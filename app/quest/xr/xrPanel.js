@@ -10,14 +10,17 @@
 //     toggleGroups: [{ page: 'show' | 'circles' | 'marks', label, items: [{ id, label, on }] }] | null,
 //     mag: [{ id, label, active }], presets: [{ id, label }],
 //     view: [{ id, label, active }],
-//     lens: [{ id, label, active }],
+//     lens: [{ id, label, active }], space: { models, stars, fly, eras, note } | null,
+//     find: { cats, items: [{ id, label, active, dim }], note, actions } | null,
+//     events: { cats, items: [{ id, label, sub, active }], note, actions } | null, places: [{ id, label, active }],
 //     modules: [{ id, label, active }],
 //     langs: [{ id, label, active }] }
 // 分页:顶上标题行(「退出沉浸」「收起」),下面一排页签 —— 时间(当前时刻 / 往前 / 往后 / 播放 / 命盘)、显示(各图层;
 //   天文馆按组:场景、天体、星等、预设)、参考圈(参考圈、网格)、刻度(刻度标注、极点与高阶)、
-//   视角(视角 / 放大镜大小)、更多(模块 / 语言);没内容的页不出。板高取各页里最高的那页,切页时板不跳
+//   视角(视角 / 观测地 / 放大镜大小)、更多(模块 / 语言);天文馆另有找星(点一颗就转过去)、天象(点一件就去那一刻)。没内容的页不出。板高取各页里最高的那页,切页时板不跳
 // 按钮的 id 带前缀,点中后原样交回调用方:time:<步> / now / profile:<id> / play:<档> / toggle:<键> / mag:<星等> / preset:<键> /
 //   view:<档> / lens:<档> / label:<档> /
+//   findcat:<类> / find:<哪颗> / find-top / evcat:<类> / event:<第几件> / event-place / event-back / event-ahead / place:<哪里> /
 //   module:<键> / lang:<语言> / tab:<页> / close / exit
 // 界面上的字按当前语言取(L);版面每次重排都重新取,换语言后整板重排即可
 
@@ -50,6 +53,9 @@ const CLOSE_W = 150;
 const EXIT_GAP = 40;
 const EXIT_W = 220;
 const TAB_H = 76;
+const TAB_GAP = 12;
+const CARD_BTN_H = 104;    // 两行字的按钮(天象:名字 + 时刻)
+const GRID_GAP = 14;
 const PROFILE_MAX_W = 312; // 命盘按钮最宽(四个命盘排得下一行;更长的名字由 fitText 截成省略号),免得长名字把后面的行挤出板外
 const BTN_MAX_W = 480;    // 其余按钮最宽(「Primary directions」这类英文模块名整名放得下)
 const STEP_MAX_W = 300;   // 「往前」「往后」两行的步长按钮:等宽、按单位上下对齐
@@ -60,6 +66,7 @@ const C = {
 	border: 'rgba(216, 171, 82, 0.55)',
 	text: '#efe4d2',
 	soft: '#b9ab94',
+	dim: '#8d8272',      // 此刻不在天上的星、翻不动的箭头:点得动,只是暗
 	btn: 'rgba(255, 255, 255, 0.06)',
 	btnBorder: 'rgba(239, 228, 210, 0.22)',
 	hover: 'rgba(216, 171, 82, 0.22)',
@@ -86,6 +93,11 @@ function rowOf(label, items, kind, extra){
 // 按组给的开关(天文馆):每组一行,行名 = 组名;只取落在这一页的组
 const groupRows = (s, page)=>(s.toggleGroups || []).filter((g)=>g.page === page).map((g)=>rowOf(g.label, g.items, 'toggle'));
 
+// 一格格排满整行的(找星、天象):列数与行数固定,没那么多就空着(板高不随内容跳)
+const gridOf = (items, cols, rows, h)=>({ label: '', grid: { cols, rows, h }, items: (items || []).map((it)=>({ ...it, kind: 'choice' })) });
+// 说明一行:左边一句话,右边几个动作
+const noteOf = (g)=>({ label: '', display: g.note || '', small: true, items: (g.actions || []).map((it)=>({ ...it, kind: 'plain' })), alignRight: true });
+
 const isBack = (st)=>/^time:-/.test(st.id);
 const isFwd = (st)=>/^time:\+/.test(st.id);
 
@@ -103,21 +115,40 @@ export const PANEL_TABS = [
 		],
 	},
 	{
+		key: 'find',
+		label: ()=>L('找星', 'Find'),
+		rows: (s)=>(s.find ? [rowOf('', s.find.cats, 'choice', { fill: true }), gridOf(s.find.items, s.find.cols || 5, 4, BTN_H), noteOf(s.find)] : []),
+	},
+	{
+		key: 'events',
+		label: ()=>L('天象', 'Events'),
+		rows: (s)=>(s.events ? [rowOf('', s.events.cats, 'choice', { fill: true }), gridOf(s.events.items, 2, 4, CARD_BTN_H), noteOf(s.events)] : []),
+	},
+	{
+		key: 'space',
+		label: ()=>L('宇宙', 'Space'),
+		rows: (s)=>(s.space ? [
+			rowOf(L('模型', 'Model'), s.space.models, 'choice'), rowOf(L('星星', 'Stars'), s.space.stars, 'choice'), rowOf(L('飞', 'Fly'), s.space.fly, 'choice'),
+			rowOf(L('年代', 'Era'), s.space.eras, 'choice'), noteOf(s.space),
+		] : []),
+	},
+	{
 		key: 'show',
 		label: ()=>L('显示', 'Show'),
-		rows: (s)=>[...groupRows(s, 'show'), rowOf(L('星等', 'Mag'), s.mag, 'choice'), rowOf(L('预设', 'Preset'), s.presets, 'choice'), rowOf(L('显示', 'Show'), s.toggles, 'toggle')],
+		rows: (s)=>[...groupRows(s, 'show'), rowOf(L('星等', 'Mag'), s.mag, 'choice'), rowOf(L('预设', 'Preset'), s.presets, 'choice'), (s.toggleGroups || []).length ? null : rowOf(L('显示', 'Show'), s.toggles, 'toggle')],
 	},
 	{ key: 'circles', label: ()=>L('参考圈', 'Circles'), rows: (s)=>groupRows(s, 'circles') },
 	{ key: 'marks', label: ()=>L('刻度', 'Marks'), rows: (s)=>groupRows(s, 'marks') },
 	{
 		key: 'view',
 		label: ()=>L('视角', 'View'),
-		rows: (s)=>[rowOf(L('视角', 'View'), s.view, 'choice'), rowOf(L('放大镜', 'Magnifier'), s.lens, 'choice'), rowOf(L('名牌', 'Labels'), s.labels, 'choice')],
+		rows: (s)=>[rowOf(L('视角', 'View'), s.view, 'choice'), rowOf(L('观测地', 'Place'), s.places, 'choice'), rowOf(L('放大镜', 'Magnifier'), s.lens, 'choice'), rowOf(L('名牌', 'Labels'), s.labels, 'choice')],
 	},
 	{
 		key: 'more',
 		label: ()=>L('更多', 'More'),
-		rows: (s)=>[rowOf(L('模块', 'Module'), s.modules, 'choice'), rowOf(L('语言', 'Language'), s.langs, 'choice')],
+		rows: (s)=>[rowOf(L('模块', 'Module'), s.modules, 'choice'), rowOf(L('语言', 'Language'), s.langs, 'choice'), rowOf(L('房间', 'Room'), s.room, 'choice'),
+			(s.toggleGroups || []).length ? rowOf(L('其他', 'Extras'), s.toggles, 'toggle') : null],      // 天文馆的「显示」页图层已经排满:音效这几样放这里
 	},
 ];
 
@@ -139,25 +170,47 @@ function layoutRows(rows, y0){
 	const innerRight = PANEL_W - PAD;
 	const left = PAD + ROW_LABEL_W;
 	let y = y0;
+	const push = (it, x, w, h = BTN_H)=>buttons.push({ id: it.id, label: it.label, x, y, w, h, active: !!it.active, on: !!it.on, kind: it.kind, ...(it.sub ? { sub: it.sub } : {}), ...(it.dim ? { dim: true } : {}) });
 	rows.forEach((row)=>{
-		labels.push({ text: row.label, x: PAD, y: y + BTN_H / 2 });
-		if(row.display !== undefined){
-			labels.push({ text: row.display, x: left, y: y + BTN_H / 2, big: true });
+		if(row.grid){
+			const { cols, rows: lines, h } = row.grid;
+			const w = Math.floor((innerRight - PAD - GRID_GAP * (cols - 1)) / cols);
+			const top = y;
+			row.items.slice(0, cols * lines).forEach((it, i)=>{
+				y = top + Math.floor(i / cols) * (h + GRID_GAP);
+				push(it, PAD + (i % cols) * (w + GRID_GAP), w, h);
+			});
+			y = top + lines * (h + GRID_GAP) - GRID_GAP + ROW_GAP;
+			return;
 		}
+		if(row.label){ labels.push({ text: row.label, x: PAD, y: y + BTN_H / 2 }); }
+		const words = row.display === undefined ? null : { text: row.display, x: row.small ? PAD : left, y: y + BTN_H / 2, ...(row.small ? { note: true } : { big: true }) };
+		if(words){ labels.push(words); }
 		if(row.alignRight){
 			// 靠右一排(「此刻」):左边留给当前时刻
 			let x = innerRight;
 			row.items.slice().reverse().forEach((it)=>{
 				const w = btnW(it);
 				x -= w;
-				buttons.push({ id: it.id, label: it.label, x, y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
+				push(it, x, w);
 				x -= BTN_GAP;
+			});
+			if(words){ words.w = x - words.x; }   // 说明写到动作按钮跟前为止
+		}else if(row.fill){
+			// 分类一排铺满整行:各按自己的字宽,富余的平分(英文长短差得多,等宽会把长的截掉)
+			const need = row.items.map(btnW);
+			const spare = (innerRight - PAD - BTN_GAP * (need.length - 1) - need.reduce((a, b)=>a + b, 0)) / need.length;
+			let x = PAD;
+			row.items.forEach((it, i)=>{
+				const w = Math.floor(need[i] + spare);
+				push(it, x, w);
+				x += w + BTN_GAP;
 			});
 		}else if(row.equal){
 			const n = row.items.length;
 			const w = Math.min(STEP_MAX_W, Math.floor((innerRight - left - BTN_GAP * (n - 1)) / n));
 			row.items.forEach((it, i)=>{
-				buttons.push({ id: it.id, label: it.label, x: left + i * (w + BTN_GAP), y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
+				push(it, left + i * (w + BTN_GAP), w);
 			});
 		}else{
 			let x = left;
@@ -167,7 +220,7 @@ function layoutRows(rows, y0){
 					x = left;
 					y += BTN_H + BTN_GAP;
 				}
-				buttons.push({ id: it.id, label: it.label, x, y, w, h: BTN_H, active: !!it.active, on: !!it.on, kind: it.kind });
+				push(it, x, w);
 				x += w + BTN_GAP;
 			});
 		}
@@ -190,9 +243,9 @@ export function layoutPanel(state){
 	const tabY = PAD + BTN_H + ROW_GAP;
 	if(tabs.length > 1){
 		const n = tabs.length;
-		const w = Math.floor((innerRight - PAD - BTN_GAP * (n - 1)) / n);
+		const w = Math.floor((innerRight - PAD - TAB_GAP * (n - 1)) / n);
 		tabs.forEach((t, i)=>{
-			buttons.push({ id: `tab:${t.key}`, label: t.label, x: PAD + i * (w + BTN_GAP), y: tabY, w, h: TAB_H, active: t.key === current, kind: 'tab' });
+			buttons.push({ id: `tab:${t.key}`, label: t.label, x: PAD + i * (w + TAB_GAP), y: tabY, w, h: TAB_H, active: t.key === current, kind: 'tab' });
 		});
 	}
 	const divider = tabs.length > 1 ? tabY + TAB_H + ROW_GAP / 2 : null;
@@ -271,6 +324,22 @@ export function fitText(g, text, maxW, middle = false){
 	return `${t}…`;
 }
 
+const NOTE_SMALL = 32;
+const NOTE_LINE = 40;
+// 说明折行:一行写得下就一行,否则两行(汉字随处可断,英文按词断),第二行还写不下才截断
+export function noteLines(g, text, w){
+	const t = toDisplayScript(`${text}`);
+	if(g.measureText(t).width <= w){ return [t]; }
+	const bits = t.match(/[\u2E80-\uFFFF]|[^\s\u2E80-\uFFFF]+\s*|\s+/g) || [t];
+	let line = '';
+	let n = 0;
+	while(n < bits.length && g.measureText((line + bits[n]).trimEnd()).width <= w){ line += bits[n]; n += 1; }
+	// 逗号、分号这些不放到行首
+	while(n > 1 && n < bits.length && /^[,。;:、,;:)】]/.test(bits[n])){ n -= 1; line = bits.slice(0, n).join(''); }
+	if(!n){ return [fitText(g, text, w)]; }
+	return [line.replace(/[\s·]+$/, ''), fitText(g, bits.slice(n).join('').replace(/^[\s·]+/, ''), w)];
+}
+
 export function drawPanel(g, state, layout, hoverId, pressedId = null){
 	const s = state || {};
 	g.clearRect(0, 0, PANEL_W, PANEL_H);
@@ -301,11 +370,17 @@ export function drawPanel(g, state, layout, hoverId, pressedId = null){
 		g.lineTo(PANEL_W - PAD, layout.divider);
 		g.stroke();
 	}
-	// 行标签;big = 当前时刻(大字、亮色)
+	// 行标签;big = 当前时刻(大字、亮色);note = 说明一句(亮色,一行写不下就小一号折成两行)
 	layout.labels.forEach((l)=>{
-		g.font = l.big ? `600 46px ${FONT}` : `34px ${FONT}`;
-		g.fillStyle = l.big ? C.text : C.soft;
-		g.fillText(toDisplayScript(l.text), l.x, l.y);
+		g.font = l.big ? `600 46px ${FONT}` : `${l.note ? 36 : 34}px ${FONT}`;
+		g.fillStyle = l.big || l.note ? C.text : C.soft;
+		if(l.note && l.w){
+			let lines = noteLines(g, l.text, l.w);
+			if(lines.length > 1){ g.font = `${NOTE_SMALL}px ${FONT}`; lines = noteLines(g, l.text, l.w); }
+			lines.forEach((t, i)=>g.fillText(t, l.x, l.y + (i - (lines.length - 1) / 2) * NOTE_LINE));
+			return;
+		}
+		g.fillText(l.w ? fitText(g, l.text, l.w) : toDisplayScript(l.text), l.x, l.y);
 	});
 	// 按钮
 	layout.buttons.forEach((b)=>{
@@ -320,8 +395,16 @@ export function drawPanel(g, state, layout, hoverId, pressedId = null){
 		// 悬停:暗按钮描金边;亮着的按钮描浅色边(金底上再描金看不出来)
 		g.strokeStyle = b.id === hoverId ? (lit ? C.text : C.active) : (b.kind === 'danger' ? C.danger : C.btnBorder);
 		g.stroke();
-		g.fillStyle = lit ? C.onActive : (b.kind === 'danger' ? C.danger : C.text);
+		g.fillStyle = lit ? C.onActive : (b.kind === 'danger' ? C.danger : (b.dim ? C.dim : C.text));
 		g.font = `${lit ? 600 : 500} 38px ${FONT}`;
+		if(b.sub){
+			// 两行:名字 + 时刻,靠左排(一列时刻上下对齐)
+			g.fillText(fitText(g, b.label, b.w - 48), b.x + 24, b.y + 35);
+			g.font = `32px ${FONT}`;
+			g.fillStyle = lit ? C.onActive : C.soft;
+			g.fillText(fitText(g, b.sub, b.w - 48), b.x + 24, b.y + 76);
+			return;
+		}
 		g.textAlign = 'center';
 		g.fillText(fitText(g, b.label, b.w - 24, String(b.id).startsWith('profile:')), b.x + b.w / 2, b.y + b.h / 2 + 1);
 		g.textAlign = 'left';
@@ -395,7 +478,7 @@ export function gazeNear(gaze, head, pos, deg = HANDLE_GAZE_DEG){
 export function moreHintText(module){
 	const grab = L('捏住星往怀里拉:摘到手上 · 往外一抛:放回', 'Pinch a star, pull in: hold it · Toss it out: put back');
 	if(module === 'planetarium'){
-		return `${grab} · ${L('捏住太阳 / 月亮停一下再拖:改时刻 / 日期 · 面板「显示」里可描二十八宿', 'Hold Sun / Moon, then drag to shift time · Panel: trace mansions')}`;
+		return `${grab} · ${L('捏住太阳 / 月亮停一下再拖:改时刻 / 日期 · 面板「天象」看今晚,「宇宙」走进星空', 'Hold Sun / Moon, then drag to shift time · Menu: Events, Space')}`;
 	}
 	if(module === 'chart3d'){
 		return `${grab} · ${L('对着相位线一捏:拨响它的音程 · 捏着扫过几条:像扫弦', 'Pinch an aspect line to hear it · Sweep across lines to strum')}`;
@@ -404,8 +487,25 @@ export function moreHintText(module){
 }
 
 // 按「 · 」分段、按估算字宽排成至多两行
+// 一整句太长:在中间附近的标点处折成两行,没有标点就按词(汉字随处)折
+function halve(text, size, maxW){
+	const bits = `${text}`.match(/[\u2E80-\uFFFF]|[^\s\u2E80-\uFFFF]+\s*|\s+/g) || [];
+	const total = textWidth(text, size);
+	let best = null;
+	let line = '';
+	bits.forEach((b, i)=>{
+		line += b;
+		const w = textWidth(line.trimEnd(), size);
+		if(i === bits.length - 1 || w > maxW || total - w > maxW){ return; }
+		const stop = /[,。:;、,.:;]\s*$/.test(line);
+		const cost = Math.abs(w - total / 2) + (stop ? 0 : size * 9) + (/^[,。:;、,.:;)】]/.test(bits[i + 1]) ? 1e6 : 0);
+		if(!best || cost < best.cost){ best = { cost, at: line.length }; }
+	});
+	return best ? [text.slice(0, best.at).trimEnd(), text.slice(best.at).trimStart()] : [text];
+}
 export function hintLines(text, size, maxW){
 	const parts = `${text || ''}`.split(' · ');
+	if(parts.length === 1 && textWidth(parts[0], size) > maxW){ return halve(parts[0], size, maxW); }
 	const lines = [''];
 	parts.forEach((p)=>{
 		const cur = lines[lines.length - 1];

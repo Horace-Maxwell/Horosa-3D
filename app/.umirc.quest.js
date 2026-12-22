@@ -19,8 +19,30 @@ export default {
 		if (typeof base.chainWebpack === 'function') {
 			base.chainWebpack(config, opts);
 		}
-		// 桌面版启动流程起盘失败时弹的「本地服务未就绪」(重启后端、诊断):头显版没有本地服务,失败由自己的提示条说明
-		config.plugin('quest-no-service-dialog').use(webpack.NormalModuleReplacementPlugin, [/ChartServiceErrorModal$/, path.join(__dirname, 'src/quest/noServiceDialog.js')]);
+		// 桌面版里头显用不到、却会被启动流程带进来的几件换成空替身(各自的缘由写在替身文件里)。
+		// 不只是少几兆:它们背后牵着紫微 / 六壬 / 奇门等十几个页面和 PDF 导出,打进站点就要随离线缓存下载
+		[
+			[/ChartServiceErrorModal$/, 'noServiceDialog'],
+			[/utils\/aiCaseShapeMigration$/, 'aiCaseShapeMigration'],
+			[/\/idleWarmQueue$/, 'idleWarmQueue'],
+			[/\/rsahelper$/, 'rsahelper'],
+			[/^node-forge$/, 'nodeForge'],
+			[/\/backendIdentity$/, 'backendIdentity'],
+			[/scriptConvert\/(hantConverter|enConverter|jaConverter|en\/help\.json|ja\/help\.json)$/, 'uiConverter'],
+		].forEach(([request, stub])=>{
+			config.plugin(`quest-stub-${stub}`).use(webpack.NormalModuleReplacementPlugin, [request, path.join(__dirname, `src/quest/stubs/${stub}.js`)]);
+		});
+		// 看分包里装了什么、谁带进来的:HOROSA_QUEST_STATS=<输出 json> 时写一份(平时不写)
+		if (process.env.HOROSA_QUEST_STATS) {
+			config.plugin('quest-stats').use(class {
+				apply(compiler) {
+					compiler.hooks.done.tap('quest-stats', (stats)=>{
+						const all = stats.toJson({ all: false, chunks: true, chunkModules: true, chunkOrigins: true, modules: true, reasons: true, nestedModules: false, maxModules: Infinity, ids: true, assets: true });
+						require('fs').writeFileSync(process.env.HOROSA_QUEST_STATS, JSON.stringify(all));
+					});
+				}
+			});
+		}
 		config.entry('umi').prepend(path.join(__dirname, 'src/quest/questBoot.js'));
 	},
 };
