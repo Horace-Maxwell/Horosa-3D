@@ -395,7 +395,7 @@ function PlanetariumPane({ height, fields }, ref){
 					real = installRealSky(window.BABYLON, inst, planetariumSky(inst));
 					realRef.current = real;
 					if(real && inXrRef.current){ real.immerse(true, ()=>roomVeil(inXrRef.current)); }
-					if(window.__horosaXRProbe){ window.__horosaXRProbe.realSky = ()=>(real ? real.check() : null); }
+					if(window.__horosaXRProbe){ window.__horosaXRProbe.realSky = ()=>(real ? real.check() : null); window.__horosaXRProbe.easeSky = ()=>!!real && real.ease(); }
 					if(window.__horosaXRProbe){ window.__horosaXRProbe.eclipse = ()=>(off && off.state ? { ...off.state, ...off.check() } : null); }   // 离屏模拟头显读它(见 xr/xrProbe.js)
 				}
 			}).catch(()=>{ /* 取不到就按天文馆原来的样子画 */ });
@@ -496,6 +496,8 @@ function PlanetariumPane({ height, fields }, ref){
 					sceneMode: (mode)=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.setSceneMode === 'function'){ inst.renderer.setSceneMode(mode); } },
 					// 沉浸里换语言:当场重画名牌(经事件的重画靠窗口逐帧回调,沉浸时未必跑)
 					repaintLabels: ()=>{ if(inst && !inst._isUnmounted && inst.renderer && typeof inst.renderer.repaintTextLabels === 'function'){ inst.renderer.repaintTextLabels(); } },
+					// 离屏模拟头显的帧率不作数(机器忙时很低):keepSky 时不换画法,由它自己叫 easeSky 来验
+					onStruggle: ()=>!(window.__horosaXRProbe && window.__horosaXRProbe.keepSky) && !!realRef.current && realRef.current.ease(),
 					onEntered: (session)=>{ inXrRef.current = session || true; if(realRef.current){ realRef.current.immerse(true, ()=>roomVeil(session)); } if(!linesOff){ linesOff = installXrSkyLines(inst, scene); } },
 					onEnd: ()=>{ undo(); if(onEnd){ onEnd(); } },
 				});

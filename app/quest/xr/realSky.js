@@ -74,6 +74,10 @@ export function veiled(s, veil, open){
 }
 const fetch3d = (u)=>fetch(u).then((r)=>(r.ok ? r.arrayBuffer() : null));
 
+// 这台机器画不动(见 quality.js 的 onStruggle):这次开着应用期间都用天文馆原来的画法,换模块回来也不再试
+let plain = false;
+export function resetPlainSky(){ plain = false; }
+
 export function installRealSky(B, inst, sky, { load = loadSkyAssets, load3d = fetch3d, now = ()=>(typeof performance !== 'undefined' ? performance.now() : Date.now()) } = {}){
 	const R = ()=>(inst && !inst._isUnmounted ? inst.renderer : null);
 	const r = R();
@@ -167,7 +171,10 @@ export function installRealSky(B, inst, sky, { load = loadSkyAssets, load3d = fe
 	let ticks = 0;
 	let broken = false;        // 天幕 / 地面 / 星的着色器这台机器编不过:退回天文馆原来的画法,不留一片黑
 	const tick = ()=>{
-		if(!on || R() !== r || r.disposed){ return; }
+		if(R() !== r || r.disposed){ return; }
+		// 天文馆的星点云建好后包围盒停在一个点上(正南),朝别处看会被整团剔掉:退回它的画法时要四面都有星
+		if(r.starMesh && !r.starMesh.alwaysSelectAsActiveMesh){ r.starMesh.alwaysSelectAsActiveMesh = true; }
+		if(!on){ return; }
 		if(broken){ stop(); return; }
 		HOST_SKY.forEach((k)=>hide(on.hid, r[k]));
 		if((ticks += 1) % 600 === 0){ on.hid.forEach((_, m)=>{ if(m.isDisposed && m.isDisposed()){ on.hid.delete(m); } }); }
@@ -273,7 +280,7 @@ export function installRealSky(B, inst, sky, { load = loadSkyAssets, load3d = fe
 	const obs = scene.onBeforeRenderObservable.add(tick);
 	load(B, scene).then((assets)=>{
 		if(!assets){ return; }
-		if(gone || R() !== r || r.disposed){ assets.dispose(); return; }
+		if(gone || plain || R() !== r || r.disposed){ assets.dispose(); return; }
 		start(assets);
 	}).catch(()=>{ /* 画不出来就照天文馆原来的样子 */ });
 	return {
@@ -287,6 +294,13 @@ export function installRealSky(B, inst, sky, { load = loadSkyAssets, load3d = fe
 		},
 		// 走进星空:open 散开了没有、away 离太阳几光年、era 年代;各动作见 deepStars
 		get deep(){ return on && on.deep.ready ? on.deep : null; },
+		// 帧率撑不住:换回天文馆原来的画法(下一帧生效)。正走在星空里、正看着房间时不换(那两样靠这一层画)。返回换没换
+		ease(){
+			if(!on || broken || on.deep.active || (immersed && roomOf && roomOf() !== null)){ return false; }
+			plain = true;
+			broken = true;
+			return true;
+		},
 		night: ()=>(on && state ? state.dark : 0),
 		away: ()=>{ const c = scene.activeCamera && scene.activeCamera.globalPosition; return on && c ? on.deep.away(c) : 0; },
 		check: ()=>(on && state ? {

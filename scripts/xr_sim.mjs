@@ -35,12 +35,13 @@ const GL = process.env.XR_SIM_GL === 'swiftshader' ? ['--use-angle=swiftshader',
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: [...GL, '--autoplay-policy=no-user-gesture-required'] });
 // XR_SIM_SIZE=2560x1440:按这个尺寸开画布(拍商店截图用)
 const [WIDE, HIGH] = (process.env.XR_SIM_SIZE || '1280x800').split('x').map(Number);
+const LANG = process.env.XR_SIM_LANG === 'en' ? 'en' : 'zh';   // XR_SIM_LANG=en:界面用英文(拍英文版商店截图用)
 const context = await browser.newContext({ viewport: { width: WIDE, height: HIGH }, locale: 'zh-CN' });
 const page = await context.newPage();
-await page.addInitScript(()=>{
-	try{ localStorage.setItem('horosa.quest.lang.v1', 'zh'); }catch(e){}
-	window.__horosaXRProbe = {};
-});
+await page.addInitScript((lang)=>{
+	try{ localStorage.setItem('horosa.quest.lang.v1', lang); }catch(e){}
+	window.__horosaXRProbe = { keepSky: true };
+}, LANG);
 // XR_SIM_ROOM=dim / clear:按「看见房间」打开(混合现实会话)
 if(process.env.XR_SIM_ROOM){
 	await page.addInitScript((v)=>{ try{ localStorage.setItem('horosa.quest.room.v1', '1'); localStorage.setItem('horosa.quest.roomLook.v1', v); }catch(e){} }, process.env.XR_SIM_ROOM);
@@ -197,14 +198,14 @@ const boot = async ()=>{
 	await page.waitForFunction(()=>!document.querySelector('.quest-boot'), null, { timeout: 240000 });
 	await ev(tools);
 	// 头显上用网页打开会先盖一层「进入天球」入口:先关掉,用顶栏的按钮进
-	const stay = page.getByRole('button', { name: '先在平面里看看' });
+	const stay = page.getByRole('button', { name: LANG === 'en' ? 'Stay in 2D for now' : '先在平面里看看' });
 	await stay.waitFor({ timeout: 20000 }).then(()=>stay.click()).catch(()=>{});
 };
 const enter = async (label, engine)=>{
 	await page.locator('.quest-bar').getByRole('button', { name: label }).first().click();
 	await page.waitForFunction(()=>[...document.querySelectorAll('.quest-stage canvas')].some((c)=>c.width > 200 && c.height > 200), null, { timeout: 120000 });
 	await page.waitForTimeout(3000);
-	await page.locator('.quest-bar').getByRole('button', { name: '进入天球' }).first().click();
+	await page.locator('.quest-bar').getByRole('button', { name: LANG === 'en' ? 'Enter VR' : '进入天球' }).first().click();
 	await page.waitForFunction((e)=>window.__horosaXRProbe.engine === e && typeof window.__horosaXRProbe.read === 'function', engine, { timeout: 60000 });
 	await rest();
 	await frames(30);
@@ -1225,6 +1226,37 @@ async function planetarium(){
 		await rest();
 		return { mansion: name, notes: s.filter((x)=>x.startsWith('note:')).length };
 	});
+	// 放在最后:换过之后这次打开都不再换回来
+	await check('帧率撑不住时换成简洁的天空:画面不黑、面板照常、播放照走;看着房间时不换', async ()=>{
+		const was = await ev(()=>window.__horosaXRProbe.realSky());
+		must(was, '写实夜空没装上');
+		const eased = await ev(()=>window.__horosaXRProbe.easeSky());
+		if(process.env.XR_SIM_ROOM){
+			must(!eased, '看着房间时不该换');
+			return { eased };
+		}
+		must(eased, '没换');
+		await frames(30);
+		must(await ev(()=>window.__horosaXRProbe.realSky() === null), '还是写实的那一套');
+		await snap('plain-sky');
+		for(const [name, d] of [['东', { x: 1, y: 0.4, z: 0 }], ['西', { x: -1, y: 0.4, z: 0 }], ['南', { x: 0, y: 0.4, z: 1 }], ['北', { x: 0, y: 0.4, z: -1 }]]){
+			await ev((v)=>window.__sim.look(v), d);
+			await frames(6);
+			const drawn = await ev(()=>{ const sc = window.BABYLON.EngineStore.LastCreatedScene; const m = sc.meshes.find((x)=>x.name === 'star-point-cloud'); return !!m && m.layerMask !== 0 && sc.isActiveMesh(m); });
+			must(drawn, `换过之后朝${name}看没有星`);
+		}
+		await ev(()=>window.__sim.look(null));
+		await frames(6);
+		const r = await read();
+		must(r && r.view === 'ground' && r.jd > 0, `读数没了:${JSON.stringify(r).slice(0, 200)}`);
+		await panelTap('tab:time');
+		await panelTap('play:600');
+		await frames(60);
+		await panelTap('play:0');
+		await snap('plain-panel');
+		await panelTap('close');
+		return { eased, starsOn: was.starsOn, limit: +was.limit.toFixed(1) };
+	});
 	await leave();
 }
 
@@ -1422,7 +1454,7 @@ try{
 	await boot();
 	if(only === 'profile'){ await profileRun(); }
 	if(only === 'probe'){
-		await enter(process.env.PROBE_MODULE || '天文馆', process.env.PROBE_MODULE ? 'three' : 'babylon');
+		await enter(process.env.PROBE_MODULE || (LANG === 'en' ? 'Planetarium' : '天文馆'), process.env.PROBE_MODULE ? 'three' : 'babylon');
 		for(const part of fs.readFileSync(process.env.PROBE_JS, 'utf8').split('//---SHOT')){
 			console.log(JSON.stringify(await page.evaluate(part)));
 			await snap('shot');

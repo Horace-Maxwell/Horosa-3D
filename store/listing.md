@@ -1,6 +1,6 @@
 # 星阙 3D · 商店文案(中 / 英)
 
-> 贴进 Meta 开发者后台「商店详情」。各栏字数上限以后台输入框提示为准;超出时先删长描述的末段。
+> 贴进 Meta 开发者后台「商店详情」。上限(Meta 文档 publish-app-metadata,2026-12-15):名称 40、短描述 500、长描述 1500 字符;`python3 scripts/check_listing.py` 会数。
 > 措辞纪律:只描述能看到、能操作的东西,不写「预测」「改运」「健康 / 寿命」类断语(商店内容政策红线)。
 
 ## 名称
@@ -37,25 +37,30 @@
 
 ## Description (English)
 
-Horosa 3D brings the three 3D modules of the Horosa desktop app to your headset:
+Horosa 3D puts you under the real night sky, then lets you look at your own chart in 3D.
 
-Planetarium: pick any date, time and place between 1200 and 2999 and stand under the real sky of that moment. Sky colours follow the Sun, from noon through sunset and twilight to full night. More than 8,000 stars have their own brightness and colour, and the Milky Way, the Moon's phase, the planets and Saturn's rings are as they really look.
+PLANETARIUM
+Pick any date, time and place from 1200 to 2999. Sky colour follows the Sun from noon to full night. Over 8,000 stars, the Milky Way, Moon phases, planets and Saturn's rings.
 
-Tonight: a short list of what is worth seeing after dark from where you are, with a tour that turns you to each one. Eclipses, meteor showers, planet meetings and the solar terms are one tap away.
+TONIGHT
+What is worth seeing after dark where you are, with a tour that turns you to each one. Eclipses, meteor showers and planet meetings are one tap away.
 
-Step into the stars: every star moves back to its true distance. Fly tens of light-years and watch the constellations come apart, or move 100,000 years ahead and see the Big Dipper change shape.
+STEP INTO THE STARS
+Every star moves to its true distance. Fly light-years out and watch constellations come apart, or jump 100,000 years ahead.
 
-Solar system model: put the planets in front of you, running on the same clock as the sky. Follow the line of sight from Earth to Mars and see why it seems to move backwards.
+SOLAR SYSTEM MODEL
+The planets in front of you, on the same clock as the sky. See why Mars seems to move backwards.
 
-Room view: let the stars and the solar system float in your own room (turn it on in the menu; it starts at the next launch).
+ROOM VIEW
+Let the stars float in your own room. Turn it on in the menu; it starts at the next launch.
 
-3D chart: houses, planets and aspects laid out on the celestial sphere. Switch between tropical and sidereal zodiacs and between house systems, then turn and zoom freely.
+3D CHART AND PRIMARY DIRECTIONS
+Houses, planets and aspects on the celestial sphere, tropical or sidereal, several house systems. Primary directions on a 0 to 100 year timeline.
 
-Primary-direction sphere: primary directions drawn on the sphere, with a 0 to 100 year timeline you can step through; direct and converse at a glance.
+CONTROLS
+Controllers or bare hands. Point at the Menu tab below your view, or press B / Y. Pinch to select, swipe your thumb along your index finger to turn, pull both hands apart to zoom, pinch a star and pull it in to hold it.
 
-Immersive first: the app opens with you standing on the ground at the centre of the sky. To change the time, switch charts or toggle constellation lines and the lunar mansions, point at the "Menu" tab below your line of sight (or press B / Y); the panel floats low so it never blocks the sky. Works with controllers or hand tracking: pull the trigger or pinch to select; with bare hands, swipe your thumb left or right along your index finger to turn (or just turn around), pinch with both hands and pull apart or together to zoom, and pinch a star and pull it toward you to hold it in your hand.
-
-Everything is computed on the headset: no account, no network, no uploads. Charts stay on this headset; up to 200 can be saved.
+Everything is computed on the headset. No account, no uploads, and it works offline after the first launch. Up to 200 charts are saved on this headset only.
 
 ## 关键词 / Keywords
 
@@ -81,7 +86,7 @@ Everything is computed on the headset: no account, no network, no uploads. Chart
 | `universal-2560x1440.png` | 通用底图(后台 Universal basic asset,Meta 自动裁四种封面;标题居中、四种裁法的安全区都留得住) | 2560×1440 |
 | `en/` 下同名五张 | 英文版封面 / 头图(图标 + Horosa 3D),填 English (US) 时用 | 同上 |
 | `icon-512.png` | **应用图标**(24 位、实心、直角、不带字):传后台的 **Icon** 一栏,头显应用库与商店显示的就是它;别拿方版封面或通用底图顶替 | 512 |
-| `screenshots/01..05*.png` | 截图(3D 场景,不带文字说明,中英共用) | 2560×1440 |
+| `upload/zh/`、`upload/en/` 各五张 | **商店截图**(银河 / 星座 / 走进星空 / 太阳系 / 3D 星盘;场景里的字分中英) | 2560×1440 |
 
 `icon-1024.png` 会被 `assemble_site.py` 换成站点用的带透明圆角图标,不要拿它传商店。
 

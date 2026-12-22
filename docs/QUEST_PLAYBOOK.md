@@ -255,7 +255,10 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 - **看见房间**(「更多」页,`xr/roomView.js` + `site/xr-boot.js`):透视要在开会话时就要(`immersive-ar`),而装好的应用里会话一结束应用就关,所以是「下次打开时生效」;要不到就照常开,上次一要就出事(`roomTry` 没擦掉)下次不再要。开成之后 不看 / 压暗 / 全亮 随时换。three 在透视会话里底色总是透明的,`threeXR` 先垫一层黑。**真机没验过。**
 - 影像的作者与授权在 `app/assets/sky/CREDITS.md`,构建时排进「第三方声明」页最前。没写授权的不用。
 - **环境声**(`xr/ambience.js`):风、虫鸣、星空里的底音,现场合成,与手势音效共用一个音频上下文;「更多」页可关。
-- 着色器这台机器编不过、影像没取到,都退回宿主原来的画法(`realSky` 的 `broken`、`skyBodies` 的 `bad`),不留一片黑。被地面盖住的天幕与全景提前跳过(`floorFrom` / `nearFrom`):这两样各要查天色表,是显卡上最费的。
+- 着色器这台机器编不过、影像没取到,都退回宿主原来的画法(`realSky` 的 `broken`、`skyBodies` 的 `bad`),不留一片黑。
+- **画不动时**(`quality.js` 的 `onStruggle` → `realSky.ease()`):清晰度降到最省一档(或降了没用)仍连着 5 次结算不到 60 帧,换回宿主的简洁天空、说一声,这次开着应用期间不再换回;正走在星空里、正看着房间时不换。模拟头显的帧率不作数,探针 `keepSky` 挡着,由 `easeSky()` 单独验。
+- 宿主的星点云建好后包围盒停在一个点上(正南),朝别处看会被整团剔掉:`realSky` 每次都给它 `alwaysSelectAsActiveMesh`。
+- 被地面盖住的天幕与全景提前跳过(`floorFrom` / `nearFrom`):这两样各要查天色表,是显卡上最费的。
 - 预设(「显示」页):只看星空 / 西方星座 / 中国星官 / 黄道与宫位(`SKY_PRESETS`)。
 
 ### 手势实跑:模拟头显(2026-12-19)
@@ -301,7 +304,8 @@ node scripts/xr_sim.mjs <playwright-core 所在目录> <chrome-headless-shell> <
 |---|---|
 | 商店文案(中英)、后台勾选建议 | `store/listing.md` |
 | 隐私政策 | `site/privacy.html`,随站点发布在 `<站点>/privacy.html`;页末「联系」里的邮箱是写死的,换支持邮箱时和 `config/quest_release.json` 的 `supportEmail`(「关于」面板显示它)一起改 |
-| 沉浸画面的截图(2560×1440) | `XR_SIM_SIZE=2560x1440 PROBE_JS=scripts/store_vr.probe.js node scripts/xr_sim.mjs … build/store/vr probe`(银河 / 猎户座 / 日落 / 太阳系 / 走进星空) |
+| 文案长度、截图规格 | `python3 scripts/check_listing.py build/store/upload/zh`(名称 40、短描述 500、长描述 1500 字符;截图正好 5 张、2560×1440、24 位) |
+| 沉浸画面的截图(2560×1440) | `XR_SIM_LANG=zh XR_SIM_SIZE=2560x1440 PROBE_JS=scripts/store_vr.probe.js node scripts/xr_sim.mjs … build/store/vr probe`(银河 / 猎户座 / 日落 / 太阳系 / 走进星空) |
 | 截图 / 封面 / 头图 / 图标 | `bash scripts/store_assets.sh <playwright-core 目录> <chrome-headless-shell>` → `build/store/`(截图用固定示例盘,每次一样;商店上传 `screenshots/` 五张场景图,横 / 方 / 竖封面 2560×1440 / 1440×1440 / 1008×1440,图标 24 位实心直角) |
 | 应用内法律声明 | 顶栏「关于」:AGPL 声明、许可全文、第三方组件 |
 | 打包前自检 | `bash scripts/package_store.sh <站点 https 地址/>` |
@@ -320,6 +324,8 @@ node scripts/xr_sim.mjs <playwright-core 所在目录> <chrome-headless-shell> <
 4. `bash scripts/package_store.sh <站点地址/>` 全绿后,照它打印的命令打包;打包后的 Gradle 项目里按官方说明把 `targetSdk` 设为 34(上一行加 `//noinspection ExpiredTargetSdkVersion`),仓库源 `jcenter()` 换 `mavenCentral()`。
 5. `adb install app-release-signed.apk` 装到头显试一遍(点图标是否直接站进天球、「调整」面板各行、换模块自动再进、退出后回到平面界面;三个模块、命盘、断网、更新)。
 6. 开发者后台:建应用页,填 `store/listing.md` 的文案、隐私政策地址、内容分级问卷;传 `build/store/` 的素材;上传应用包到测试渠道,再提审。
+
+**只改网页内容**:把站点发布到托管处就到了用户手里(打包的只是一个指向站点的壳)。老用户联网打开一次时后台下好新版,下次打开就是新版,不必点「更新到新版本」(2026-12-22 按子路径、`max-age=600`、线上旧版实跑过)。
 
 **再次提审**:改的是网页内容时,先把站点发布到托管处;商店仍要一个版本号更高的包 —— `twa/twa-manifest.json` 的 `appVersionName` / `appVersionCode` / `appVersion` 与 `twa/app/build.gradle` 的 `versionName` / `versionCode` 同步加一,`manifest-checksum.txt` 写成新 `twa-manifest.json` 的 SHA-1(不一致时 `bubblewrap build` 会问要不要重生成工程,重生成会丢掉手改的 `targetSdk`)。装过旧版的头显第一次打开用的还是旧缓存:给审核员的备注里写明先卸载再装。
 

@@ -687,7 +687,7 @@ function projectionLayerOf(B, exp){
 }
 
 // opts.sky = 天文馆的天空几何与时钟(见 planetariumSky.js;拖太阳 / 月亮改时间、描二十八宿用),opts.asterisms = 星官数据(描二十八宿)
-export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null, xr: xrApi = null, sky: skyOpt = null, asterisms = null, guide: guideOpt = null, cosmos = null } = {}){
+export async function enterBabylonXR(scene, { onEnd, onEntered = null, onStruggle = null, panel: app = null, inspect = null, sceneMode = null, repaintLabels = null, xr: xrApi = null, sky: skyOpt = null, asterisms = null, guide: guideOpt = null, cosmos = null } = {}){
 	const B = (typeof window !== 'undefined' && window.BABYLON) || null;
 	const RM = B && B.RenderingManager;
 	const groupsWas = RM ? RM.MAX_RENDERINGGROUPS : null;
@@ -828,6 +828,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 	// 注视点渲染压到轻档(见 XR_FOVEATION):信息卡、星名在视线侧边也清楚;浏览器不支持就照旧。
 	// 走投影层时会话管理器的设置项只认 baseLayer(此时没有),直接设在投影层上
 	// 力度由帧率保底定(见 quality.js):跑得动 = 0(全幅清楚),掉帧才加
+	let tellPlain = null;   // 换成省的画法时说一声(面板那一套搭好后才有)
 	const quality = createQualityGovernor({
 		session: exp.sessionManager.session,
 		setFoveation: (v)=>{
@@ -835,6 +836,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			const proj = projectionLayerOf(B, exp);
 			if(proj && 'fixedFoveation' in proj){ proj.fixedFoveation = v; }
 		},
+		onStruggle: ()=>{ if(onStruggle && onStruggle() && tellPlain){ tellPlain(); } },
 	});
 	// 会话已建好:调用方此时才换沉浸专用的画法(天文馆的带子连线等),等授权那段平面画面不受影响
 	if(onEntered){
@@ -1078,6 +1080,7 @@ export async function enterBabylonXR(scene, { onEnd, onEntered = null, panel: ap
 			tour.left = 10.5;
 			sounds.play('snap');
 		};
+		tellPlain = ()=>say(L('为了画面流畅,已换成简洁的天空', 'Switched to a simpler sky to keep things smooth'), 7);
 		// 白天进来天上没有星:开场提示收起后说一声怎么看到星(每次沉浸一回)
 		let dayTold = false;
 		const tellDay = ()=>{

@@ -1,5 +1,5 @@
 // 帧率保底:机型起步档、刷新率取不低于 72 的最低一档、赶不上就降、降了没用就放回、稳了再升;换模块档位接着用
-import { deviceTier, renderScaleFor, createQualityGovernor, resetQualityMemory, LEVELS } from '../xr/quality';
+import { deviceTier, renderScaleFor, createQualityGovernor, resetQualityMemory, LEVELS, FLOOR_WINDOWS, WINDOW_MS } from '../xr/quality';
 
 beforeEach(()=>resetQualityMemory());
 
@@ -104,4 +104,20 @@ test('缩小过渲染区域再升回来:再说一次全幅(浏览器一直记着
 	g.frame(20, f, {});
 	g.frame(30, f, {});
 	expect(v.requestViewportScale.mock.calls).toEqual([[1]]);
+});
+
+test('清晰度降到底还不到 60 帧:请画面换省的画法;到得了 60、或还有得降时不叫', ()=>{
+	const at = (rates, ms)=>{
+		resetQualityMemory();
+		const ask = jest.fn();
+		const g = createQualityGovernor({ session: { frameRate: 72 }, setFoveation: ()=>{}, onStruggle: ask, tier: { level: 0 } });
+		let t = 1000;
+		for(let i = 0; i < ms / 500; i += 1){ t = run(g, t, 500, rates[g.level]); }
+		return ask.mock.calls.length;
+	};
+	expect(at([40, 44, 48, 52], 40000)).toBeGreaterThan(0);     // 降了有用但不够
+	expect(at([50, 50, 50, 50], 40000)).toBeGreaterThan(0);     // 降了没用(放回原档):也不到底线
+	expect(at([50, 55, 60, 64], 60000)).toBe(0);                // 降到底够了底线
+	expect(at([64, 64, 64, 64], 60000)).toBe(0);                // 赶不上 72,但够底线
+	expect(at([40, 44, 48, 52], FLOOR_WINDOWS * WINDOW_MS)).toBe(0);   // 刚开始:先降清晰度
 });

@@ -30,6 +30,8 @@ export const BLOCK_MS = 60000;        // 降了没用:隔这么久再试,再没�
 export const BLOCK_MS_MAX = 600000;
 export const GAIN = 1.04;             // 比降之前快出这么多才算有用
 export const SETTLE_MS = 3000;        // 刚进去、刚换档的头几秒不算
+export const FLOOR_FPS = 60;          // 商店要求的底线
+export const FLOOR_WINDOWS = 5;       // 清晰度已经没得降,还连着这么多次不到底线:请画面换省的画法
 export const HITCH_MS = 250;          // 两帧隔这么久 = 一次性的卡顿(建场景、系统菜单),这一段不算
 
 export function deviceTier(ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '')){
@@ -45,8 +47,9 @@ const fresh = ()=>({ level: null, blockedUntil: 0, blockMs: BLOCK_MS, goodNeed: 
 const shared = fresh();
 export function resetQualityMemory(){ Object.assign(shared, fresh()); }
 
+// onStruggle():清晰度降到底(或降了没用)仍不到 60 帧时叫,由画面自己决定省什么。
 // setFoveation(v):引擎各自的设法。frame(t, xrFrame, refSpace) 每帧调一次
-export function createQualityGovernor({ session, setFoveation, tier = deviceTier(), memory = shared } = {}){
+export function createQualityGovernor({ session, setFoveation, onStruggle = null, tier = deviceTier(), memory = shared } = {}){
 	let target = TARGET_FPS;
 	let disposed = false;
 	if(memory.level === null){ memory.level = tier.level; }
@@ -58,6 +61,7 @@ export function createQualityGovernor({ session, setFoveation, tier = deviceTier
 	let good = 0;
 	let trial = null;       // 正在一档档往下试:{ level(原来那档), fps(降之前) }
 	let raised = false;     // 这一档是刚升上来的
+	let under = 0;          // 清晰度没得降之后,连着几次不到底线
 
 	// 刷新率:支持的里取不低于 72 的最低一档;设不了就按会话现在的算
 	const rates = session && session.supportedFrameRates ? Array.from(session.supportedFrameRates).filter((r)=>r >= TARGET_FPS).sort((a, b)=>a - b) : [];
@@ -101,6 +105,11 @@ export function createQualityGovernor({ session, setFoveation, tier = deviceTier
 				return;
 			}
 			memory.blockMs = BLOCK_MS;
+		}
+		under = fps < FLOOR_FPS * 0.97 && (memory.level === LEVELS.length - 1 || t < memory.blockedUntil) ? under + 1 : 0;
+		if(under >= FLOOR_WINDOWS){
+			under = 0;
+			if(onStruggle){ try{ onStruggle(); }catch(e){ /* 省不了就照旧 */ } }
 		}
 		if(low){
 			good = 0;

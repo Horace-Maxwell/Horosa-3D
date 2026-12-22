@@ -23,13 +23,13 @@
 	T.show = ()=>scene.meshes.forEach((m)=>{ if(/^quest-xr-(panel|handle)/.test(m.name)){ m.layerMask = 0x0FFFFFFF; } });
 	await wait(9000);
 	// 夏夜没有月亮:银河从南边的山后立起来
-	await T.layers({});
+	await T.layers({ bodies: false });
 	await T.go(2026, 7, 14, 23, 20);
 	await T.shot(0.12, 0.42, 1, 1.25);
 	return P.realSky();
 })()
 //---SHOT
-(async ()=>{ const T = window.__T; await T.layers({ starNames: true, constellationLines: true }); await T.go(2027, 1, 7, 21, 30); await T.shot(0.55, 0.62, 0.75, 1.2); return 1; })()
+(async ()=>{ const T = window.__T; await T.layers({ starNames: true, constellationLines: true, bodies: false }); await T.go(2027, 1, 7, 21, 30); await T.shot(0.55, 0.62, 0.75, 1.2); return 1; })()
 //---SHOT
 (async ()=>{ const T = window.__T; await T.layers({}); await T.go(2026, 10, 4, 17, 50); await T.shot(-1, 0.17, 0.2, 1.05); return T.P.realSky(); })()
 //---SHOT

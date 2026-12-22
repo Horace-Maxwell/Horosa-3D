@@ -7,7 +7,7 @@ window.BABYLON = require(path.resolve(__dirname, '../../../node_modules/babylonj
 const { SKY_TAB, SKY_TAB_BYTES, groundLight, limitMag, moonlightOf, nightOf, skyColorAt, sunGlow, tableAt, tableS } = require('../xr/skyShade');   // eslint-disable-line global-require
 const { starArrays, starColor, starGain, starSize } = require('../xr/skyStars');   // eslint-disable-line global-require
 const { PLANET_IDS, bodyAxes, helio, lighting, magnitude, orbitPath, poleOf } = require('../xr/planets');   // eslint-disable-line global-require
-const { installRealSky, setTrueSize, skyState } = require('../xr/realSky');   // eslint-disable-line global-require
+const { installRealSky, resetPlainSky, setTrueSize, skyState } = require('../xr/realSky');   // eslint-disable-line global-require
 const { grassArrays } = require('../xr/groundNear');   // eslint-disable-line global-require
 
 const bytes = new Uint8Array(fs.readFileSync(path.resolve(process.cwd(), '../../../../app/assets/sky/sky.bin')));
@@ -197,6 +197,26 @@ describe('装上与卸下', ()=>{
 		expect(k.renderer.starMesh.layerMask).not.toBe(0);
 		k.frame();
 		k.real.dispose();
+	});
+	test('帧率撑不住:换回天文馆原来的画法,换模块回来也不再装;看着房间时不换', async ()=>{
+		const k = await make();
+		k.frame();
+		k.real.immerse(true, ()=>0.5);
+		expect(k.real.ease()).toBe(false);
+		k.real.immerse(true, ()=>null);
+		expect(k.real.ease()).toBe(true);
+		expect(k.real.ease()).toBe(false);
+		k.frame();
+		expect(k.real.on).toBe(false);
+		expect(k.renderer.sky.layerMask).not.toBe(0);
+		expect(k.renderer.starMesh.layerMask).not.toBe(0);
+		k.real.dispose();
+		const again = await make();
+		again.frame();
+		expect(again.real.on).toBe(false);
+		expect(again.renderer.starMesh.alwaysSelectAsActiveMesh).toBe(true);   // 朝哪边看都有星
+		again.real.dispose();
+		resetPlainSky();
 	});
 	test('关「恒星」就不画星;真实大小:日月缩小,行星的球藏起来换成一点光,关掉放回', async ()=>{
 		const k = await make();
