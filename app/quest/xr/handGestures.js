@@ -35,7 +35,8 @@ export function palmOf(frame, src, space){
 }
 
 // onSky(src):这只手是不是按在天空里(按在面板 / 把手 / 卡片上的不算,照旧是点按钮)
-export function createHandGestures({ session, onSky = ()=>true }){
+// yields(src):这只手正朝着脸(系统的手势,见 palmGuard.js),新起的一捏不记
+export function createHandGestures({ session, onSky = ()=>true, yields = ()=>false }){
 	const pinches = new Map();      // 输入源 → { pos, az, el, az0, el0, zoomed }
 	const spent = new WeakSet();    // 这一捏已经当动作用掉:松手不再点选(到下一次捏下为止)
 	let claimed = new WeakSet();    // 这一捏被别的动作接走了(摘星、拖太阳……):到松手为止不拿它缩放
@@ -44,7 +45,7 @@ export function createHandGestures({ session, onSky = ()=>true }){
 
 	const onStart = (ev)=>{
 		const src = ev && ev.inputSource;
-		if(!src || !src.hand){
+		if(!src || !src.hand || yields(src)){
 			return;
 		}
 		if(claimed.has(src)){
@@ -155,8 +156,9 @@ export function createHandGestures({ session, onSky = ()=>true }){
 			return out;
 		},
 		// 这一捏另有用处(摘星、抓太阳 / 月亮、描星宿;拨相位线不接走):不再拿它缩放。used = 松手也不当点选
-		claim(src, used = false){
-			if(src){
+		claim(src, used = false, now = false){
+			// now:只有这只手此刻真捏着才记。攥拳抓天、松手那一刻才成的摘星都没有捏着的一下,记了就赖到下一捏头上,那一捏缩放不了
+			if(src && (!now || pinches.has(src))){
 				claimed.add(src);
 				anyClaim = true;
 			}

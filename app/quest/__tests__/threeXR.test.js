@@ -1,4 +1,4 @@
-// 沉浸模式(three.js / Babylon):进入时把场景摆好、按手柄转动缩放;面板的开合 / 点选;退出后场景变换与渲染器状态原样还原。
+// 沉浸模式(两个星盘模块;天文馆那一路见 threeXRSky.test.js):进入时把场景摆好、按手柄转动缩放;面板的开合 / 点选;退出后场景变换与渲染器状态原样还原。
 import { enterThreeXR, handDots } from '../xr/threeXR';
 
 // jest 里 three 走全局万能 stub(真 three 进不了 jest,见 jest.config.js);本测试只用到向量 / 四元数 / 场景,给一份够用的最小实现
@@ -21,15 +21,17 @@ jest.mock('three', ()=>{
 		toArray(){ return [this.x, this.y, this.z, this.w]; }
 	}
 	class Object3D{
-		constructor(){ this.position = new Vector3(); this.quaternion = new Quaternion(); this.scale = new Vector3(1, 1, 1); this.rotation = { x: 0, y: 0, z: 0 }; this.matrixAutoUpdate = true; this.children = []; this.visible = true; this.userData = {}; this.parent = null; this._ls = {}; this.matrixWorld = {}; }
+		constructor(){ this.position = new Vector3(); this.quaternion = new Quaternion(); this.scale = new Vector3(1, 1, 1); this.rotation = { x: 0, y: 0, z: 0 }; this.matrixAutoUpdate = true; this.children = []; this.visible = true; this.userData = {}; this.parent = null; this._ls = {}; this.matrixWorld = { setPosition(){} }; }
 		add(o){ this.children.push(o); o.parent = this; return this; }
 		remove(o){ this.children = this.children.filter((c)=>c !== o); o.parent = null; return this; }
 		lookAt(){}
+		worldToLocal(v){ return v; }
 		addEventListener(t, fn){ (this._ls[t] = this._ls[t] || []).push(fn); }
 		removeEventListener(t, fn){ this._ls[t] = (this._ls[t] || []).filter((f)=>f !== fn); }
 		dispatchEvent(ev){ (this._ls[ev.type] || []).forEach((fn)=>fn({ ...ev, target: this })); }
 	}
-	class Geo{ constructor(...args){ this.args = args; this.dispose = jest.fn(); } setFromPoints(){ return this; } }
+	class BufferAttribute{ constructor(array, n){ this.array = array; this.n = n; } setXYZ(i, x, y, z){ this.array.set([x, y, z], i * this.n); } setW(i, w){ this.array[i * this.n + 3] = w; } }
+	class Geo{ constructor(...args){ this.args = args; this.attributes = {}; this.dispose = jest.fn(); } setFromPoints(){ return this; } setAttribute(k, v){ this.attributes[k] = v; return this; } }
 	class Mat{ constructor(o){ Object.assign(this, o || {}); this.dispose = jest.fn(); } }
 	class Mesh extends Object3D{ constructor(geometry, material){ super(); this.geometry = geometry; this.material = material; } }
 	class CanvasTexture{ constructor(c){ this.image = c; this.dispose = jest.fn(); } }
@@ -58,14 +60,15 @@ jest.mock('three', ()=>{
 	return {
 		Matrix4, InstancedMesh,
 		Vector3, Quaternion, Scene: Object3D, Group: Object3D, PerspectiveCamera: Object3D, Mesh, Line: Mesh,
-		PlaneGeometry: Geo, CircleGeometry: Geo, RingGeometry: Geo, BufferGeometry: Geo, SphereGeometry: Geo,
+		BufferAttribute, PlaneGeometry: Geo, CircleGeometry: Geo, RingGeometry: Geo, BufferGeometry: Geo, SphereGeometry: Geo,
 		MeshBasicMaterial: Mat, LineBasicMaterial: Mat, CanvasTexture, Raycaster,
 		SRGBColorSpace: 'srgb', DoubleSide: 2,
 	};
 });
 const THREE = require('three');
 import { readSticks, dz } from '../xr/xrSupport';
-import { layoutPanel, PANEL_W, PANEL_H } from '../xr/xrPanel';
+import { PANEL_W, PANEL_H } from '../xr/xrPanel';
+import { setLang } from '../questI18n';
 
 const noop = ()=>{};
 const XR_FRAME = {};   // 头显帧(内容测试里用不到,只要不是空)
@@ -75,7 +78,7 @@ const fakeCtx = ()=>new Proxy({ measureText: (t)=>({ width: `${t}`.length * 30 }
 	set: (o, k, v)=>{ o[k] = v; return true; },
 });
 let origGetContext;
-beforeAll(()=>{ origGetContext = HTMLCanvasElement.prototype.getContext; });
+beforeAll(()=>{ setLang('zh'); origGetContext = HTMLCanvasElement.prototype.getContext; });
 beforeEach(()=>{
 	HTMLCanvasElement.prototype.getContext = fakeCtx;   // jsdom 没有 2D 画布:给一份够画板用的假上下文
 	global.__xrHit = null; global.__xrUv = null; global.__xrHitFor = null;
@@ -396,7 +399,11 @@ test('结束事件晚过 1 秒(已先报错交还):事件到时 three 收尾跑�
 
 test('开始前模块就已卸掉:不请求会话', async ()=>{
 	const requestSession = jest.fn();
-	await expect(enterThreeXR({ renderer: fakeRenderer(), scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), radius: 400, alive: ()=>false }, { xr: { requestSession } })).rejects.toThrow('模块已关闭');
+	const go = ()=>enterThreeXR({ renderer: fakeRenderer(), scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), radius: 400, alive: ()=>false }, { xr: { requestSession } });
+	await expect(go()).rejects.toThrow('模块已关闭');
+	setLang('en');
+	await expect(go()).rejects.toThrow('this page was closed');      // 跟着界面语言说
+	setLang('zh');
 	expect(requestSession).not.toHaveBeenCalled();
 });
 
@@ -497,683 +504,16 @@ test('系统菜单盖在上面时(visibilityState 不是 visible)不读手柄', 
 	session.end();
 });
 
-describe('天文馆沉浸(Babylon)', ()=>{
-	const { enterBabylonXR } = require('../xr/babylonXR');
-	const observable = ()=>{ const fns = []; return { fns, add(fn){ fns.push(fn); return fn; }, remove(fn){ const i = fns.indexOf(fn); if(i >= 0){ fns.splice(i, 1); } }, fire(v){ fns.slice().forEach((f)=>f(v)); } }; };
-	const T = { POINTERDOWN: 1, POINTERUP: 2, POINTERMOVE: 4, POINTERTAP: 32, POINTERDOUBLETAP: 64 };
-	let meshes = [];
-	const installBabylon = ({ ctx = fakeCtx } = {})=>{
-		meshes = [];
-		window.BABYLON = {
-			Mesh: { DOUBLESIDE: 2 },
-			MeshBuilder: { CreatePlane: (name, opts)=>{
-				let on = true;
-				// 双面板:正反各四个顶点,贴图坐标 (0,0)(1,0)(1,1)(0,1)
-				let uvs = [0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1];
-				const m = { name, opts, position: { set: jest.fn() }, scaling: { y: 1 }, lookAt: jest.fn(), dispose: jest.fn(), setEnabled: (v)=>{ on = v; }, isEnabled: ()=>on,
-					getVerticesData: ()=>uvs.slice(), updateVerticesData: jest.fn((k, d)=>{ uvs = d; }) };
-				meshes.push(m);
-				return m;
-			} },
-			DynamicTexture: function DT(){ this.getContext = ctx; this.update = noop; this.dispose = jest.fn(); },
-			StandardMaterial: function SM(){ this.dispose = jest.fn(); },
-			Vector3: function V3(x, y, z){ this.x = x; this.y = y; this.z = z; },
-			VertexBuffer: { UVKind: 'uv' },
-			RenderingManager: { MAX_RENDERINGGROUPS: 4 },
-			PointerEventTypes: T,
-			Axis: { Z: {} },
-		};
+describe('菜单(three.js)', ()=>{
+	// 开着的那块板上这颗按钮的正中(不在这一页上的,要先翻到那一页)
+	const uvOf = (id)=>{
+		const { buttons } = window.__horosaXRProbe.panel(), b = buttons.find((x)=>x.id === id);
+		if(!b){ throw new Error(`这一页没有 ${id}:${buttons.map((x)=>x.id).join(' ')}`); }
+		return { x: (b.box[0] + b.box[2] / 2) / PANEL_W, y: 1 - (b.box[1] + b.box[3] / 2) / PANEL_H };
 	};
-	afterEach(()=>{ delete window.BABYLON; });
-	// 控制器拼出来的面板状态:应用给的 + 本地视角三键(站在地面 / 从外面看 / 复位)+ 语言一行
-	const { L, LANGS, getLang } = require('../questI18n');
-	const { lensItems } = require('../xr/lensPref');
-	const { labelItems, readLabelSize } = require('../xr/labelPref');   // eslint-disable-line global-require
-	const withLocal = (st)=>({
-		toggles: [],
-		lens: lensItems('m'),
-		labels: labelItems(readLabelSize()),   // 天文馆多一行名牌大小
-		...st,
-		view: [{ id: 'view:ground', label: L('站在地面', 'On the ground'), active: true }, { id: 'view:outside', label: L('从外面看', 'From outside'), active: false }, { id: 'view:reset', label: L('复位', 'Reset'), active: false }],
-		langs: LANGS.map((l)=>({ id: `lang:${l.id}`, label: l.label, active: getLang() === l.id })),
-		exitArmed: false,
-	});
-	const fakeScene = (enterImpl)=>{
-		// state:2 = 已在沉浸(第一帧已到);退出后 Babylon 还原完才把状态改成 3
-		const endNow = ()=>Promise.resolve().then(()=>{ exp.state = 3; exp.onStateChangedObservable.fire(3); });
-		const exp = {
-			state: 2,
-			camera: { position: { set: jest.fn() } },
-			sessionManager: { session: { inputSources: [] }, onXRFrameObservable: observable(), exitXRAsync: jest.fn(endNow) },
-			onStateChangedObservable: observable(),
-			enterXRAsync: jest.fn(enterImpl),
-			exitXRAsync: jest.fn(endNow),
-		};
-		const xr = { baseExperience: exp, dispose: jest.fn(), renderTarget: { name: 'default-xr-render-target' } };
-		// 与 Babylon 一样:默认体验按传入的 outputCanvasOptions 建好渲染目标
-		const create = jest.fn((opts)=>{ xr.renderTarget.options = opts && opts.outputCanvasOptions; return Promise.resolve(xr); });
-		return { scene: { createDefaultXRExperienceAsync: create, setRenderingAutoClearDepthStencil: jest.fn(), getEngine: ()=>({}) }, exp, xr };
-	};
-
-	test('不联网;面板 / 射线放在天文馆用满的 0–3 组之上(沉浸期间放宽组数、退出放回);站在球心;B 键开合面板(不退出);退出后释放并通知', async ()=>{
-		installBabylon();
-		const RM = window.BABYLON.RenderingManager;
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		const onEnd = jest.fn();
-		const done = enterBabylonXR(scene, { onEnd });
-		await new Promise((r)=>setTimeout(r, 0));
-		expect(scene.createDefaultXRExperienceAsync).toHaveBeenCalledWith(expect.objectContaining({
-			inputOptions: { disableOnlineControllerRepository: true, doNotLoadControllerMeshes: true },
-			renderingGroupId: 5,
-			// 两只手都能点(手势追踪时 Babylon 不换手);射线只跟我们的板求交,从外面看时人被放大、射线要够长
-			pointerSelectionOptions: { enablePointerSelectionOnAllControllers: true, maxPointerDistance: 1e7 },
-		}));
-		expect(RM.MAX_RENDERINGGROUPS).toBe(7);   // 面板 4、射线 5、渐暗黑幕 6
-		expect(scene.setRenderingAutoClearDepthStencil).toHaveBeenCalledWith(4, true, true, true);
-		expect(scene.setRenderingAutoClearDepthStencil).toHaveBeenCalledWith(6, true, true, true);
-		expect(exp.camera.position.set).toHaveBeenCalledWith(0, 0, 0);
-		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
-		const handle = meshes.find((m)=>m.name === 'quest-xr-handle');
-		expect(panel.renderingGroupId).toBe(4);
-		expect(panel.billboardMode).toBeUndefined();   // 不用公告板:摆位时定一次朝向,低头扫按钮时板不晃
-		exp.sessionManager.session.inputSources = [{ gamepad: { axes: [], buttons: [0, 1, 2, 3, 4, 5].map((i)=>({ pressed: i === 5 })) } }];
-		exp.sessionManager.onXRFrameObservable.fire();
-		exp.sessionManager.onXRFrameObservable.fire();
-		expect(panel.isEnabled()).toBe(true);
-		expect(handle.isEnabled()).toBe(false);   // 面板开着时把手藏起来
-		expect(exp.exitXRAsync).not.toHaveBeenCalled();
-		exp.onStateChangedObservable.fire(3);
-		// 状态 3 是在会话 end 处理里同步发的,那段处理接着要还原引擎(重启桌面渲染循环):当场不释放,等它做完
-		expect(xr.dispose).not.toHaveBeenCalled();
-		expect(onEnd).not.toHaveBeenCalled();
-		await done;
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-		expect(onEnd).toHaveBeenCalledTimes(1);
-		expect(panel.dispose).toHaveBeenCalled();
-		expect(RM.MAX_RENDERINGGROUPS).toBe(4);
-	});
-
-	test('面板打开:摆到正前方、正面对着眼睛;板高只留有内容的那一截(贴图坐标同步改,透明部分不挡天文馆的射线)', async ()=>{
-		installBabylon();
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0 };
-		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: -1 });
-		const app = { getState: ()=>({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }] }), act: jest.fn(), bindExit: noop };
-		enterBabylonXR(scene, { panel: app });
-		await new Promise((r)=>setTimeout(r, 0));
-		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
-		exp.sessionManager.session.inputSources = [{ gamepad: { axes: [], buttons: [0, 1, 2, 3, 4, 5].map((i)=>({ pressed: i === 5 })) } }];
-		exp.sessionManager.onXRFrameObservable.fire();
-		const lay = layoutPanel(withLocal({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }] }));
-		const r = lay.height / PANEL_H;
-		expect(r).toBeLessThan(0.75);
-		expect(panel.scaling.y).toBeCloseTo(r, 6);
-		const uv = panel.updateVerticesData.mock.calls.pop()[1];
-		expect(uv.filter((v, i)=>i % 2).map((v)=>Number(v.toFixed(6)))).toEqual([1 - r, 1 - r, 1, 1, 1 - r, 1 - r, 1, 1].map((v)=>Number(v.toFixed(6))));
-		// 板顶仍在视线下方原来的位置:板心比完整板高时往上挪了 (1 − r) / 2 个板高
-		const [, y, z] = panel.position.set.mock.calls.pop();
-		expect(z).toBeCloseTo(-1.1, 6);
-		expect(y).toBeCloseTo(1.6 - (0.48 - (1 - r) * 0.65 / 2), 6);
-		// 正面朝眼睛:+Z 指向「眼睛 → 板心」的延长线上
-		const t = panel.lookAt.mock.calls.pop()[0];
-		expect(t.z).toBeCloseTo(-2.2, 6);
-		expect(t.y).toBeCloseTo(2 * y - 1.6, 6);
-	});
-
-	test('拿不到画布:刚建的板当场释放;进去后立刻退出(等退干净)再释放,错误抛给调用方', async ()=>{
-		installBabylon({ ctx: ()=>null });
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		let exited = false;
-		exp.exitXRAsync = jest.fn(()=>new Promise((r)=>setTimeout(()=>{ exited = true; r(); exp.state = 3; exp.onStateChangedObservable.fire(3); }, 5)));
-		xr.dispose = jest.fn(()=>{ expect(exited).toBe(true); });
-		await expect(enterBabylonXR(scene)).rejects.toThrow('沉浸面板画不出来');
-		expect(meshes[0].dispose).toHaveBeenCalled();
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-		expect(window.BABYLON.RenderingManager.MAX_RENDERINGGROUPS).toBe(4);
-	});
-
-	test('第一帧还没到就要退(状态仍是「进入中」):改由会话管理器结束会话(Babylon 的退出此时什么都不做);等还原完(状态 3)才释放', async ()=>{
-		installBabylon({ ctx: ()=>null });
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		exp.state = 0;
-		exp.sessionManager.exitXRAsync = jest.fn(()=>{
-			setTimeout(()=>{ exp.state = 3; exp.onStateChangedObservable.fire(3); }, 5);   // 会话结束晚于 end() 兑现派发
-			return Promise.resolve();
-		});
-		xr.dispose = jest.fn(()=>{ expect(exp.state).toBe(3); });
-		await expect(enterBabylonXR(scene)).rejects.toThrow('沉浸面板画不出来');
-		expect(exp.exitXRAsync).not.toHaveBeenCalled();
-		expect(exp.sessionManager.exitXRAsync).toHaveBeenCalledTimes(1);
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-	});
-
-	test('手势关节点:只作可选特性开(enableFeature 的「必需」缺省为是,会让关了手势追踪的头显整个进不去)', async ()=>{
-		installBabylon();
-		Object.assign(window.BABYLON, {
-			WebXRFeatureName: { HAND_TRACKING: 'xr-hand-tracking' },
-			Color3: function C3(){},
-		});
-		window.BABYLON.MeshBuilder.CreateIcoSphere = ()=>({ dispose: jest.fn() });
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		exp.featuresManager = { enableFeature: jest.fn() };
-		enterBabylonXR(scene);
-		await new Promise((r)=>setTimeout(r, 0));
-		expect(exp.featuresManager.enableFeature).toHaveBeenCalledTimes(1);
-		const args = exp.featuresManager.enableFeature.mock.calls[0];
-		expect(args[0]).toBe('xr-hand-tracking');
-		expect(args.slice(3)).toEqual([true, false]);
-		exp.onStateChangedObservable.fire(3);
-	});
-
-	test('天文馆在等授权时就关了:不往下进,释放并报错;沉浸途中场景被释放:照样收尾通知', async ()=>{
-		installBabylon();
-		const a = fakeScene(()=>Promise.resolve());
-		a.scene.isDisposed = true;
-		await expect(enterBabylonXR(a.scene)).rejects.toThrow('天文馆已关闭');
-		expect(a.xr.dispose).toHaveBeenCalledTimes(1);
-		expect(a.exp.enterXRAsync).not.toHaveBeenCalled();
-		expect(window.BABYLON.RenderingManager.MAX_RENDERINGGROUPS).toBe(4);
-		const b = fakeScene(()=>Promise.resolve());
-		const gone = { fns: [], addOnce(fn){ this.fns.push(fn); return fn; }, remove(fn){ this.fns = this.fns.filter((f)=>f !== fn); } };
-		b.scene.onDisposeObservable = gone;
-		const onEnd = jest.fn();
-		const done = enterBabylonXR(b.scene, { onEnd });
-		await new Promise((r)=>setTimeout(r, 0));
-		gone.fns.forEach((f)=>f());   // 场景释放时 Babylon 清空了状态观察者:等不到 3
-		await done;
-		expect(onEnd).toHaveBeenCalledTimes(1);
-		expect(b.xr.dispose).toHaveBeenCalledTimes(1);
-	});
-
-	test('进入途中场景被释放:不白等 3 秒,当即收尾报错', async ()=>{
-		installBabylon();
-		const box = {};
-		const f = fakeScene(()=>{ box.scene.isDisposed = true; return Promise.resolve(); });
-		box.scene = f.scene;
-		f.exp.state = 0;
-		f.exp.sessionManager.exitXRAsync = jest.fn(()=>Promise.resolve());   // 场景释放时状态观察者已被清空:永远等不到 3
-		const t0 = Date.now();
-		await expect(enterBabylonXR(f.scene)).rejects.toThrow('天文馆已关闭');
-		expect(Date.now() - t0).toBeLessThan(1000);
-		expect(f.exp.sessionManager.exitXRAsync).toHaveBeenCalledTimes(1);
-		expect(f.xr.dispose).toHaveBeenCalledTimes(1);
-	});
-
-	test('退出后:按引擎缩放重算画布(找回设备像素比),「移动时拾取指针下网格」放回进入前', async ()=>{
-		installBabylon();
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		const engine = { resize: jest.fn() };
-		scene.getEngine = ()=>engine;
-		scene.constantlyUpdateMeshUnderPointer = false;
-		const done = enterBabylonXR(scene);
-		await new Promise((r)=>setTimeout(r, 0));
-		scene.constantlyUpdateMeshUnderPointer = true;   // Babylon 的指针选择特性挂上时打开、卸下时不关
-		exp.onStateChangedObservable.fire(3);
-		expect(engine.resize).not.toHaveBeenCalled();   // 推迟一拍:会话 end 处理还要先还原引擎
-		await done;
-		expect(engine.resize).toHaveBeenCalledTimes(1);
-		expect(scene.constantlyUpdateMeshUnderPointer).toBe(false);
-	});
-
-	test('会话结束得太早(Babylon 还没挂上结束回调,状态停在进入中):看会话标志照样收尾', async ()=>{
-		installBabylon();
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		exp.state = 0;
-		exp.sessionManager.inXRSession = false;
-		const onEnd = jest.fn();
-		await enterBabylonXR(scene, { onEnd });
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-		expect(onEnd).toHaveBeenCalledTimes(1);
-	});
-
-	test('会话在进入途中就结束了:不挂起,照样释放并通知', async ()=>{
-		installBabylon();
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		exp.state = 3;
-		const onEnd = jest.fn();
-		await enterBabylonXR(scene, { onEnd });
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-		expect(onEnd).toHaveBeenCalledTimes(1);
-	});
-
-	test('画不出面板:进去后立刻退出、释放,错误抛给调用方', async ()=>{
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		await expect(enterBabylonXR(scene)).rejects.toThrow('沉浸面板画不出来');
-		expect(exp.exitXRAsync).toHaveBeenCalledTimes(1);
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-	});
-
-	test('会话建好后才调 onEntered(天文馆此时才换带子连线);进不去就不调', async ()=>{
-		installBabylon();
-		const order = [];
-		const { scene } = fakeScene(()=>{ order.push('enter'); return Promise.resolve(); });
-		const app = { getState: ()=>({ title: '天文馆' }), act: jest.fn(), bindExit: noop };
-		enterBabylonXR(scene, { panel: app, onEntered: ()=>order.push('entered') });
-		await new Promise((r)=>setTimeout(r, 0));
-		expect(order).toEqual(['enter', 'entered']);
-		installBabylon();
-		const failed = fakeScene(()=>Promise.reject(new Error('denied')));
-		const onEntered = jest.fn();
-		await expect(enterBabylonXR(failed.scene, { panel: app, onEntered })).rejects.toThrow('denied');
-		expect(onEntered).not.toHaveBeenCalled();
-	});
-
-	test('按头显原生分辨率出图:进沉浸用的就是带原生比例取值器的那个渲染目标(不让 Babylon 按缺省另建一个),比例在建层那一刻按会话取', async ()=>{
-		installBabylon();
-		window.BABYLON.WebXRManagedOutputCanvasOptions = { GetDefaults: ()=>({ canvasOptions: { antialias: true, framebufferScaleFactor: 1 } }) };
-		const { scene, exp, xr: xrOf } = fakeScene(()=>Promise.resolve());
-		const app = { getState: ()=>({ title: '天文馆' }), act: jest.fn(), bindExit: noop };
-		const prev = global.XRWebGLLayer;
-		global.XRWebGLLayer = { getNativeFramebufferScaleFactor: (session)=>(session === exp.sessionManager.session ? 1.8 : 1) };
-		try{
-			enterBabylonXR(scene, { panel: app });
-			await new Promise((r)=>setTimeout(r, 0));
-			const target = exp.enterXRAsync.mock.calls[0][2];
-			expect(target).toBe(xrOf.renderTarget);
-			expect(target.options.canvasOptions.antialias).toBe(true);
-			expect(target.options.canvasOptions.framebufferScaleFactor).toBe(1.8);   // 原生 1.8(浏览器自己封顶在原生值)
-		}finally{
-			global.XRWebGLLayer = prev;
-			delete window.BABYLON.WebXRManagedOutputCanvasOptions;
-		}
-	});
-
-	test('换模块:会话经应用给的 xr(管家)申请(Babylon 的 _xrNavigator);管家交来的会话进去后补发一次输入源变化(手柄早连上了)', async ()=>{
-		installBabylon();
-		const { createSessionKeeper } = require('../xr/sessionKeeper');
-		const src = { handedness: 'right' };
-		const held = { inputSources: [src], addEventListener: jest.fn(), removeEventListener: jest.fn(), dispatchEvent: jest.fn(), end: jest.fn() };
-		const keeper = createSessionKeeper({ xr: { requestSession: ()=>Promise.resolve(held) }, doc: null, setTimer: ()=>0, clearTimer: ()=>{} });
-		await keeper.xr.requestSession('immersive-vr', {});   // 上一个模块开的
-		keeper.park();
-		await held.end();                                     // 上一个模块撒手:会话停在管家手里
-		let viaNav = null;
-		const { scene, exp } = fakeScene(()=>exp.sessionManager._xrNavigator.xr.requestSession('immersive-vr', {}).then((s)=>{ viaNav = s; exp.sessionManager.session = s; }));
-		exp.sessionManager._xrNavigator = { xr: { requestSession: ()=>Promise.reject(new Error('不该走真的')) } };
-		const app = { getState: ()=>({ title: '天文馆' }), act: jest.fn(), bindExit: noop };
-		enterBabylonXR(scene, { panel: app, xr: keeper.xr });
-		await new Promise((r)=>setTimeout(r, 0));
-		await new Promise((r)=>setTimeout(r, 0));
-		expect(viaNav).toBe(held);
-		const ev = held.dispatchEvent.mock.calls.map((c)=>c[0]).find((e)=>e.type === 'inputsourceschange');
-		expect(ev).toBeTruthy();
-		expect(ev.added).toEqual([src]);
-		expect(ev.removed).toEqual([]);
-	});
-
-	test('面板:点把手打开;面板上的按下 / 抬起 / 轻点截下;收起后松手不漏成点天空;两只手的悬停不互相抹掉', async ()=>{
-		installBabylon();
-		const { scene, exp, xr: xrOf } = fakeScene(()=>Promise.resolve());
-		const pre = observable();
-		scene.onPrePointerObservable = pre;
-		const app = { getState: ()=>({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }] }), act: jest.fn(), bindExit: noop };
-		enterBabylonXR(scene, { panel: app });
-		await new Promise((r)=>setTimeout(r, 0));
-		expect(exp.enterXRAsync).toHaveBeenCalledWith('immersive-vr', 'local-floor', xrOf.renderTarget, { optionalFeatures: ['hand-tracking'] });
-		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
-		const handle = meshes.find((m)=>m.name === 'quest-xr-handle');
-		const ev = (type, mesh, uv, pointerId = 1)=>{ const pi = { type, event: { pointerId }, originalPickingInfo: mesh ? { hit: true, pickedMesh: mesh, getTextureCoordinates: ()=>uv || { x: 0.5, y: 0.5 } } : { hit: false } }; pre.fire(pi); return pi; };
-		expect(panel.isEnabled()).toBe(false);
-		expect(ev(T.POINTERDOWN, handle).skipOnPointerObservable).toBe(true);
-		expect(panel.isEnabled()).toBe(true);
-		expect(ev(T.POINTERUP, handle).skipOnPointerObservable).toBe(true);
-		// 模块在「更多」页:先用另一只(9 号)点过去,再放开它的悬停
-		const tabUv = (()=>{ const b = layoutPanel(withLocal({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }] })).buttons.find((x)=>x.id === 'tab:more'); return { x: (b.x + b.w / 2) / PANEL_W, y: 1 - (b.y + b.h / 2) / PANEL_H }; })();
-		ev(T.POINTERDOWN, panel, tabUv, 9);
-		ev(T.POINTERUP, panel, tabUv, 9);
-		ev(T.POINTERMOVE, null, null, 9);
-		const lay = layoutPanel(withLocal({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }], tab: 'more' }));
-		const uvOf = (id)=>{ const b = lay.buttons.find((x)=>x.id === id); return { x: (b.x + b.w / 2) / PANEL_W, y: 1 - (b.y + b.h / 2) / PANEL_H }; };
-		// 两只手:1 号指着按钮、2 号指着天空 —— 悬停留在按钮上;悬停轻震只给 1 号手
-		const act1 = { pulse: jest.fn() };
-		const act2 = { pulse: jest.fn() };
-		xrOf.pointerSelection = { getXRControllerByPointerId: (id)=>({ inputSource: { gamepad: { hapticActuators: [id === 1 ? act1 : act2] } } }) };
-		ev(T.POINTERMOVE, panel, uvOf('close'), 2);            // 2 号先指「收起」
-		ev(T.POINTERMOVE, panel, uvOf('module:chart3d'), 1);   // 1 号指模块:悬停仍是先到的「收起」
-		const n2 = act2.pulse.mock.calls.length;
-		ev(T.POINTERMOVE, null, null, 2);   // 2 号移开:悬停改由 1 号定 —— 震 1 号,不震这次报移动的 2 号
-		expect(act1.pulse).toHaveBeenCalledTimes(1);
-		expect(act2.pulse.mock.calls.length).toBe(n2);
-		ev(T.POINTERMOVE, null, null, 2);
-		ev(T.POINTERDOWN, panel, uvOf('module:chart3d'), 1);
-		expect(app.act).toHaveBeenCalledWith('module:chart3d');
-		ev(T.POINTERUP, panel, uvOf('module:chart3d'), 1);
-		// 点「收起」:按下时面板就收了,松手时射线下面已是天空 —— 这次抬起照样截下,不当成点了天空
-		ev(T.POINTERDOWN, panel, uvOf('close'), 1);
-		expect(panel.isEnabled()).toBe(false);
-		expect(ev(T.POINTERUP, null, null, 1).skipOnPointerObservable).toBe(true);
-		// 之后正常点天空:照常交给天文馆
-		expect(ev(T.POINTERDOWN, null, null, 1).skipOnPointerObservable).toBeUndefined();
-		expect(ev(T.POINTERUP, null, null, 1).skipOnPointerObservable).toBeUndefined();
-		expect(ev(T.POINTERTAP, null, null, 1).skipOnPointerObservable).toBeUndefined();
-	});
-
-	test('画不出面板、退出时场景又被释放(等不到状态 3):不白等 3 秒', async ()=>{
-		const { scene, exp, xr } = fakeScene(()=>Promise.resolve());
-		exp.exitXRAsync = jest.fn(()=>{ scene.isDisposed = true; return Promise.resolve(); });
-		const t0 = Date.now();
-		await expect(enterBabylonXR(scene)).rejects.toThrow('沉浸面板画不出来');
-		expect(Date.now() - t0).toBeLessThan(1000);
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-	});
-
-	test('画不出面板:退出后照样找回设备像素比', async ()=>{
-		const { scene } = fakeScene(()=>Promise.resolve());
-		const engine = { resize: jest.fn() };
-		scene.getEngine = ()=>engine;
-		await expect(enterBabylonXR(scene)).rejects.toThrow('沉浸面板画不出来');
-		expect(engine.resize).toHaveBeenCalledTimes(1);
-	});
-
-	test('两只手各按各的:抬起前把「按下网格」对到这只手自己的;没有对应按下的抬起(失去一只手时补发的保险抬起)截下', async ()=>{
-		installBabylon();
-		const { scene } = fakeScene(()=>Promise.resolve());
-		const pre = observable();
-		scene.onPrePointerObservable = pre;
-		scene._inputManager = {};   // 真 Babylon 新场景里这个字段起初不存在(见 xrPressRealBabylon.test.js)
-		enterBabylonXR(scene, { panel: { getState: ()=>({ title: '天文馆', modules: [] }), act: jest.fn(), bindExit: noop } });
-		await new Promise((r)=>setTimeout(r, 0));
-		const sun = { name: 'sun' };
-		const moon = { name: 'moon' };
-		const ev = (type, mesh, pointerId)=>{ const pi = { type, event: { pointerId, pointerType: 'xr' }, originalPickingInfo: mesh ? { hit: true, pickedMesh: mesh } : { hit: false } }; pre.fire(pi); return pi; };
-		const im = scene._inputManager;
-		ev(T.POINTERDOWN, sun, 1); im._pickedDownMesh = sun;     // Babylon 全局只记最后一次按下(这里模拟它的写入)
-		ev(T.POINTERDOWN, moon, 2); im._pickedDownMesh = moon;
-		const up1 = ev(T.POINTERUP, sun, 1);
-		expect(up1.skipOnPointerObservable).toBeUndefined();
-		expect(im._pickedDownMesh).toBe(sun);   // 左手按太阳松太阳:照常算点中太阳
-		ev(T.POINTERUP, moon, 2);
-		expect(im._pickedDownMesh).toBe(moon);
-		// 按在空天区(XR 模拟的按下不清全局),扫过太阳松手:不算点中太阳
-		im._pickedDownMesh = sun;
-		ev(T.POINTERDOWN, null, 1);
-		ev(T.POINTERUP, sun, 1);
-		expect(im._pickedDownMesh).toBeNull();
-		// 这只手早已松开,Babylon 失去它时按最后的射线补发抬起:截下
-		expect(ev(T.POINTERUP, moon, 1).skipOnPointerObservable).toBe(true);
-	});
-
-	test('一只手走了:只剔除它的悬停,另一只手照旧', async ()=>{
-		installBabylon();
-		const { scene, exp, xr: xrOf } = fakeScene(()=>Promise.resolve());
-		const pre = observable();
-		scene.onPrePointerObservable = pre;
-		const app = { getState: ()=>({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }] }), act: jest.fn(), bindExit: noop };
-		enterBabylonXR(scene, { panel: app });
-		await new Promise((r)=>setTimeout(r, 0));
-		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
-		const handle = meshes.find((m)=>m.name === 'quest-xr-handle');
-		const ev = (type, mesh, uv, pointerId)=>{ const pi = { type, event: { pointerId }, originalPickingInfo: mesh ? { hit: true, pickedMesh: mesh, getTextureCoordinates: ()=>uv || { x: 0.5, y: 0.5 } } : { hit: false } }; pre.fire(pi); return pi; };
-		ev(T.POINTERDOWN, handle, null, 1);
-		ev(T.POINTERUP, handle, null, 1);
-		const tb = layoutPanel(withLocal({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }] })).buttons.find((x)=>x.id === 'tab:more');
-		const tuv = { x: (tb.x + tb.w / 2) / PANEL_W, y: 1 - (tb.y + tb.h / 2) / PANEL_H };
-		ev(T.POINTERDOWN, panel, tuv, 9);
-		ev(T.POINTERUP, panel, tuv, 9);
-		ev(T.POINTERMOVE, null, null, 9);
-		const lay = layoutPanel(withLocal({ title: '天文馆', modules: [{ id: 'module:chart3d', label: '3D 星盘' }], tab: 'more' }));
-		const b = lay.buttons.find((x)=>x.id === 'module:chart3d');
-		const uv = { x: (b.x + b.w / 2) / PANEL_W, y: 1 - (b.y + b.h / 2) / PANEL_H };
-		const act1 = { pulse: jest.fn() };
-		const live = new Set([1, 2]);
-		xrOf.pointerSelection = { getXRControllerByPointerId: (id)=>(live.has(id) ? { inputSource: { gamepad: { hapticActuators: [id === 1 ? act1 : { pulse: noop }] } } } : null) };
-		ev(T.POINTERMOVE, panel, uv, 2);   // 2 号先指着模块键
-		live.delete(2);                    // 2 号手走了(不再报移动)
-		exp.sessionManager.onXRFrameObservable.fire();
-		ev(T.POINTERMOVE, panel, uv, 1);   // 1 号指上同一个键:悬停是新到的 —— 震 1 号
-		expect(act1.pulse).toHaveBeenCalledTimes(1);
-	});
-
-	test('把手等位姿到了、第一次摆好才显示(不在脚底原点闪一下)', async ()=>{
-		installBabylon();
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		Object.assign(exp.camera.position, { x: 0, y: 0, z: 0 });
-		enterBabylonXR(scene);
-		await new Promise((r)=>setTimeout(r, 0));
-		const handle = meshes.find((m)=>m.name === 'quest-xr-handle');
-		exp.sessionManager.onXRFrameObservable.fire();
-		expect(handle.isEnabled()).toBe(false);
-		Object.assign(exp.camera.position, { x: 0, y: 1.6, z: 0 });
-		exp.sessionManager.onXRFrameObservable.fire();
-		expect(handle.isEnabled()).toBe(true);
-	});
-
-	test('进去头一两帧(位姿还没到)就开面板:先按默认眼高摆,真头位到了重摆', async ()=>{
-		installBabylon();
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		Object.assign(exp.camera.position, { x: 0, y: 0, z: 0 });
-		enterBabylonXR(scene);
-		await new Promise((r)=>setTimeout(r, 0));
-		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
-		exp.sessionManager.session.inputSources = [{ gamepad: { axes: [], buttons: [0, 1, 2, 3, 4, 5].map((i)=>({ pressed: i === 5 })) } }];
-		exp.sessionManager.onXRFrameObservable.fire();
-		expect(panel.isEnabled()).toBe(true);
-		const y0 = panel.position.set.mock.calls[panel.position.set.mock.calls.length - 1][1];
-		expect(y0).toBeGreaterThan(0.5);   // 没摆进地里
-		const n0 = panel.position.set.mock.calls.length;
-		Object.assign(exp.camera.position, { x: 0, y: 1.7, z: 0 });
-		exp.camera.getDirection = ()=>({ x: 1, y: 0, z: 0 });   // 真位姿到了:人其实侧着身(朝 +x)
-		exp.sessionManager.session.inputSources = [];
-		exp.sessionManager.onXRFrameObservable.fire();
-		expect(panel.position.set.mock.calls.length).toBe(n0 + 1);
-		expect(panel.position.set.mock.calls[n0][1]).toBeGreaterThan(y0);
-		expect(panel.position.set.mock.calls[n0][0]).toBeGreaterThan(0.3);   // 连朝向一起重摆:板到了人的正前方(+x),不是进入时以为的 −z
-		exp.sessionManager.onXRFrameObservable.fire();
-		expect(panel.position.set.mock.calls.length).toBe(n0 + 1);   // 只重摆一次
-	});
-
-	test('从外面看(A):人被放大、天球摆到正前方 1.35 米;前推放大球、球面不贴脸;走进球里回到地面;天文馆场景跟着切', async ()=>{
-		installBabylon();
-		const nodes = {};
-		const node = (name)=>({ name, position: { set: jest.fn(function(x, y, z){ Object.assign(this, { x, y, z }); }) }, scaling: { x: 1, set: jest.fn(function(x, y, z){ Object.assign(this, { x, y, z }); }) }, rotationQuaternion: null, computeWorldMatrix: noop, dispose: jest.fn() });
-		Object.assign(window.BABYLON, {
-			TransformNode: function TN(name){ nodes[name] = node(name); return nodes[name]; },
-			Quaternion: function Q(){ this.set = function(x, y, z, w){ Object.assign(this, { x, y, z, w }); }; },
-		});
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		const scaleBy = function(k){ this.x *= k; this.y *= k; this.z *= k; return this; };
-		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0, scaleInPlace: scaleBy };
-		exp.sessionManager.worldScalingFactor = 1;   // Babylon 的缺省
-		exp.camera._referencedPosition = { x: 0, y: 1.6, z: 0, scaleInPlace: scaleBy };
-		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: 1 });
-		const modes = [];
-		const done = enterBabylonXR(scene, { sceneMode: (m)=>modes.push(m) });
-		await new Promise((r)=>setTimeout(r, 0));
-		const rig = nodes['quest-xr-rig'];
-		const ui = nodes['quest-xr-ui'];
-		expect(exp.camera.parent).toBe(rig);   // 头显相机挂在人节点下
-		expect(ui.parent).toBe(rig);
-		const meshOf = (n)=>meshes.find((m)=>m.name === n);
-		expect(meshOf('quest-xr-panel').parent).toBe(ui);   // 面板挂在 ui 节点(带人的缩放)
-		const btn = (i)=>[0, 1, 2, 3, 4, 5].map((k)=>({ pressed: k === i }));
-		const frame = (axes = [], i = -1)=>{ exp.sessionManager.session.inputSources = [{ gamepad: { axes, buttons: btn(i) } }]; exp.sessionManager.onXRFrameObservable.fire(); };
-		frame();
-		expect(exp.sessionManager.worldScalingFactor).toBe(1);
-		frame([], 4);
-		expect(modes).toEqual(['orbit']);
-		// 人变大走会话的 worldScalingFactor(rig 本身不缩放:相机矩阵不带缩放,公告板名牌不会跟着放大);ui 节点同倍数
-		const S = exp.sessionManager.worldScalingFactor;
-		expect(S).toBeCloseTo(820 / 0.6, 6);
-		expect(rig.scaling.set).not.toHaveBeenCalled();
-		expect(ui.scaling.x).toBe(S);
-		// 这一帧里相机位置先按新缩放折算(Babylon 下一帧才按位姿 × 缩放重设)
-		expect(exp.camera.position.y).toBeCloseTo(1.6 * S, 6);
-		expect(exp.camera._referencedPosition.y).toBeCloseTo(1.6 * S, 6);   // 连同参考位置一起折算(否则 Babylon 当成人挪了,头高加两次)
-		expect(exp.camera.minZ).toBeCloseTo(0.05 * S, 6);   // 近裁剪面同比放大(Babylon 只放大远裁剪面)
-		// 天球中心(世界原点)在人本地坐标里 = 头前 1.35 米、低 0.2 米:T + S·P = 0(还没转)
-		const P = { x: -rig.position.x / S, y: -rig.position.y / S, z: -rig.position.z / S };
-		expect(P.x).toBeCloseTo(0, 9);
-		expect(P.y).toBeCloseTo(1.4, 9);
-		expect(P.z).toBeCloseTo(1.35, 9);
-		// 前推一阵:球放大,但球面离脸至少留 0.3 米
-		let t = 0;
-		const now = jest.spyOn(performance, 'now').mockImplementation(()=>t);
-		for(let i = 0; i < 60; i += 1){ t += 50; frame([0, 0, 0, -1]); }
-		const radius = 820 / exp.sessionManager.worldScalingFactor;
-		expect(radius).toBeGreaterThan(0.6);
-		expect(Math.hypot(1.35, 0.2) - radius).toBeGreaterThanOrEqual(0.3 - 1e-6);
-		// 人走进球里:回到地面(人不再放大),天文馆切回地面场景(相机位置是 位姿 × 缩放)
-		const k = exp.sessionManager.worldScalingFactor;
-		Object.assign(exp.camera.position, { x: 0, y: 1.4 * k, z: 1.3 * k });
-		t += 16;
-		frame();
-		expect(modes).toEqual(['orbit', 'ground']);
-		expect(exp.sessionManager.worldScalingFactor).toBe(1);
-		expect(exp.camera.minZ).toBeCloseTo(0.05, 9);
-		expect(ui.scaling.x).toBe(1);
-		expect(rig.position.x).toBeCloseTo(0, 9);
-		expect(rig.position.z).toBeCloseTo(0, 9);
-		now.mockRestore();
-		exp.onStateChangedObservable.fire(3);
-		await done;
-		expect(exp.camera.parent).toBe(null);   // 退出:相机摘下来
-		expect(rig.dispose).toHaveBeenCalled();
-		expect(ui.dispose).toHaveBeenCalled();
-	});
-
-	test('指向星体:握把锁定 / 再按解锁;地面上锁定后人转过去让它停在锁定那一刻的正前方方位', async ()=>{
-		installBabylon();
-		const node = ()=>({ position: { set: jest.fn() }, scaling: { set: jest.fn() }, rotationQuaternion: null, computeWorldMatrix: noop, dispose: jest.fn() });
-		let q = null;
-		Object.assign(window.BABYLON, {
-			TransformNode: function TN(){ return node(); },
-			Quaternion: function Q(){ q = this; this.set = function(x, y, z, w){ Object.assign(this, { x, y, z, w }); }; },
-		});
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0 };
-		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: 1 });
-		const ctrl = { inputSource: {} };
-		exp.sessionManager.session.inputSources = [];
-		const xrInput = { controllers: [ctrl] };
-		scene.createDefaultXRExperienceAsync = jest.fn(()=>Promise.resolve({ baseExperience: exp, dispose: jest.fn(), input: xrInput, pointerSelection: null }));
-		// 星在正右方(+x,远处);射线怎么指都拾取到它
-		const starPos = { x: 500, y: 1.6, z: 0 };
-		const inspect = ()=>({ pick: ()=>({ key: 's:1' }), label: ()=>({ title: 'Sirius' }), detail: ()=>({ title: 'Sirius', rows: [] }), position: ()=>starPos });
-		ctrl.getWorldPointerRayToRef = (r)=>{ r.origin = { x: 0, y: 1.6, z: 0 }; r.direction = { x: 1, y: 0, z: 0 }; };
-		window.BABYLON.Ray = function R(){ this.origin = {}; this.direction = {}; };
-		const done = enterBabylonXR(scene, { inspect });
-		await new Promise((r)=>setTimeout(r, 0));
-		const btn = (i)=>[0, 1, 2, 3, 4, 5].map((k)=>({ pressed: k === i }));
-		const frame = (i = -1)=>{ exp.sessionManager.session.inputSources = [{ gamepad: { axes: [], buttons: btn(i) } }]; exp.sessionManager.onXRFrameObservable.fire(); };
-		let t = 0;
-		const now = jest.spyOn(performance, 'now').mockImplementation(()=>t);
-		frame();
-		frame(1);   // 握把:选中指着的星并锁定
-		frame();
-		// 锁定那一刻正前方 = +z;星在 +x:人节点绕竖轴转,把星转到 +z 方位(本地)
-		for(let i = 0; i < 80; i += 1){ t += 50; frame(); }
-		const yaw = 2 * Math.atan2(q.y, q.w);
-		expect(Math.abs(Math.abs(yaw) - Math.PI / 2)).toBeLessThan(0.02);
-		expect(Math.abs(q.x) + Math.abs(q.z)).toBeLessThan(1e-9);   // 地面不歪
-		frame(1);   // 再按:解锁
-		frame();
-		now.mockRestore();
-		exp.onStateChangedObservable.fire(3);
-		await done;
-	});
-
-	test('拇指微手势:左右划转一步;点一下播放 / 暂停(交给应用,再点回到上次那一档);点两下开合面板', async ()=>{
-		installBabylon();
-		const node = ()=>({ position: { set: jest.fn() }, scaling: { set: jest.fn() }, rotationQuaternion: null, computeWorldMatrix: noop, dispose: jest.fn() });
-		let q = null;
-		Object.assign(window.BABYLON, {
-			TransformNode: function TN(){ return node(); },
-			Quaternion: function Q(){ q = this; this.set = function(x, y, z, w){ Object.assign(this, { x, y, z, w }); }; },
-		});
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0 };
-		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: 1 });
-		let speed = 0;
-		const app = {
-			getState: ()=>({ title: '天文馆', play: [0, 1, 60, 3600].map((v)=>({ id: `play:${v}`, label: `${v}`, active: v === speed })) }),
-			act: jest.fn((id)=>{ if(id.startsWith('play:')){ speed = Number(id.slice(5)); } }),
-		};
-		const done = enterBabylonXR(scene, { panel: app });
-		await new Promise((r)=>setTimeout(r, 0));
-		const hand = { hand: {}, handedness: 'left', profiles: ['oculus-hand'], gamepad: { axes: [], buttons: Array.from({ length: 10 }, ()=>({ pressed: false })) } };
-		let t = 1000;
-		const nowSpy = jest.spyOn(performance, 'now').mockImplementation(()=>t);
-		const go = (pressed = [], ms = 16)=>{
-			hand.gamepad.buttons.forEach((b, i)=>{ b.pressed = pressed.includes(i); });
-			exp.sessionManager.session.inputSources = [hand];
-			t += ms;
-			exp.sessionManager.onXRFrameObservable.fire();
-		};
-		const yaw = ()=>2 * Math.atan2(q.y, q.w);
-		go(); go(); go();
-		const y0 = yaw();
-		go([6]);
-		expect(Math.abs(yaw() - y0)).toBeCloseTo(Math.PI / 6, 6);
-		go(); go([5]);
-		expect(yaw() - y0).toBeCloseTo(0, 6);
-		const panel = meshes.find((m)=>m.name === 'quest-xr-panel');
-		expect(panel.isEnabled()).toBe(false);   // 左手 5 号键(左划)不当成 Y 开面板
-		go([4]);   // 左手 4 号(系统菜单)不当成 X 换视角
-		go();
-		const tap = ()=>{ go([9]); go(); for(let i = 0; i < 30; i += 1){ go(); } };
-		tap();
-		expect(app.act).toHaveBeenLastCalledWith('play:60');
-		speed = 3600;   // 面板上换成 3600 倍
-		tap();
-		expect(app.act).toHaveBeenLastCalledWith('play:0');
-		tap();
-		expect(app.act).toHaveBeenLastCalledWith('play:3600');
-		go([9]); go(); go([9], 100);
-		expect(panel.isEnabled()).toBe(false);   // 点两下要等 150 毫秒、确认没跟着一捏才算(连捏两下常被头显顺带报成点两下)
-		go(); go([], 200);
-		expect(panel.isEnabled()).toBe(true);
-		nowSpy.mockRestore();
-		exp.onStateChangedObservable.fire(3);
-		await done;
-	});
-
-	test('天文馆交了天空几何与星官数据:有手在场、逐帧跑摘星 / 拖太阳 / 描星宿的判定不出错;退出照常', async ()=>{
-		installBabylon();
-		const node = ()=>({ position: { set: jest.fn() }, scaling: { set: jest.fn() }, rotationQuaternion: null, computeWorldMatrix: noop, dispose: jest.fn() });
-		Object.assign(window.BABYLON, {
-			TransformNode: function TN(){ return node(); },
-			Quaternion: function Q(){ this.set = function(x, y, z, w){ Object.assign(this, { x, y, z, w }); }; },
-		});
-		const { scene, exp } = fakeScene(()=>Promise.resolve());
-		exp.camera.position = { set: jest.fn(), x: 0, y: 1.6, z: 0 };
-		exp.camera.getDirection = ()=>({ x: 0, y: 0, z: 1 });
-		const sky = { frame: jest.fn(()=>null), project: jest.fn(()=>null), angles: jest.fn(()=>null), clock: { begin: jest.fn(), preview: jest.fn(), commit: jest.fn(), cancel: jest.fn() } };
-		const asterisms = require('../../data/chineseAsterisms.json');
-		const done = enterBabylonXR(scene, { sky: ()=>sky, asterisms });
-		await new Promise((r)=>setTimeout(r, 0));
-		const hand = { hand: {}, handedness: 'right', profiles: ['oculus-hand'], gamepad: { axes: [], buttons: Array.from({ length: 10 }, ()=>({ pressed: false })) } };
-		for(let i = 0; i < 5; i += 1){
-			exp.sessionManager.session.inputSources = [hand];
-			exp.sessionManager.onXRFrameObservable.fire();
-		}
-		exp.onStateChangedObservable.fire(3);
-		await done;
-		expect(sky.clock.cancel).not.toHaveBeenCalled();   // 没拖过:退出不动天文馆的时刻
-	});
-
-	test('进不去:当场释放这一套沉浸体验并把错误抛给调用方', async ()=>{
-		const { scene, xr } = fakeScene(()=>Promise.reject(new Error('被拒')));
-		await expect(enterBabylonXR(scene)).rejects.toThrow('被拒');
-		expect(xr.dispose).toHaveBeenCalledTimes(1);
-	});
-});
-
-describe('调整面板(three.js)', ()=>{
-	const uvOf = (state, id)=>{
-		const b = layoutPanel(state).buttons.find((x)=>x.id === id);
-		return { x: (b.x + b.w / 2) / PANEL_W, y: 1 - (b.y + b.h / 2) / PANEL_H };
-	};
-	const appState = { title: '主限法天球', summary: '示例 · 2024-04-08 21:30', time: { steps: [{ id: 'time:-1d', label: '−1日' }, { id: 'time:+1d', label: '+1日' }] }, profiles: [{ id: 'profile:a', label: '示例', active: true }], modules: [{ id: 'module:planetarium', label: '天文馆' }] };
-	// 与控制器拼出来的面板状态一致(本地的地面开关、视角三键、退出待确认)
-	const composed = (st)=>({
-		...appState,
-		toggles: [{ id: 'local:ground', label: '脚下地面', on: st.ground }],
-		view: [{ id: 'view:inside', label: '站在球心', active: st.view === 'inside' }, { id: 'view:orb', label: '捧在面前', active: st.view === 'orb' }, { id: 'view:reset', label: '复位', active: false }],
-		lens: require('../xr/lensPref').lensItems('m'),
-		langs: [{ id: 'lang:en', label: 'English', active: false }, { id: 'lang:zh', label: '中文', active: true }],
-		exitArmed: !!st.exitArmed,
-		tab: st.tab || 'time',
-	});
+	const appState = { module: 'pdsphere', title: '主限法天球', summary: '示例 · 2024-04-08 21:30', time: { steps: [{ id: 'time:-1d', label: '−1日' }, { id: 'time:+1d', label: '+1日' }] }, profiles: [{ id: 'profile:a', label: '示例', active: true }], modules: [{ id: 'module:planetarium', label: '天文馆' }] };
+	beforeEach(()=>{ window.__horosaXRProbe = {}; });
+	afterEach(()=>{ delete window.__horosaXRProbe; });
 	// 这一组按中文界面断言字样
 	beforeAll(()=>{ require('../questI18n').setLang('zh'); });
 	afterAll(()=>{ require('../questI18n').setLang('en'); });
@@ -1198,8 +538,9 @@ describe('调整面板(three.js)', ()=>{
 		const overlayOf = ()=>c0.parent;
 		const panelMesh = ()=>overlayOf().children.find((m)=>m.geometry && m.geometry.args[0] === 1.04);
 		const handleMesh = ()=>overlayOf().children.find((m)=>m.geometry && m.geometry.args[0] === 0.22);
-		const groundOf = ()=>overlayOf().children[0];
-		return { scene, renderer, session, done, onEnd, click, panelMesh, handleMesh, groundOf, c0, c1 };
+		const groundOf = ()=>scene.children[0];      // 与星盘同一个场景(摆在哪见 threeXRWander.test.js)
+		const tap = (id)=>click('panel', uvOf(id));
+		return { scene, renderer, session, done, onEnd, click, tap, panelMesh, handleMesh, groundOf, c0, c1 };
 	}
 
 	test('换模块管家交来的会话:setSession 之后补发一次输入源变化(带上已连着的手柄),自己申请的会话不补', async ()=>{
@@ -1259,12 +600,14 @@ describe('调整面板(three.js)', ()=>{
 		};
 		go(); go(); go();
 		const y0 = yawOf(x.scene.quaternion);
-		go([6]);   // 右划
+		go([6]);   // 右划:慢慢转过去,约一秒
+		for(let i = 0; i < 90; i += 1){ go([6]); }
 		expect(yawOf(x.scene.quaternion) - y0).toBeCloseTo(Math.PI / 6, 6);   // 与摇杆往右推同向
 		go([6]);
 		expect(yawOf(x.scene.quaternion) - y0).toBeCloseTo(Math.PI / 6, 6);
 		go();
 		go([5]);   // 左划(左手系统菜单 / 手的 5 号键不当成 B 开面板)
+		for(let i = 0; i < 90; i += 1){ go([5]); }
 		expect(yawOf(x.scene.quaternion) - y0).toBeCloseTo(0, 6);
 		expect(x.panelMesh().visible).toBe(false);
 		go([4]);   // 手的 4 号键不当成 A 换视角
@@ -1335,7 +678,6 @@ describe('调整面板(three.js)', ()=>{
 		const x = await enter(app);
 		x.renderer.loop(1000);
 		expect(x.groundOf().visible).toBe(true);
-		expect(x.groundOf().position.toArray()).toEqual([0, 0, 0]);   // 真实地板上、人脚下
 		expect(x.panelMesh().visible).toBe(false);
 		expect(x.handleMesh().visible).toBe(true);
 		step(x.renderer, x.session, 1016, pad([0, 0, 0, 0], [5]));
@@ -1357,50 +699,47 @@ describe('调整面板(three.js)', ()=>{
 		x.renderer.loop(1000);
 		x.click('handle');
 		expect(x.panelMesh().visible).toBe(true);
-		const st = composed({ ground: true, view: 'inside' });
-		x.click('panel', uvOf(st, 'time:-1d'));
+		expect(window.__horosaXRProbe.panel().tab).toBe('home');
+		x.tap('tab:time');
+		x.tap('time:-1d');
 		expect(app.act).toHaveBeenCalledWith('time:-1d');
 		// 捏合时射线往下一滑,松开时落在「+1日」上:仍按按下时的「−1日」算
-		x.click('panel', uvOf(st, 'time:-1d'), { which: 'panel', uv: uvOf(st, 'time:+1d') });
+		x.click('panel', uvOf('time:-1d'), { which: 'panel', uv: uvOf('time:+1d') });
 		expect(app.act.mock.calls.map((c)=>c[0])).toEqual(['time:-1d', 'time:-1d']);
-		x.click('panel', uvOf(st, 'tab:show'));   // 地面开关在「显示」页、视角在「视角」页
-		x.click('panel', uvOf(composed({ ground: true, view: 'inside', tab: 'show' }), 'local:ground'));
+		x.tap('tab:more'); x.tap('local:ground');   // 地面开关在「更多」页、站在哪里从首页点进去
 		x.renderer.loop(1016);
 		expect(x.groundOf().visible).toBe(false);
-		x.click('panel', uvOf(composed({ ground: false, view: 'inside', tab: 'show' }), 'tab:view'));
-		x.click('panel', uvOf(composed({ ground: false, view: 'inside', tab: 'view' }), 'view:orb'));
+		x.tap('tab:home'); x.tap('tab:view'); x.tap('view:orb');
 		x.renderer.loop(1032);
 		expect(x.scene.scale.x).toBeCloseTo(0.55 / 400, 9);
 		expect(app.act).toHaveBeenCalledTimes(2);   // 本地项、页签都不打扰应用
-		const st2 = composed({ ground: false, view: 'orb', tab: 'view' });
-		x.click('panel', uvOf(st2, 'exit'));
+		expect(window.__horosaXRProbe.panel().buttons.some((b)=>b.id === 'exit')).toBe(false);   // 退出只在「更多」页:首页上碰不着
+		x.tap('back'); x.tap('tab:more'); x.tap('exit');
 		await new Promise((r)=>setTimeout(r, 0));
 		expect(x.session.ends).toBe(0);   // 第一下只是待确认
-		x.click('panel', uvOf({ ...st2, exitArmed: true }, 'exit'));
+		x.tap('exit');
 		await x.done;
 		expect(x.session.ends).toBe(1);
 		expect(x.onEnd).toHaveBeenCalledTimes(1);
 		expect(x.scene.scale.toArray()).toEqual([1, 1, 1]);
 	});
 
-	test('扣着扳机指着把手时按 B 打开面板:松手不会再按一次把手把面板关上;松手没成点选(被打断)时按下记的作废', async ()=>{
+	test('指着把手扣下就开,松手不会再按一次把它关上;板上的按钮扣下就办、只办一回,松手与单独来的 select 都不再办', async ()=>{
 		const app = { getState: ()=>appState, act: jest.fn() };
 		const x = await enter(app);
 		x.renderer.loop(1000);
 		global.__xrHit = 'handle';
 		x.c0.dispatchEvent({ type: 'selectstart' });
-		step(x.renderer, x.session, 1016, pad([0, 0, 0, 0], [5]));
 		expect(x.panelMesh().visible).toBe(true);
-		x.c0.dispatchEvent({ type: 'select' });
+		x.c0.dispatchEvent({ type: 'select' }); x.c0.dispatchEvent({ type: 'selectend' });
 		global.__xrHit = null;
 		expect(x.panelMesh().visible).toBe(true);
-		// 按下在「−1日」上、随后 selectend 没跟 select(系统打断):下一次单独的 select 不该再点「−1日」
-		global.__xrHit = 'panel'; global.__xrUv = uvOf(composed({ ground: true, view: 'inside' }), 'time:-1d');
+		x.tap('tab:time'); global.__xrHit = 'panel'; global.__xrUv = uvOf('time:-1d');
 		x.c0.dispatchEvent({ type: 'selectstart' });
 		x.c0.dispatchEvent({ type: 'selectend' });
 		global.__xrHit = null;
 		x.c0.dispatchEvent({ type: 'select' });
-		expect(app.act).not.toHaveBeenCalled();
+		expect(app.act.mock.calls).toEqual([['time:-1d']]);
 		x.session.end();
 	});
 
@@ -1430,13 +769,13 @@ describe('调整面板(three.js)', ()=>{
 		const x = await enter(app);
 		x.renderer.loop(1000);
 		x.click('handle');
-		const st = composed({ ground: true, view: 'inside' });
+		x.tap('tab:time');
 		const h0 = { pulse: jest.fn() };
 		const h1 = { pulse: jest.fn() };
 		x.c0.dispatchEvent({ type: 'connected', data: { gamepad: { hapticActuators: [h0] } } });
 		x.c1.dispatchEvent({ type: 'connected', data: { gamepad: { hapticActuators: [h1] } } });
 		const blank = { x: 0.02, y: 1 - 300 / PANEL_H };   // 行标签那一列:板上但不是按钮
-		global.__xrHitFor = (c)=>(c === x.c0 ? { which: 'panel', uv: blank } : (c === x.c1 ? { which: 'panel', uv: uvOf(st, 'time:+1d') } : null));
+		global.__xrHitFor = (c)=>(c === x.c0 ? { which: 'panel', uv: blank } : (c === x.c1 ? { which: 'panel', uv: uvOf('time:+1d') } : null));
 		x.renderer.loop(1016);
 		global.__xrHitFor = null;
 		// 悬停落在 1 号手指着的按钮上:只给 1 号手轻震(0 号指着空白,没有抢走悬停)
@@ -1454,8 +793,7 @@ describe('调整面板(three.js)', ()=>{
 		step(x.renderer, x.session, 1048, pad([0, 0, 1, 0]));   // 转一步
 		expect(Math.abs(yawOf(x.scene.quaternion))).toBeGreaterThan(0.1);
 		x.click('handle');
-		x.click('panel', uvOf(composed({ ground: true, view: 'inside' }), 'tab:view'));
-		x.click('panel', uvOf(composed({ ground: true, view: 'inside', tab: 'view' }), 'view:reset'));
+		x.tap(window.__horosaXRProbe.route('view:reset')); x.tap('view:reset');
 		step(x.renderer, x.session, 1064, pad());
 		expect(x.scene.scale.x).toBeCloseTo(0.01, 6);
 		expect(x.scene.quaternion.toArray()).toEqual([0, 0, 0, 1]);
@@ -1486,6 +824,24 @@ test('沉浸期间:近裁剪面改到 0.05、模块自己的循环停下;退出�
 	expect([camera.fov, camera.zoom, camera.aspect, camera.near, camera.far]).toEqual([45, 1.3, 1.6, 6, 2000]);
 	expect(camera.updateProjectionMatrix).toHaveBeenCalled();
 	expect(resume).toHaveBeenCalledTimes(1);
+});
+
+test('收尾:交还给模块的话里带着收得干不干净、头显那张画布;中途抛了错,模块与应用照样各听到一次,窗口的逐帧回调也放回去', async ()=>{
+	const quiet = jest.spyOn(console, 'error').mockImplementation(()=>{}), raf = window.requestAnimationFrame;
+	try{
+		for(const broken of [false, true]){
+			const renderer = fakeRenderer(), session = fakeSession(), resume = jest.fn(()=>{ if(broken){ throw new Error('模块也收不动'); } }), onEnd = jest.fn(), rt = { isXRRenderTarget: true };
+			renderer.getRenderTarget = ()=>rt; renderer.setRenderTarget = noop;
+			const done = enterThreeXR({ renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), radius: 400, suspend: ()=>resume }, { xr: { requestSession: ()=>Promise.resolve(session) }, onEnd });
+			await new Promise((r)=>setTimeout(r, 0));      // eslint-disable-line no-await-in-loop
+			renderer.loop(1000);
+			renderer.getRenderTarget = ()=>null;      // 状态复位过:最后那一帧用的还记着
+			if(broken){ session.removeEventListener = ()=>{ throw new Error('撤不掉'); }; }
+			session.end(); await done;      // eslint-disable-line no-await-in-loop
+			expect(resume.mock.calls.map(([x])=>[x.ok, x.rt === rt])).toEqual([[!broken, true]]); expect(onEnd).toHaveBeenCalledTimes(1); expect(window.requestAnimationFrame).toBe(raf);
+		}
+		expect(quiet).toHaveBeenCalled();
+	}finally{ quiet.mockRestore(); }
 });
 
 test('shadowMethods:盖住原型方法、退出时删掉;本来就是实例自己的属性则放回原值', ()=>{

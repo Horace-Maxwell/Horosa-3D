@@ -33,7 +33,7 @@ export default function BootScreen({ engine, onRetry }){
 	// 黄道弧:半径 120 的圆,按完成阶段数铺开(首段起步给一点,免得空着像卡住)
 	const C = 2 * Math.PI * 120;
 	const frac = stage === 'failed' ? 0 : Math.max(0.06, doneCount / STEPS.length);
-	const failed = stage === 'failed';
+	const failed = stage === 'failed', head = L('计算引擎没能启动', 'The calculation engine didn’t start');
 	return (
 		<div className="quest-boot" role="status" aria-live="polite">
 			<svg className="quest-boot-orbit" viewBox="0 0 300 300" aria-hidden="true">
@@ -50,9 +50,9 @@ export default function BootScreen({ engine, onRetry }){
 				<div className="quest-boot-title">{L('星阙 3D', 'Horosa 3D')}</div>
 				{failed ? (
 					<div className="quest-boot-error">
-						<div className="quest-boot-error-head">{L('计算引擎没能启动', 'The calculation engine didn’t start')}</div>
-						<div className="quest-boot-error-detail">{engine.error}</div>
-						<div className="quest-boot-error-hint">{L('多半是首次载入时网络中断、文件没下载完整。连上网络后重新载入;载入完成一次之后就能完全离线使用。', 'This usually means the network dropped during the first load and some files didn’t finish downloading. Reconnect and reload; once it has loaded fully, it works completely offline.')}</div>
+						<div className="quest-boot-error-head">{head}</div>
+						{engine.error && engine.error !== head ? <div className="quest-boot-error-detail">{engine.error}</div> : null}
+						<div className="quest-boot-error-hint">{L('多半是首次载入时网络中断、文件没下载完整。连上网络后重新载入;全部下载完以后就能完全离线使用。', 'This usually means the network dropped during the first load and some files didn’t finish downloading. Reconnect and reload; once everything has downloaded, it works completely offline.')}</div>
 						<XQButton type="primary" size="large" onClick={onRetry}>{L('重新载入', 'Reload')}</XQButton>
 					</div>
 				) : (
@@ -71,7 +71,7 @@ export default function BootScreen({ engine, onRetry }){
 						})}
 					</ol>
 				)}
-				{failed ? null : <div className="quest-boot-note">{L('全部计算都在这台头显上完成,不联网、不上传任何数据', 'All calculations run on this headset. Nothing goes online and no data is uploaded.')}</div>}
+				{failed ? null : <div className="quest-boot-note">{L('全部计算都在这台头显上完成,不上传任何数据', 'All calculations run on this headset and no data is uploaded.')}</div>}
 			</div>
 		</div>
 	);

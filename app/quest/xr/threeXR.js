@@ -1,510 +1,135 @@
-// 3D 星盘 / 主限法天球的沉浸模式:同一个 three.js 场景,不复制、不改桌面版组件。
-// 一进去就站在球心,脚下是一片半透明的地面(地平以下的天球隔着它照样看得见、只是暗一些)。
-// 两种视角(A 或 X 键切换,也可在面板「视角」里点):
-//   站在球心(默认):天球放大成半径约 4 米、球心对准使用者的头;
-//   捧在面前:天球缩成约 1.1 米直径,悬在当前朝向的正前方、略低于视线,看整体结构。
-// 调整都在「调整」面板里:平时只在视线下方露一个小把手,扳机(或手势一捏)点它或按 B / Y 打开,面板在视线下方、不挡天空。
-// 摇杆:站在球心时左右一推转 30°(分段转向,整片天空连续转动易晕),捧在面前时平滑转;上下缩放。
-// 退出(面板里「退出沉浸」点两下)后场景变换与渲染状态原样还原。
+// 沉浸模式:三个模块共用的一套头显会话 —— 手与手柄、放大镜、指向与信息卡、摘星、菜单面板、提示。内容(星盘、天球、天空)由模块给。
 //
+// 两种内容(target.kind):
+//   'ball'(缺省)3D 星盘 / 主限法天球:同一个 three.js 场景,不复制、不改桌面版组件。整个场景由这里缩放、转动、挪位,退出原样还原。
+//     站在球心(默认):天球放大成半径约 4 米、球心对准使用者的头,脚下一片半透明的地面;
+//     捧在面前:天球缩成约 1.1 米直径,悬在当前朝向的正前方、略低于视线,看整体结构。
+//   'sky' 天文馆:真实大小的地面与无穷远的天空,这里不碰场景,每帧把「该怎么摆」(pose)交给 target.place。
+//     站在地面:转身 = 内容绕着头转,脚边那块地钉在房间里不动;从外面看:面前一颗天球。
+//
+// 换视角:A 或 X 键,也可在面板「视角」里点;走进面前的球里也会换成站在里头。
+// 要改什么都在「菜单」面板里:平时只在视线下方露一个小把手,扳机(或手势一捏)点它或按 B / Y 打开,面板在视线下方、不挡天空。
+// 摇杆:站在里头时左右一推转 30°(分段转向,整片天空连续转动易晕),从外面看时平滑转;上下 = 放大镜 / 球的大小。
 // 指向与查看(模块交 target.inspect() 时):射线指着星体 → 准星 + 名牌;扳机 → 旁边展开全息信息卡(全部数据);
-// 同一颗连按两下扳机或按握把 → 锁定:整个天球转过来,把它摆在视野正中央并一直跟着(播放时它动,天球跟着转);再按解除。
-// 放大镜(站在球心时):摇杆前推,眼前浮出一片圆形镜面,里面是放大的天空(最多 8 倍),拉回关掉。
-// 走进捧在面前的球里(头进到球内):自动换成站在球心。
-// 头显里看得清(模块交 target.legible 时):1 像素的细线换成按像素定宽的粗线、淡线托亮、小字放大。
+// 同一颗连按两下扳机 → 锁定:转过去把它摆在视野正中央并一直跟着(播放时它动,跟着转);再按解除。
+// 退出(面板里「退出沉浸」点两下)后渲染状态原样还原。
+//
+// target(除 renderer / scene / camera 外都可以不给):
+//   { renderer, scene, camera, radius, kind, suspend?(), wake?(n), alive?(), inspect?(), strings?(), legible?, insideHide?(), repaintLabels?() }
+//   views:{ [id]: 见 three/views.js },firstView,startYaw:'head' | 'fixed'(进来时要不要把正面转到人面前),floor:脚下那片圆地面
+//   place(pose):kind 'sky' 必给。pose = { view, mode, yaw, q, origin:{x,z}, head:{x,y,z}, ball:{x,y,z,r} | null }(米,逐帧同一个对象)
+//   每帧:beforeFrame(ctx)(走时刻)→ place → afterPlace(ctx)(摆好、还没挑星)→ beforeRender / afterRender(pass)(镜子、两眼各一次)
+//     ctx = { now, dt, real, away, xrFrame, refSpace, head, gaze, headUp, view, mode, yaw, q, origin, ball, lens, frames }
+//     pass = { pass:'lens' | 'eyes', width, height, pxPerRad, fovDeg, dir, up, lens, camera }
+//   onStart(services)、onEnd()、onView(id, prev)、onAway()、onBack()、onStruggle()、room(veil)(看不看房间变了:null / .62 / 0)
+//   still() —— true = 快放中,星空钉着不动(锁定着也先不跟着转)
+//   flat(化成平面盘要的那一片天,见 flat/source.js;有它,services.flat 就开得了盘)、
+//   tap()(拇指点一下)、micro(ev)、stick({ x, y, dt }) —— 返回 true = 接下了;orreryOpen() —— 面前摆着模型,把手与提示让到下面
+//   skyDown(press) → null | { claim?, move(ray, dt, point), up(cancelled) → 松手不再当点选 }
+//   panel:{ toggles, labels, space, session, pages, shown, owns, act, slide(见 panelController) },hints:{ extra(), micro, more },probe:{ read(), … }
 import * as THREE from 'three';
 import { createHandGestures, lensZoom } from './handGestures';
 import { createMicroGestures, countMicro, hasMicro } from './microGestures';
+import { createPalmGuard } from './palmGuard';
+import { createThumbSlide } from './thumbSlide';
 import { xrProbe, attachProbe, cardProbe } from './xrProbe';
 import { magnetPick } from './magnet';
-import { createPluck, createBallFlight } from './pluck';
-import { pickAspect } from './aspectStrum';
-import { createStrings } from './strings3';
-import { createSounds, readSoundPref, writeSoundPref, createFlash, createDust, drawGlow, drawRing } from './xrFx';
+import { createSounds, readSoundPref, writeSoundPref } from './xrFx';
 import { readSticks, dz, pulse, sessionVisible, pumpWindowFrames, XR_FOVEATION } from './xrSupport';
+import { watchFocus } from './focus';
 import { renderScaleFor, createQualityGovernor } from './quality';
 import { isRelayedSession, replayInputSources } from './sessionKeeper';
-import { createCompLayers, compLayersSupported, quadPoseFromMatrix } from './compLayers';
-import { readLensSize, writeLensSize, lensFactor, lensItems, lensRtSize, LENS_RT_BASE } from './lensPref';
+import { createPace } from './pace';
+import { maxAniso, warmUp } from './warmUp';
+import { pinPrograms } from './keep';
+import { timed } from './slowLog';
+import { hintClear } from './hudLayout';
+import { lensFactor, readLensSize, writeLensSize, lensItems } from './lensPref';
 import { L, onLangChange } from '../questI18n';
 import { createInspector } from './inspector';
-import { TAG_W, TAG_H, TAG_M, CARD_W, CARD_H, CARD_M, RETICLE_PX, LENS_PX, drawTag, drawCard, drawReticle, drawLensRim, onCardBody, cardStopsToss } from './holo';
+import { CARD_M, CARD_W, CARD_H, cardStopsToss, hitCard } from './holo';
 import { threeHands } from './handShape';
 import { STEADY_FRAMES, canSeeRoom, roomSteady, roomVeil } from './roomView';
-import { hudFrame, reticlePose, tagPose, cardPose, tagSide, cardSide } from './hudLayout';
-import { v3, sub, add, dot, scale as vscale, norm, len as vlen, qmul, qnorm, qyaw, qarc, qslerp, qangle, qlevel, ease, QI } from './vecMath';
+import { v3, sub, add, scale as vscale, norm, len as vlen, cross, dot, qmul, qnorm, qyaw, qarc, qslerp, qangle, qlevel, ease, QI } from './vecMath';
 import { createLegibility } from './legible3';
 import { watchChartScript } from '../../utils/chartDrawGuard';
 import {
 	PANEL_W, PANEL_H, PANEL_M, HANDLE_W, HANDLE_H, HANDLE_M, HINT_W, HINT_H, HINT_M,
 	PANEL_POSE, HANDLE_POSE, HINT_POSE,
-	drawPanel, drawHandle, drawHint, hintText, microHintText, moreHintText, panelPose, yawOfForward, onPanelBody, hitPanel, gazeNear,
+	drawPanel, drawHandle, drawHint, hintText, microHintText, moreHintText, panelPose, yawOfForward, onPanelBody, hitPanel, gazeNear, TURN_ID, GRAB_ID, BAR,
 } from './xrPanel';
 import { createPanelController } from './panelController';
-import { createFade } from './fade';
+import { createFade, WARM_HOLD, WARM_IN, WARM_OUT } from './fade';
+import { blackBall, canvasPlane, castRay, disposeMesh, groundDisc, putDot, rayLine, reticle, skyDot } from './three/planes';
+import { createFistTurn, createTurnGlide, curl } from './turning';
+import { armRay, createPanelDrag, stayAt, stayOf } from './panelDrag';
+import { handDots, handFx } from './three/handFx';
+import { createHolding } from './three/holding';
+import { createHud } from './three/hud';
+import { createLens, lensFov } from './three/lens';
+import { createLensAim } from './three/lensAim';
+import { createFlatDoor, calmMotion } from './flatDoor';
+import { createQuads } from './three/quads';
+import { createSceneCare } from './three/sceneCare';
+import { createStrum } from './three/strum';
+import { readEyes } from './three/eyes';
+import { pickCache } from './three/pickCache';
+import { VIEW_INSIDE, ballAt, headingOf, otherView, outsideRadius, pivotOrigin, resolveViews, wrapPi } from './three/views';
 
-export const VIEW_INSIDE = 'inside';
-export const VIEW_ORB = 'orb';
-const VIEWS = {
-	[VIEW_INSIDE]: { radiusM: 4, scaleMin: 0.5, scaleMax: 2.5, label: ()=>L('站在球心', 'Stand inside') },
-	[VIEW_ORB]: { radiusM: 0.55, scaleMin: 0.35, scaleMax: 3.5, label: ()=>L('捧在面前', 'Globe in front') },
-};
-// 放大镜:眼前 0.8 米一片半径 0.17 米(「中」档;面板「视角」页可换大小)的圆镜(约 24° 视场),镜里是同一方向放大 lens 倍的天空
-const LENS_DIST = 0.8;
-const LENS_R = 0.17;
-const LENS_DWELL_S = 0.35;   // 放大镜开着:镜心对着一颗星停这么久就选中它
-const lensFov = (factor)=>2 * Math.atan(LENS_R * factor / LENS_DIST) * 180 / Math.PI;   // 镜面视场(度):镜子越大,同一倍率下看到的天区越大
-const LENS_MAX = 8;
-const LENS_RT = LENS_RT_BASE;   // 中档;别的档位见 lensRtSize
-const LOCK_TAU = 0.2;        // 锁定时天球转过来的快慢(秒,指数趋近)
-const UNLOCK_TAU = 0.35;     // 解锁后回正
-const WALK_IN = 0.75;        // 头进到球半径的这个比例以内:换成站在球心
-const BLEND_SECONDS = 0.9;   // 走进球里时,球从捧着的大小胀到四周的过渡
+export { VIEW_INSIDE, VIEW_ORB } from './three/views';
+export { handDots } from './three/handFx';
+export { HELD_SIZE, heldFigures } from './three/heldFigures';
+export { applyLabelSides } from './three/sceneCare';
+
+const BLEND_SECONDS = 0.5;   // 走进球里时,球从捧着的大小胀到四周的过渡
 const LEGIBLE_FRAMES = 20;   // 粗线 / 名牌放大多久对一次账
+const WARM_MS = 500;         // 换模块:面板、手、射线这些进来之前最多备这么久(加载画面还画着)
 const DEFAULT_HEAD = new THREE.Vector3(0, 1.5, 0);   // local-floor:原点在开场时脚下,站姿视线约 1.5 米;首帧后换成实测头位
 const HEAD_MIN_Y = 0.5;          // 头位低于这个高度先不采信(还没戴好、位姿没更新);坐姿视线也在 1 米上下
 const HEAD_FALLBACK_FRAMES = 90; // 等了这么多帧(约 1 秒)头位还是很低(席地而坐等):照实采信,不让球心一直悬在默认高度
-const UP = new THREE.Vector3(0, 1, 0);
-const FWD = new THREE.Vector3();   // 每帧取朝向用的临时向量(不在帧循环里反复新建)
-const ORB_DIST = 1.25;           // 捧在面前:球心在头前 1.25 米、低于视线 0.2 米
-const ORB_DROP = 0.2;
-const ORB_CLEARANCE = 0.45;      // 放大后球面离脸至少留这么远(球心跟着往外推),不把人和面板吞进去
+const FWD = new THREE.Vector3(); // 每帧取朝向用的临时向量(不在帧循环里反复新建)
 const SNAP = Math.PI / 6;        // 分段转向一步 30°
+const BALL_BRISK = 1.8;          // 从外面看:转的是面前一颗球,不带着人转,握拳转它可以比站在里头快这么多倍
 const SNAP_ON = 0.6;
 const SNAP_OFF = 0.3;
+const LENS_STEP = 1.6;           // 拇指前划一下放大镜放大这么多倍(从关着划一下 = 1.6 倍)
+const BALL_STEP = 1.25;          // 从外面看:前划一下球放大这么多
+const FACE_TAU = 0.11;           // 替人转过去(找到一颗星)的快慢
+const FACE_SECONDS = 6;
+const FACE_DONE = 0.004;         // 弧度:差这么点就算到了
+const DIP_TURN = Math.PI / 6;    // 替人转的超过这么多:暗一下、当场转到(见 turnShare)
+const DIP_GAP_S = 1;             // 锁定跟随:暗过一次,要安稳跟上这么久才许再暗
+const FADE_ORDER = 1e9;          // 进出沉浸的黑盖住一切
+const DIP_ORDER = 9995;          // 转之前的那一下只盖天地与放大镜:信息卡、面板、射线、手(9998 起)留着,眼前有东西不动才不晕
+const HOLD_LOST_FRAMES = 10;     // 捏着的手连着这么多帧跟不到:这一捏作废
 const HINT_SECONDS = 12;
+const AWAY_TURN = 50 * Math.PI / 180, BACK_TURN = 40 * Math.PI / 180;      // 板在身后:水平转开这么多算走开,转回这么多以内算又在眼前(两个数隔开,不来回跳)
+const AWAY_FAR = 1.8, BACK_FAR = 1.6, AWAY_SHOW_S = 0.5;
 const REFRESH_FRAMES = 12;       // 面板内容每隔这么多帧比一次指纹(高倍速播放时不至于每几帧就重传整张贴图)
+const RUN_REFRESH_FRAMES = 36;   // 时间走着:一秒两回就够看,字一直在跳反而看不清
+const BANNER_GAP_S = 0.1;        // 拖动中连着变的说明:提示板(大画布 + 合成层重传)最多隔这么久重画一次
+const LENS_PICK_S = 0.028;       // 天文馆:镜心对着谁,隔这么久才挑一次(一次要比整张星表)
 const XR_NEAR = 0.05;
 const XR_FAR = 1000;
-
-// 一块贴画布的板(画布拿不到 2D 上下文时返回 null:那就不显示这块板)
-function canvasPlane(w, h, size, paint, anisotropy = 1){
-	const c = document.createElement('canvas');
-	c.width = w;
-	c.height = h;
-	let g = null;
-	try{
-		g = c.getContext('2d');
-	}catch(e){
-		g = null;
-	}
-	if(!g){
-		return null;
-	}
-	const tex = new THREE.CanvasTexture(c);
-	tex.colorSpace = THREE.SRGBColorSpace;
-	tex.anisotropy = anisotropy;   // 板在视线下方、斜着看:各向异性过滤让斜看的字不糊
-	const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size.width, size.height), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false }));
-	mesh.renderOrder = 9999;
-	// 重画:投影层里那份贴图要重传;交给合成层的(见 compLayers)也标一下,下一帧重传图层贴图
-	const repaint = (...args)=>{ paint(g, ...args); tex.needsUpdate = true; if(mesh.userData.quad){ mesh.userData.quad.mark(); } };
-	repaint();
-	mesh.userData.repaint = repaint;
-	return mesh;
-}
-
-// 挖洞的画法(见 compLayers):板交给合成层显示时,投影层里这块板的位置按板贴图的 α 挖空 ——
-// 颜色 ×(1−α)、α 清零,合成器叠图层时透出下面的板;颜色本身不写(源因子为 0)
-function holeMaterial(map){
-	return new THREE.MeshBasicMaterial({
-		map,
-		transparent: true,
-		depthTest: false,
-		depthWrite: false,
-		blending: THREE.CustomBlending,
-		blendEquation: THREE.AddEquation,
-		blendSrc: THREE.ZeroFactor,
-		blendDst: THREE.OneMinusSrcAlphaFactor,
-		blendSrcAlpha: THREE.ZeroFactor,
-		blendDstAlpha: THREE.ZeroFactor,
-	});
-}
-
-function disposeMesh(m){
-	if(!m){
-		return;
-	}
-	if(m.geometry){ m.geometry.dispose(); }
-	if(m.material){
-		if(m.material.map){ m.material.map.dispose(); }
-		m.material.dispose();
-	}
-}
-
-// 脚下的地面:暗色半透明圆盘 + 几道淡金色同心圈(1 / 2 / 3 米),人站在圆心
-function groundDisc(){
-	const g = new THREE.Group();
-	const disc = new THREE.Mesh(
-		new THREE.CircleGeometry(3.7, 96),
-		new THREE.MeshBasicMaterial({ color: 0x0f0e0c, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }),
-	);
-	disc.rotation.x = -Math.PI / 2;
-	g.add(disc);
-	[1, 2, 3].forEach((r)=>{
-		const ring = new THREE.Mesh(
-			new THREE.RingGeometry(r - 0.006, r + 0.006, 128),
-			new THREE.MeshBasicMaterial({ color: 0xd8ab52, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide }),
-		);
-		ring.rotation.x = -Math.PI / 2;
-		ring.position.y = 0.002;
-		g.add(ring);
-	});
-	return g;
-}
-
-// 射线:没指着面板时短而淡(看星空时不在眼前划一道金线),指着面板时伸到落点、变亮
-const RAY_IDLE = { length: 0.6, opacity: 0.22 };
-const RAY_AIM = { opacity: 0.85 };
-function rayLine(){
-	const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
-	const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xd8ab52, transparent: true, opacity: RAY_IDLE.opacity, depthTest: false }));
-	line.renderOrder = 10000;   // 射线与落点圈画在面板之上(面板不做深度测试,不压过它们)
-	line.scale.z = RAY_IDLE.length;
-	return line;
-}
-
-// 落点光标:射线落在面板 / 把手上时,落点处一个小亮圈,一眼看出指在哪个按钮上
-function reticle(){
-	const m = new THREE.Mesh(
-		new THREE.RingGeometry(0.0055, 0.009, 32),
-		new THREE.MeshBasicMaterial({ color: 0xf0cf86, transparent: true, opacity: 0.95, depthTest: false, side: THREE.DoubleSide }),
-	);
-	m.renderOrder = 10001;
-	m.visible = false;
-	return m;
-}
-
-// 手势追踪时的手:每个关节一个小亮点(不联网、不需要灯光;放下手柄改用手时看得见自己的手)。
-// 一只手 25 个点合成一次绘制(每点一个网格的话两手两眼每帧一百次,占 3D 星盘绘制的四成)。
-const HAND_JOINTS = 25;
-export function handDots(){
-	const geo = new THREE.SphereGeometry(1, 10, 8);
-	// 手伸到面板前面时关节点要画在面板之上(面板关了深度测试、排在后画)
-	const mat = new THREE.MeshBasicMaterial({ color: 0xefe4d2, transparent: true, opacity: 0.7, depthTest: false });
-	const made = new Map();   // 手 → 这只手的点
-	let m = null;
-	let k = null;
-	return {
-		update(hand){
-			const joints = hand && hand.joints;
-			if(!joints){
-				return;
-			}
-			let dots = made.get(hand);
-			if(!dots){
-				dots = new THREE.InstancedMesh(geo, mat, HAND_JOINTS);
-				dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-				dots.renderOrder = 10002;
-				dots.frustumCulled = false;   // 点随手走,包围球按第一帧算会误剔
-				hand.add(dots);
-				made.set(hand, dots);
-				m = m || new THREE.Matrix4();
-				k = k || new THREE.Vector3();
-			}
-			let n = 0;
-			for(const name in joints){
-				const j = joints[name];
-				if(!j || !j.visible || n >= HAND_JOINTS){
-					continue;   // 这一帧没追到的关节不画
-				}
-				const r = Number(j.jointRadius) > 0 ? j.jointRadius : 0.008;
-				dots.setMatrixAt(n, m.copy(j.matrix).scale(k.setScalar(Math.max(0.0035, r * 0.75))));
-				n += 1;
-			}
-			dots.count = n;
-			dots.instanceMatrix.needsUpdate = true;
-		},
-		dispose(){
-			made.forEach((dots, hand)=>{
-				hand.remove(dots);
-				dots.dispose();
-			});
-			made.clear();
-			geo.dispose();
-			mat.dispose();
-		},
-	};
-}
-
-// 小方贴图(闪光环 / 星尘光点),画一次不再改
-function paintedTexture(size, paint){
-	try{
-		const c = document.createElement('canvas');
-		c.width = size;
-		c.height = size;
-		const g = c.getContext('2d');
-		if(!g){
-			return null;
-		}
-		paint(g, size);
-		return new THREE.CanvasTexture(c);
-	}catch(e){
-		return null;
-	}
-}
-
-const FX_GOLD = { r: 1, g: 0.82, b: 0.5 };
-const TIP = 'index-finger-tip';
-const THUMB = 'thumb-tip';
-
-// 手势的声光反馈里要画的(见 xrFx.js):捏合闪光、指尖星尘。哪样建不出来就没有那样,不影响别的
-function handFx(overlay){
-	const made = [];
-	const tmp = new THREE.Vector3();
-	const tmp2 = new THREE.Vector3();
-	const jointPos = (hand, name, out)=>{
-		const j = hand && hand.joints && hand.joints[name];
-		if(!j || j.visible === false || typeof j.getWorldPosition !== 'function'){
-			return null;
-		}
-		return j.getWorldPosition(out);
-	};
-	// —— 捏合闪光:每只手一枚,捏下去在拇指与食指尖中间亮一下 ——
-	let ringTex = null;
-	const flashes = [0, 1].map(()=>{
-		if(!ringTex){ ringTex = paintedTexture(128, drawRing); }
-		if(!ringTex || !THREE.AdditiveBlending){
-			return null;
-		}
-		const m = new THREE.Mesh(new THREE.PlaneGeometry(0.028, 0.028), new THREE.MeshBasicMaterial({
-			map: ringTex, color: 0xffd58a, transparent: true, opacity: 0, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
-		}));
-		m.renderOrder = 10003;
-		m.visible = false;
-		m.frustumCulled = false;
-		overlay.add(m);
-		made.push(m);
-		return { mesh: m, anim: createFlash() };
-	});
-	// —— 指尖星尘:每只手一个点云 ——
-	const glowTex = THREE.Points && THREE.BufferAttribute ? paintedTexture(64, drawGlow) : null;
-	const dusts = [0, 1].map(()=>{
-		if(!glowTex){
-			return null;
-		}
-		const pool = createDust();
-		const geo = new THREE.BufferGeometry();
-		const posAttr = new THREE.BufferAttribute(pool.pos, 3);
-		const colArr = new Float32Array(pool.cap * 3);
-		const colAttr = new THREE.BufferAttribute(colArr, 3);
-		geo.setAttribute('position', posAttr);
-		geo.setAttribute('color', colAttr);
-		const pts = new THREE.Points(geo, new THREE.PointsMaterial({
-			size: 0.007, map: glowTex, vertexColors: true, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
-		}));
-		pts.renderOrder = 10003;
-		pts.frustumCulled = false;
-		pts.visible = false;
-		overlay.add(pts);
-		made.push(pts);
-		return { pool, pts, posAttr, colAttr, colArr };
-	});
-	const orbs = {};
-	return {
-		// 第 i 只手捏下去
-		flash(i, hand){
-			const f = flashes[i];
-			const a = jointPos(hand, TIP, tmp);
-			const b = a ? jointPos(hand, THUMB, tmp2) : null;
-			if(!f || !a){
-				return;
-			}
-			if(b){ a.add(b).multiplyScalar(0.5); }
-			f.mesh.position.copy(a);
-			f.anim.start();
-		},
-		// 每帧:hands = 两只手的 three 手部对象;head = 头位
-		step(dt, hands, head){
-			flashes.forEach((f)=>{
-				if(!f){
-					return;
-				}
-				const s = f.anim.step(dt);
-				f.mesh.visible = s.on;
-				if(s.on){
-					f.mesh.scale.setScalar(s.scale);
-					f.mesh.material.opacity = s.alpha;
-					f.mesh.lookAt(head.x, head.y, head.z);
-				}
-			});
-			dusts.forEach((d, i)=>{
-				if(!d){
-					return;
-				}
-				const tip = jointPos(hands[i], TIP, tmp);
-				const alive = d.pool.step(dt, tip ? { x: tip.x, y: tip.y, z: tip.z } : null);
-				d.pts.visible = alive;
-				if(alive){
-					for(let k = 0; k < d.pool.cap; k += 1){
-						const l = d.pool.life[k];
-						d.colArr[k * 3] = FX_GOLD.r * l;   // 叠加混合:颜色越暗越透明
-						d.colArr[k * 3 + 1] = FX_GOLD.g * l;
-						d.colArr[k * 3 + 2] = FX_GOLD.b * l;
-					}
-					d.posAttr.needsUpdate = true;
-					d.colAttr.needsUpdate = true;
-				}
-			});
-		},
-		// 拇指尖与食指尖的中点(世界坐标);没追踪到返回 null
-		pinchPoint(hand){
-			const a = jointPos(hand, TIP, tmp);
-			if(!a){
-				return null;
-			}
-			const b = jointPos(hand, THUMB, tmp2);
-			if(b){ a.add(b).multiplyScalar(0.5); }
-			return { x: a.x, y: a.y, z: a.z };
-		},
-		// 摘下来的星的小球(第 i 只手):pos = 世界坐标(null = 收起)
-		orb(i, pos, alpha = 1){
-			let o = orbs[i];
-			if(o === undefined && !pos){
-				return;   // 还没建过、也不用显示:等真要显示时再建
-			}
-			if(o === undefined){
-				o = null;
-				if(THREE.SphereGeometry && THREE.Sprite && THREE.SpriteMaterial){
-					try{
-						const core = new THREE.Mesh(new THREE.SphereGeometry(0.013, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfff0c8, transparent: true, opacity: 1, depthTest: false, depthWrite: false }));
-						core.renderOrder = 10004;
-						core.frustumCulled = false;
-						const glow = glowTex ? new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffcc80, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending })) : null;
-						if(glow){
-							glow.scale.set(0.12, 0.12, 1);
-							glow.renderOrder = 10003;
-							glow.frustumCulled = false;
-							overlay.add(glow);
-							made.push(glow);
-						}
-						overlay.add(core);
-						made.push(core);
-						o = { core, glow };
-					}catch(e){
-						o = null;   // 没有小球:摘星照样打开信息卡
-					}
-				}
-				orbs[i] = o;
-			}
-			if(!o){
-				return;
-			}
-			const on = !!pos && alpha > 0.01;
-			o.core.visible = on;
-			if(o.glow){ o.glow.visible = on; }
-			if(on){
-				o.core.position.set(pos.x, pos.y, pos.z);
-				o.core.material.opacity = alpha;
-				if(o.glow){
-					o.glow.position.set(pos.x, pos.y, pos.z);
-					o.glow.material.opacity = 0.85 * alpha;
-				}
-			}
-		},
-		dispose(){
-			// Sprite 的几何是所有 Sprite 共用的一份(星盘的文字标签也用):不释放
-			made.forEach((m)=>{ if(m.parent){ m.parent.remove(m); } if(m.geometry && !m.isSprite){ m.geometry.dispose(); } if(m.material){ m.material.dispose(); } });
-			[ringTex, glowTex].forEach((t)=>{ if(t){ t.dispose(); } });
-			made.length = 0;
-		},
-	};
-}
-
-// 摘在手上的那颗星长什么样:模块交出它在天上的那一件(3D 星盘 / 主限法天球是占星字形精灵,或行星模型),
-// 复制一份放到手上 —— 几何与贴图共用,材质另复制一份(手上的不做深度测试、不改动天上那件);按字形高度缩到 HELD_SIZE 米
-export const HELD_SIZE = 0.075;
-export function heldFigures(overlay){
-	const slots = {};
-	// 字形高度:子孙里精灵(光晕除外)的世界纵向缩放;没有精灵(行星模型)按包围盒
-	const measure = (root)=>{
-		root.updateMatrixWorld(true);
-		let best = 0;
-		root.traverse((o)=>{
-			if(o.isSprite && !/halo/i.test(o.name || '')){
-				const e = o.matrixWorld.elements;
-				best = Math.max(best, Math.hypot(e[4], e[5], e[6]));
-			}
-		});
-		if(best > 0){
-			return best;
-		}
-		const size = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());
-		return Math.max(size.x, size.y, size.z);
-	};
-	const free = (s)=>{
-		if(!s){
-			return;
-		}
-		if(s.root.parent){ s.root.parent.remove(s.root); }
-		s.mats.forEach((m)=>m.dispose());   // 只放复制出来的材质;贴图、几何是天上那件的
-	};
-	const build = (src)=>{
-		const root = src.clone(true);
-		const mats = [];
-		root.traverse((o)=>{
-			o.frustumCulled = false;
-			o.renderOrder = 10004;
-			if(o.material){
-				const list = Array.isArray(o.material) ? o.material : [o.material];
-				const cl = list.map((m)=>{
-					const c = m.clone();
-					c.depthTest = false;
-					c.depthWrite = false;
-					c.transparent = true;
-					mats.push(c);
-					return c;
-				});
-				o.material = Array.isArray(o.material) ? cl : cl[0];
-			}
-		});
-		root.position.set(0, 0, 0);
-		root.visible = true;
-		const size = measure(root);
-		if(size > 0 && Number.isFinite(size)){ root.scale.multiplyScalar(HELD_SIZE / size); }
-		overlay.add(root);
-		return { root, mats };
-	};
-	return {
-		// 第 i 只手上:key 这颗,figure() 交出天上那件;pos = 世界坐标(null = 收起)。返回 false = 没得复制(调用方改画小球)
-		show(i, key, figure, pos){
-			let s = slots[i];
-			if(!pos){
-				if(s){ s.root.visible = false; }
-				return true;
-			}
-			if(!s || s.key !== key){
-				free(s);
-				slots[i] = null;
-				let src = null;
-				try{ src = figure ? figure() : null; }catch(e){ src = null; }
-				if(!src || typeof src.clone !== 'function'){
-					return false;
-				}
-				try{
-					s = { key, ...build(src) };
-				}catch(e){
-					return false;   // 复制不了(自定义对象):画小球
-				}
-				slots[i] = s;
-			}
-			s.root.visible = true;
-			s.root.position.set(pos.x, pos.y, pos.z);
-			return true;
-		},
-		// 测试探针用:各只手上显示着的那件(字形 / 模型、字高、手上那份材质深度测试关了没有)
-		info(){
-			return Object.keys(slots).filter((k)=>slots[k] && slots[k].root.visible).map((k)=>{
-				const s = slots[k];
-				let sprite = false;
-				s.root.traverse((o)=>{ if(o.isSprite){ sprite = true; } });
-				return { slot: k, key: s.key, sprite, size: measure(s.root), depthTest: s.mats.some((m)=>m.depthTest) };
-			});
-		},
-		dispose(){
-			Object.keys(slots).forEach((k)=>{ free(slots[k]); delete slots[k]; });
-		},
-	};
-}
+const ORRERY_HANDLE = { ...HANDLE_POSE, drop: 0.72 };      // 面前摆着模型:把手与提示让到下面
+const AIM_REST_S = 0.2;
+const OPENED_M = 0.055;         // 拇指尖与食指尖分到这么开 = 手张开过
+const FIST_LATE_MS = 600;       // 点开一张卡以后这么快就认出是攥拳:卡片收回
+const SLOP_PINCH = Math.cos(3.5 * Math.PI / 180), SLOP_FIST = Math.cos(2 * Math.PI / 180);      // 空手抓菜单:捏下、攥紧时射线自己会滑一点,滑过这么多才算在挪
+const LAND_S = 0.3;
+const PANEL_FAR = 1.2;           // 菜单原来摆在多远
+const FIST_BOARD_MS = 500;       // 攥拳前这么久以内射线还落在菜单上:抓的是菜单
+const PRESS_SOON_S = 0.06;      // 空手点星:捏下后等这么久才办
+const PAST_COS = Math.cos(3 * Math.PI / 180);      // 射线离选中的那颗这么近:卡片按钮挡在中间也算指着星
+const PRESS_LOOK_S = 0.4;       // 按下时往回看这么久:这段里指着最久的那颗才是人要的……
+const PRESS_JERK_S = 0.06;      // ……最后这一点已经被捏合带歪了……
+const PRESS_EMPTY_S = 0.14;     // ……离开它这么久、什么也没指着 = 就是要点空处
+const PRESS_STEADY_S = 0.07;    // ……至少指过这么久……
+const PRESS_SLIP_HAND = Math.cos(12 * Math.PI / 180);      // ……射线离它没过这么多(空手 / 手柄)
+const PRESS_SLIP = Math.cos(5 * Math.PI / 180);
+const LENS_CARD_GAP = 1.5;      // 放大镜开着:信息卡让到镜框外头再空几度;镜子再大也不让到眼角外去
+const LENS_CARD_MAX = 20;
+const ORRERY_HINT = { ...HINT_POSE, drop: 0.62 };
 
 // 当前有没有用手(手势追踪的输入源带 hand)
 export function usingHands(session){
@@ -516,50 +141,41 @@ export function usingHands(session){
 	return false;
 }
 
-// 标点的名牌沿径向往外放:从球外看与点错开,站在球心看(视线与径向重合)却正压在点上,
-// 两个都标同一个点的(如主限法天球的「东点」与「东 · 升 ↑」)还叠成一团。站在球心时按名牌自带的
-// userData.labelSide({ side:'above'|'below', gap:字高倍数 },见 labelSprite)把它挪到点的上 / 下方。
-// 只改 sprite.center(位置不动:模块每帧写位置也互不干扰);touched 记这一轮改过的,
-// 换回「捧在面前」(从球外看)或退出时放回 (0.5, 0.5)
-export function applyLabelSides(root, inside, touched){
-	if(!inside){
-		touched.forEach((o)=>{ if(o.center){ o.center.set(0.5, 0.5); } });
-		touched.clear();
-		return;
-	}
-	touched.clear();
-	if(!root || typeof root.traverse !== 'function'){
-		return;
-	}
-	root.traverse((o)=>{
-		const ls = o.isSprite && o.center && o.userData ? o.userData.labelSide : null;
-		if(!ls){
-			return;
-		}
-		const gap = Math.max(0, Number(ls.gap) || 0);
-		const y = ls.side === 'below' ? 1 + gap : -gap;
-		if(o.center.x !== 0.5 || o.center.y !== y){
-			o.center.set(0.5, y);
-		}
-		touched.add(o);
-	});
-}
-
-// target: { renderer, scene, camera, radius, suspend?(), wake?(), alive?() }
-// opts.view 开场视角(缺省站在球心);opts.panel = 应用给面板的 { getState, act, bindExit }(没有就只有视角 / 地面 / 复位 / 退出)
-export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VIEW_INSIDE, panel: app = null } = {}){
+// opts.warm = 这一套刚叫醒(见 keep.js):贴图、着色器都在,不必照加载画面的节拍慢慢备,渐亮也短
+// opts.view 开场视角(缺省 = target.firstView,再缺省 = 站在球心);opts.panel = 应用给面板的 { getState, act, bindExit }(没有就只有视角 / 地面 / 复位 / 退出)
+export async function enterThreeXR(target, { xr = navigator.xr, onEnd, onStarted = null, notice = '', view = null, warm = false, panel: app = null } = {}){
 	const { renderer, scene, camera } = target;
 	const radius = Number(target.radius) > 0 ? Number(target.radius) : 300;
+	const sky = target.kind === 'sky';
+	let viewsGiven = target.views, VIEWS = resolveViews(viewsGiven);
+	const startYawFixed = target.startYaw ? target.startYaw === 'fixed' : sky;
+	const hasFloor = target.floor === undefined ? !sky : !!target.floor;
 	const alive = ()=>typeof target.alive !== 'function' || !!target.alive();
 	if(!alive()){
-		throw new Error('模块已关闭');
+		throw new Error(L('模块已关闭', 'this page was closed'));
 	}
 	const session = await xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'] });
 	if(!alive()){
 		// 等授权的时候模块已被卸掉(渲染器释放、上下文丢了):会话关掉,不往一个死渲染器上挂
 		try{ await session.end(); }catch(e){ /* 已结束 */ }
-		throw new Error('模块已关闭');
+		throw new Error(L('模块已关闭', 'this page was closed'));
 	}
+	// 模块的钩子:出错只记一次、不影响会话(装好的应用里会话一断,整个应用就关了)
+	const failed = new Set();
+	const hook = (name, a, b)=>{
+		const f = target[name];
+		if(typeof f !== 'function'){
+			return undefined;
+		}
+		try{
+			return f.call(target, a, b);
+		}catch(e){
+			if(!failed.has(name)){ failed.add(name); console.error(`[沉浸] ${name}`, e); }
+			return undefined;
+		}
+	};
+	const mine = target.panel || null;      // 模块自己的面板项
+	const ask = (key, fallback, arg)=>(mine && typeof mine[key] === 'function' ? mine[key](arg) : fallback);
 	const saved = {
 		position: scene.position.clone(),
 		quaternion: scene.quaternion.clone(),
@@ -567,6 +183,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		matrixAutoUpdate: scene.matrixAutoUpdate,
 		xrEnabled: renderer.xr.enabled,
 		autoClear: renderer.autoClear,
+		clear: null,        // 底色(模块换过底色才动,见 paintBack)
 		// three 的 setSession 在记下画布尺寸之前就挂上了自己的结束处理:开场在那之前失败(显卡上下文切不过去),
 		// 它收尾时会 setPixelRatio(null)、setSize(0, 0) —— 退回平面后画布是 0×0。开场失败时按这里的值放回
 		pixelRatio: typeof renderer.getPixelRatio === 'function' ? renderer.getPixelRatio() : null,
@@ -589,15 +206,44 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	const resume = typeof target.suspend === 'function' ? target.suspend() : null;
 	// 窗口的逐帧回调由头显帧循环代为推进(播放方向的补间、名牌重画靠它;沉浸时窗口那边不跑)
 	const winFrames = pumpWindowFrames();
+	// 系统菜单盖上来:手与射线 three 自己会藏;正播着的一段停住、正捏着的作废,收掉以后接着走
+	let started = false;         // onStart 叫过了
+	let awayTold = false;
+	const tellAway = (away)=>{
+		if(winFrames){ winFrames.hold(away); }
+		if(!started || away === awayTold){ return; }
+		awayTold = away;
+		if(away){ cancelHolds(); forgetDowns(); }
+		hook(away ? 'onAway' : 'onBack');
+	};
+	const focus = watchFocus(session, { onAway: ()=>tellAway(true), onBack: ()=>tellAway(false) });
+	const firstView = VIEWS[view] ? view : (VIEWS[target.firstView] ? target.firstView : (VIEWS[VIEW_INSIDE] ? VIEW_INSIDE : Object.keys(VIEWS)[0]));
 	const state = {
-		view: VIEWS[view] ? view : VIEW_INSIDE, userScale: 1, ground: true, orbHead: null, orbYaw: 0,
-		q: { ...QI },       // 天球朝向(四元数):平时只有偏航;锁定时整个转过来把选中的星摆到视野中央,解锁后慢慢摆正
-		lockDir: null,      // 锁定时星要待的方向(站在球心:锁定那一刻的视线方向)
+		view: firstView, userScale: 1, ground: hasFloor, orbHead: null, orbYaw: 0,
+		q: { ...QI },       // 内容朝向(四元数):平时只有偏航;锁定时整个转过来把选中的星摆到视野中央,解锁后慢慢摆正
+		lockDir: null,      // 锁定时星要待的方向(站在里头:锁定那一刻的视线方向)
 		lens: 1,            // 放大镜倍数(1 = 关)
 		blend: null,        // 走进球里的过渡 { pos, scale, t }
+		face: null,         // 正替人转过去的那一个 { at, done, dir, left }
+		// 只有 sky 用:yaw = q 绕竖直轴的那一份,origin = 脚边那块地钉在房间里的哪一点,ball = 从外面看时那颗球(米)
+		yaw: 0, origin: { x: 0, z: 0 }, ball: null,
+	};
+	let stay = null;        // 菜单被人挪过:下回打开、叫过来都照这个摆(相对人面对的方向,见 panelDrag)
+	const viewNow = ()=>VIEWS[state.view];
+	// 模块半路换了一套站法(星盘的两种画法锁定办法不同):跟着换;原来站的那种没有了,就站到里头
+	const syncViews = ()=>{
+		const given = target.views;
+		if(given === viewsGiven){ return; }
+		viewsGiven = given;
+		VIEWS = resolveViews(given);
+		state.lockDir = null;
+		if(!VIEWS[state.view]){
+			const ids = Object.keys(VIEWS);
+			setView(ids.find((k)=>VIEWS[k].near) || ids[0]);
+		}
+		ctl.refresh();
 	};
 	const head = DEFAULT_HEAD.clone();
-	const sidedLabels = new Set();   // 站在球心时挪过位置的名牌(见 applyLabelSides)
 	let headMeasured = false;
 	let ending = false;
 	let closing = null;
@@ -605,6 +251,8 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		if(!ending){
 			ending = true;
 			closing = Promise.resolve().then(()=>session.end()).catch(()=>{ /* 已在结束中 */ });
+			// 2 秒后会话还在(退出没生效):画面接着走、渐亮回来,不把人困在停住的画面或黑屏里
+			setTimeout(()=>{ if(!ended){ ending = false; fade.reveal(); } }, 2000);
 		}
 		return closing || Promise.resolve();
 	};
@@ -634,9 +282,11 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 	};
 
+	// —— 头 ——
+	const xrCam = ()=>(renderer.xr.getCamera ? renderer.xr.getCamera() : null);
 	let lastYaw = 0;
 	const yawOfHead = ()=>{
-		const cam = renderer.xr.getCamera && renderer.xr.getCamera();
+		const cam = xrCam();
 		if(!cam || !cam.getWorldDirection){
 			return lastYaw;
 		}
@@ -647,10 +297,62 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		lastYaw = yawOfForward(f.x, f.z);
 		return lastYaw;
 	};
-	const headNow = ()=>{
-		const cam = renderer.xr.getCamera && renderer.xr.getCamera();
-		return cam && cam.position && cam.position.y > HEAD_MIN_Y ? cam.position : head;
+	// 两眼正中(three 的头显相机在开画之前停在左眼上,差三厘米:镜子与名牌会偏一点)
+	const mid = { x: 0, y: 0, z: 0 };
+	const eyeMid = ()=>{
+		const cam = xrCam();
+		if(!cam || !cam.position){
+			return null;
+		}
+		const c = cam.cameras;
+		if(c && c.length === 2 && c[0].position && c[1].position){
+			const a = c[0].position;
+			const b = c[1].position;
+			mid.x = (a.x + b.x) / 2; mid.y = (a.y + b.y) / 2; mid.z = (a.z + b.z) / 2;
+			return mid;
+		}
+		return cam.position;
 	};
+	const headNow = ()=>{
+		const p = eyeMid();
+		return p && p.y > HEAD_MIN_Y ? p : head;
+	};
+	const camV = ()=>{ const h = headNow(); return v3(h.x, h.y, h.z); };
+	const gazeDir = ()=>{
+		const cam = xrCam();
+		if(!cam || !cam.getWorldDirection){
+			return null;
+		}
+		const f = cam.getWorldDirection(FWD);
+		return norm(v3(f.x, f.y, f.z));
+	};
+	// 水平朝着哪里(单位向量)
+	const flatGaze = ()=>{ const y = yawOfHead(); return v3(-Math.sin(y), 0, -Math.cos(y)); };
+	const poseReady = ()=>!sky || headMeasured;      // 天文馆:位姿没到之前把手与提示先不出(不在脚底原点闪一下)
+
+	// —— 视角与朝向 ——
+	const endFace = (ok)=>{
+		const f = state.face;
+		state.face = null;
+		if(f && f.done){ try{ f.done(ok); }catch(e){ /* 模块那边的事 */ } }
+	};
+	const turnBy = (a)=>{ state.q = qnorm(qmul(qyaw(a), state.q)); };
+	// 人自己转(摇杆、拇指划、面板):解除锁定,不再替他转
+	const turnByHand = (a)=>{
+		if(flatOn()){ return; }      // 面前开着平面盘:天在后头暗着,转它看不见
+		endFace(false);
+		if(ins){ ins.unlock(); }
+		turnBy(a);
+	};
+	// 一格一格转(拇指划、菜单里的左转右转):慢慢转过去,不是一跳
+	const glide = createTurnGlide();
+	const turnSoft = (a)=>{
+		endFace(false);
+		if(ins){ ins.unlock(); }
+		glide.add(a);
+	};
+	// 往哪边转一格:dir 1 = 人往右转(与摇杆往右推同向);从外面看 = 球往右转
+	const turnStep = (dir)=>{ if(flatOn()){ return; } turnSoft((viewNow().near ? 1 : -1) * dir * SNAP); sounds.play('snap'); };
 	// 换视角 / 复位:天球朝向对准人当前面对的方向(转过身再切视角,星盘的正面仍在面前);捧在面前的球摆到当前正前方
 	const faceUser = ()=>{
 		const y = yawOfHead();
@@ -661,68 +363,118 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	};
 	// 头位改成现在的位置(走动过之后再站到球心:球心回到头上)
 	const remeasureHead = ()=>{
-		const cam = renderer.xr.getCamera && renderer.xr.getCamera();
-		if(headMeasured && cam && cam.position && cam.position.y > 0.05){
-			head.set(cam.position.x, cam.position.y, cam.position.z);
+		const p = eyeMid();
+		if(headMeasured && p && p.y > 0.05){
+			head.set(p.x, p.y, p.z);
 		}
 	};
+	// 从外面看的那颗球摆到人面前、恢复原来大小(只有 sky)
+	const putBall = ()=>{
+		const v = viewNow();
+		const c = ballAt(headNow(), yawOfHead(), v.dist, v.drop);
+		state.ball = { x: c.x, y: c.y, z: c.z, r: v.radiusM };
+	};
+	const sizeBall = (k)=>{
+		const v = viewNow();
+		if(state.ball){
+			state.ball.r = outsideRadius(v, state.ball.r * k, vlen(sub(state.ball, headNow())));
+		}else{
+			state.userScale = Math.min(v.scaleMax, Math.max(v.scaleMin, state.userScale * k));
+		}
+	};
+	const zoomLens = (f)=>{
+		const { lens: cfg } = viewNow();
+		state.lens = cfg ? Math.min(lensTop(cfg), Math.max(1, f)) : 1;
+	};
+	// 放大镜能开到多大:一个数,或逐帧问(锁着一颗行星时能一直推到看得清圆面;松开了就慢慢退回来)
+	const lensTop = (cfg)=>(typeof cfg.max === 'function' ? cfg.max() : cfg.max);
+	const stepLensTop = (dt)=>{ const { lens: cfg } = viewNow(); if(cfg && typeof cfg.max === 'function' && state.lens > lensTop(cfg)){ state.lens = Math.max(lensTop(cfg), state.lens * Math.exp(-dt * 5)); } };
 	const setView = (v, { keepRotation = false } = {})=>{
-		if(VIEWS[v] && v !== state.view){
-			state.view = v;
-			state.userScale = 1;
-			state.lens = 1;
-			state.blend = null;
-			if(v === VIEW_INSIDE){ remeasureHead(); }
+		if(!VIEWS[v] || v === state.view){
+			return;
+		}
+		const prev = state.view;
+		endFace(false); glide.stop();      // 还没转完的那一格作罢:不然摆正了又接着转
+		state.view = v;
+		state.userScale = 1;
+		state.lens = 1;
+		state.blend = null;
+		if(sky){
+			state.q = qyaw(headingOf(state.q));
+			state.ball = null;
+			if(!viewNow().near){ putBall(); }
+		}else{
+			if(viewNow().near){ remeasureHead(); }
 			if(keepRotation){
 				const h = headNow();
 				state.orbHead = new THREE.Vector3(h.x, h.y, h.z);
 			}else{
 				faceUser();
 			}
-			if(ins){ ins.unlock(); }
-			repaintHint(true);
 		}
+		if(ins){ ins.unlock(); }
+		repaintHint(true);
+		hook('onView', v, prev);
 	};
-	// 走进捧在面前的球里:换成站在球心,球从现在的大小与位置胀到四周(不跳)
+	const swapView = ()=>{
+		if(flatOn()){ flat.back(); return; }      // 看着平面盘时,A / X 与拇指点一下是「回去」
+		setView(otherView(VIEWS, state.view));
+		ctl.refresh();
+	};
+	// 走进面前的球里:换成站在里头。星盘与天球从现在的大小与位置胀到四周(不跳)
 	const walkIn = ()=>{
-		const from = { pos: v3(scene.position.x, scene.position.y, scene.position.z), scale: scene.scale.x, t: 0 };
-		setView(VIEW_INSIDE, { keepRotation: true });
+		const from = sky ? null : { pos: v3(scene.position.x, scene.position.y, scene.position.z), scale: scene.scale.x, t: 0 };
+		setView(otherView(VIEWS, state.view), { keepRotation: true });
 		state.blend = from;
 		placeHandle(true);
 	};
+	const anchorFloor = ()=>{ const h = headNow(); state.origin.x = h.x; state.origin.z = h.z; };
 	const resetView = ()=>{
+		endFace(false); glide.stop();
+		stay = null;      // 菜单也回原来的地方
+		if(flatOn()){ flat.recenter(); }
+		if(ins){ ins.unlock(); }      // 还锁着的话,摆正的下一帧又被转走
 		state.userScale = 1;
-		headMeasured = false;   // 头位重测(走动过、坐下站起后,球心回到头上)
-		faceUser();
+		state.lens = 1;
+		if(!sky){
+			headMeasured = false;   // 头位重测(走动过、坐下站起后,球心回到头上)
+			faceUser();
+			return;
+		}
+		state.yaw = startYawFixed ? 0 : yawOfHead();
+		state.q = qyaw(state.yaw);
+		anchorFloor();
+		if(!viewNow().near){ putBall(); }
 	};
 
-	// 不随天球缩放的东西(地面、面板、射线、手、提示)放在与 scene 平级的根里,渲染时叠画
+	// 不随天球缩放的东西(面板、射线、手、提示)放在与 scene 平级的根里,渲染时叠画
 	const overlay = new THREE.Scene();
+	// 脚下的地面例外:它要被球上的东西挡住,得与场景在同一遍里画(两遍之间深度不留,见画帧那里)。摆在哪自己定,不跟着场景缩放转动
 	const ground = groundDisc();
-	overlay.add(ground);
+	ground.renderOrder = 1e6;      // 场景里别的都画完了再画它
+	ground.matrixWorldAutoUpdate = false;
+	if(hasFloor){ scene.add(ground); }
 	let lensSize = readLensSize();   // 放大镜大小(四档,存本机)
 	// 渐暗 / 渐亮(见 fade.js):叠画层里套在头上的黑色小球,画在最上面;换模块时先渐暗再退出
-	const fade = createFade();
-	// 手势音效(面板「显示」页可关);进沉浸这一下先建好声音上下文
+	const fade = createFade(warm ? { hold: WARM_HOLD, fadeIn: WARM_IN } : {});
+	// 手势音效(面板可关);进沉浸这一下先建好声音上下文
 	let soundOn = readSoundPref();
 	const sounds = createSounds({ enabled: ()=>soundOn });
 	sounds.prime();
 	let fadeMesh = null;
 	if(THREE.SphereGeometry && THREE.MeshBasicMaterial && THREE.Mesh){
-		fadeMesh = new THREE.Mesh(
-			// 半径取大(关了深度测试、最后画,多大都盖满):开场头一帧头显位姿还没写进相机,按缺省头位摆也罩得住坐着的人
-			new THREE.SphereGeometry(20, 16, 12),
-			new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: fade.alpha, side: THREE.BackSide !== undefined ? THREE.BackSide : 1, depthTest: false, depthWrite: false }),
-		);
-		fadeMesh.renderOrder = 1e9;
-		fadeMesh.frustumCulled = false;
+		// 半径取大(关了深度测试、最后画,多大都盖满):开场头一帧头显位姿还没写进相机,按缺省头位摆也罩得住坐着的人
+		fadeMesh = blackBall(20, { transparent: true, opacity: fade.alpha }, FADE_ORDER);
 		overlay.add(fadeMesh);
 	}
+	let dip = false;                 // 上一帧有人要暗着(见 turnShare)
 	const stepFade = (dt)=>{
-		const a = fade.step(dt);
+		const a = fade.step(dt, dip, !warm || headMeasured);
+		dip = false;
 		if(!fadeMesh){
 			return;
 		}
+		fadeMesh.renderOrder = a > fade.alpha ? DIP_ORDER : FADE_ORDER;
 		fadeMesh.material.opacity = a;
 		fadeMesh.visible = a > 0.002;
 		const h = headNow();
@@ -733,19 +485,31 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	let backdrop = null;
 	let under = null;
 	if(canSeeRoom(session) && THREE.NoBlending !== undefined){
-		backdrop = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12), new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.BackSide, blending: THREE.NoBlending, depthTest: false, depthWrite: false }));
-		backdrop.renderOrder = -1e6;
-		backdrop.frustumCulled = false;
+		backdrop = blackBall(0.6, { blending: THREE.NoBlending }, -1e6);
 		under = new THREE.Scene();      // 单独一层先画:模块自己的场景会缩放、转动
 		under.add(backdrop);
 	}
+	let veilTold;                    // 上回告诉模块的(undefined = 还没说过)
 	const stepBackdrop = ()=>{
-		if(!backdrop){ return; }
 		const v = roomVeil(session);
+		if(v !== veilTold){
+			veilTold = v;
+			hook('room', v);
+		}
+		if(!backdrop){ return; }
 		backdrop.visible = v !== 0;
 		backdrop.material.opacity = v === null ? 1 : v;
 		const h = headNow();
 		if(h){ backdrop.position.set(h.x, h.y, h.z); }
+	};
+	// 模块换了底色:沉浸里没有「底图」,纯色照用;渐变底图只在浅色时取雾的颜色(深色字配黑底看不见),深色就是黑
+	const paintBack = (bg, fog)=>{
+		const c = bg.isColor ? bg : (fog && fog.color);
+		if(!c || typeof renderer.setClearColor !== 'function' || !THREE.Color){ return; }
+		if(!bg.isColor && 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.1){ return; }
+		if(!saved.clear && renderer.getClearColor){ saved.clear = { color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha() }; }
+		renderer.setClearColor(c, 1);
+		if(backdrop){ backdrop.material.color.copy(c); }
 	};
 	const ctl = createPanelController({
 		app,
@@ -754,16 +518,33 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				...Object.keys(VIEWS).map((k)=>({ id: `view:${k}`, label: VIEWS[k].label(), active: state.view === k })),
 				{ id: 'view:reset', label: L('复位', 'Reset'), active: false },
 			],
-			toggles: ()=>[{ id: 'local:ground', label: L('脚下地面', 'Floor'), on: state.ground }, { id: 'local:sound', label: L('手势音效', 'Sounds'), on: soundOn }],
-			session: ()=>session,
+			toggles: ()=>[
+				...(hasFloor ? [{ id: 'local:ground', label: L('脚下地面', 'Floor'), on: state.ground }] : []),
+				{ id: 'local:sound', label: L('手势音效', 'Sounds'), on: soundOn },
+				...(ask('toggles') || []),
+			],
+			...(mine && mine.labels ? { labels: ()=>mine.labels() } : {}),
+			...(mine && mine.space ? { space: ()=>mine.space() } : {}),
+			...(mine && mine.pages ? { pages: (tab, base)=>mine.pages(tab, base) } : {}),
+			...(mine && mine.shown ? { shown: (tab, again)=>mine.shown(tab, again) } : {}),
+			...(mine && mine.fresh ? { fresh: ()=>mine.fresh() } : {}),
+			...(mine && mine.typing ? { typing: ()=>mine.typing() } : {}),
+			...(mine && mine.slide ? { slide: (id, v, phase)=>{ if(phase === 'start' && flat){ flat.yields(id, ()=>{}); } mine.slide(id, v, phase); } } : {}),
+			session: ()=>ask('session', session),
 			lens: ()=>lensItems(lensSize),
-			owns: (id)=>id.startsWith('view:') || id.startsWith('local:') || id.startsWith('lens:'),
-			act: (id)=>{
-				if(id.startsWith('lens:')){
+			owns: (id)=>id.startsWith('view:') || id.startsWith('lens:') || !!ask('owns', false, id) || id.startsWith('local:'),
+			act: function go(id){
+				// 面前开着平面盘:要用天空的那几样先放回天空再办
+				if(flat && flat.yields(id, ()=>{ go(id); ctl.refresh(); })){ return; }
+				if(ask('owns', false, id)){
+					mine.act(id);
+				}else if(id.startsWith('lens:')){
 					lensSize = id.slice(5);   // 镜面与镜框的缩放在帧循环里按档套
 					writeLensSize(lensSize);
 				}else if(id === 'view:reset'){
+					const moved = !!stay;
 					resetView();
+					if(moved && ctl.open){ land(panelHome()); }      // 挪过的菜单也滑回原处
 				}else if(id.startsWith('view:')){
 					setView(id.slice(5));
 				}else if(id === 'local:ground'){
@@ -772,87 +553,137 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 					soundOn = !soundOn;
 					writeSoundPref(soundOn);
 					sounds.play('toggle');
+				}else if(id.startsWith(TURN_ID)){
+					turnStep(id === `${TURN_ID}left` ? -1 : 1);
+				}else if(id === 'local:help'){
+					replayHints();
 				}
 			},
-			// 换模块:应用传 { fade: true },先渐暗再退出(帧不走时按墙钟兜底照样退)
-			exit: (opts)=>(opts && opts.fade && fadeMesh ? new Promise((res)=>fade.out(()=>{
-				res(endSession());
-				// 暗透了、退出也发了,2 秒后会话还在(退出没生效):渐亮回来,不把人困在黑屏里
-				setTimeout(()=>{ if(!ended){ fade.reveal(); } }, 2000);
-			})) : endSession()),
+			help: true,
+			// 换模块:应用传 { fade: true },先渐暗再退出(帧不走时按墙钟兜底照样退);quick = 换去的那一页还留着,暗得快一点
+			exit: (opts)=>(opts && opts.fade && fadeMesh ? new Promise((res)=>fade.out(()=>res(endSession()), opts.quick ? WARM_OUT : undefined)) : endSession()),
 		},
 	});
-	const aniso = renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function'
-		? Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1) : 1;
+	const aniso = Math.min(8, maxAniso(renderer));
 	const panelMesh = canvasPlane(PANEL_W, PANEL_H, PANEL_M, (g)=>{
 		if(ctl.layout){
 			drawPanel(g, ctl.state, ctl.layout, ctl.hover, ctl.pressed);
 		}
 	}, aniso);
-	const handleMesh = canvasPlane(HANDLE_W, HANDLE_H, HANDLE_M, (g)=>drawHandle(g, ctl.open, ctl.hover === 'handle'), aniso);
+	const handleMesh = canvasPlane(HANDLE_W, HANDLE_H, HANDLE_M, (g)=>drawHandle(g, ctl.hover === 'handle'), aniso);
+
+	// —— 提示板:开场几页怎么操作;模块也借它显示一行临时说明(say) ——
 	let hands = usingHands(session);
-	// 提示分两页:先是捏合手势,头显支持拇指微手势的再接一页微手势(hintPage = 1)
+	// 先是捏合手势,头显支持拇指微手势的再接一页微手势,最后一页招牌动作
 	let hintPage = 0;
 	let microHinted = false;
 	let microAvail = false;
 	const microShown = ()=>{ microAvail = microAvail || (session.inputSources ? [...session.inputSources].some(hasMicro) : false); return microAvail; };
 	let moreHinted = false;
 	const stringsOf = typeof target.strings === 'function' ? target.strings : null;   // 3D 星盘:相位线(拨响用)
-	const hintNow = ()=>(hintPage === 2 ? moreHintText(stringsOf ? 'chart3d' : '') : hintPage === 1 ? microHintText('view') : hintText({ hands, micro: hands && microShown(), sticks: true, inside: state.view === VIEW_INSIDE }));
-	const hintMesh = canvasPlane(HINT_W, HINT_H, HINT_M, (g)=>drawHint(g, hintNow()), aniso);
+	const hints = target.hints || {};
+	const hintNow = ()=>{
+		if(hintPage === 2){ return moreHintText(hints.more !== undefined ? hints.more : (stringsOf ? 'chart3d' : ''), hands); }
+		if(hintPage === 1){ return microHintText(hints.micro || 'view'); }
+		return hintText({ hands, sticks: true, inside: viewNow().near, extra: hints.extra ? hints.extra() : '' });
+	};
+	const banner = { text: '', left: 0, dirty: false, age: 1 };
+	const bannerOn = ()=>banner.left > 0 && !!banner.text;
+	let hintWide = HINT_W;       // 底板这回画了多宽(像素)
+	let hintSide = 0;            // 正往信息卡哪边让着
+	const hintMesh = canvasPlane(HINT_W, HINT_H, HINT_M, (g)=>{ hintWide = drawHint(g, bannerOn() ? banner.text : hintNow()) || HINT_W; }, aniso);
+	const paintHint = ()=>{
+		banner.dirty = false;
+		banner.age = 0;
+		if(hintMesh){ hintMesh.userData.repaint(); }
+	};
 	// 提示换了说法(换输入方式 / 换视角 / 换语言)就重画;show = 再显示一会儿
 	function repaintHint(show){
-		if(!hintMesh){
-			return;
-		}
 		if(show && !ctl.open){ hintPage = 0; hintLeft = HINT_SECONDS; }
-		hintMesh.userData.repaint();
+		paintHint();
 	}
+	// 菜单上点了「怎么操作」:几页提示从头再放一遍
+	function replayHints(){ microHinted = false; moreHinted = false; hintPage = 0; hintLeft = HINT_SECONDS; paintHint(); }
+	// 一行临时说明显示几秒;text 空 = 收起。lazy = 拖动中连着变的数
+	const say = (text, seconds = 3, lazy = false)=>{
+		if(text && flat && flat.landed){ flat.note(text, seconds); return; }      // 看着平面盘:提示板会压住盘下的按钮,写在按钮带上
+		banner.text = text || '';
+		banner.left = text ? seconds : 0;
+		if(lazy && banner.age < BANNER_GAP_S){
+			banner.dirty = true;
+		}else{
+			paintHint();
+		}
+	};
+	const tell = (text, seconds = 8)=>{ say(text, seconds); ctl.tell(text, seconds); };      // 要人知道的:提示板与菜单两处都写
 	const uiOk = !!(panelMesh && handleMesh);
 	if(panelMesh){ panelMesh.visible = false; overlay.add(panelMesh); }
-	if(handleMesh){ overlay.add(handleMesh); }
-	if(hintMesh){ overlay.add(hintMesh); }
-	// 界面简繁切换:画布上的字是画那一刻定下的,切换后重画(与桌面版画字的地方同一条规矩)
-	const offScript = watchChartScript(()=>{
+	if(handleMesh){ handleMesh.visible = poseReady(); overlay.add(handleMesh); }
+	if(hintMesh){ hintMesh.visible = poseReady(); overlay.add(hintMesh); }
+	const repaintAll = ()=>{
 		ctl.dirty.panel = true;
 		ctl.dirty.handle = true;
-		if(hintMesh){ hintMesh.userData.repaint(); }
+		paintHint();
 		if(ins){ ins.relabel(); }
-		if(lens.rim){ lens.rim.userData.repaint(); }
-	});
+		lens.repaint();
+	};
+	// 界面简繁切换:画布上的字是画那一刻定下的,切换后重画(与桌面版画字的地方同一条规矩)
+	const offScript = watchChartScript(repaintAll);
 	// 换语言:面板整板重排、把手 / 提示 / 名牌 / 信息卡按新语言重画;场景名牌由宿主当场重画(窗口逐帧回调沉浸时未必跑)
 	const offLang = onLangChange(()=>{
 		ctl.refresh();
-		ctl.dirty.panel = true;
-		ctl.dirty.handle = true;
-		repaintHint(false);
-		if(ins){ ins.relabel(); }
-		if(lens.rim){ lens.rim.userData.repaint(); }
+		repaintAll();
 		if(typeof target.repaintLabels === 'function'){ try{ target.repaintLabels(); }catch(e){ /* 名牌重画失败:退出后按事件再画 */ } }
 	});
 
 	// 手柄 / 手势射线:three 的 controller 对象随输入源位姿更新,扳机(或捏合)发 selectstart / select
 	const raycaster = new THREE.Raycaster();
-	const onConnected = (ev)=>{ if(ev && ev.target){ ev.target.userData.src = ev.data || null; } };
-	const strumBy = new Map();   // 正捏着扫弦(拨相位线)的手柄 → 上一条拨过的相位线 key
-	const onDisconnected = (ev)=>{ if(ev && ev.target){ ev.target.userData.src = null; ev.target.userData.down = null; strumBy.delete(ev.target); } };
+	const holds = new Map();         // 手柄 → 模块接下的这一捏 { take, lost }
+	// 这一捏完了:交给模块了结;返回松手还要不要当点选(true = 模块已经用掉)
+	const endHold = (c, cancelled)=>{
+		const h = holds.get(c);
+		if(!h){
+			return false;
+		}
+		holds.delete(c);
+		try{ return !!h.take.up(cancelled); }catch(e){ return true; }
+	};
+	const cancelHold = (c)=>{ if(endHold(c, true) && c.userData.down){ c.userData.down.returned = true; } };
+	function cancelHolds(){ [...holds.keys()].forEach(cancelHold); }
+	const onConnected = (ev)=>{ if(ev && ev.target){ ev.target.userData.src = ev.data || null; ev.target.userData.grip = undefined; } };      // 抓起手柄时手指常正压着握把键:头一帧只记着
+	const onDisconnected = (ev)=>{
+		if(ev && ev.target){
+			endHold(ev.target, true);
+			if(ev.target.userData.src){ fist.drop(ev.target.userData.src); palms.drop(ev.target.userData.src); }      // 正抓着天的手换成了手柄:不放开的话往后怎么攥都转不动
+			ev.target.userData.src = null;
+			dropSlide(ev.target);
+			letPanel(ev.target);
+			unpress(ev.target);
+			if(strum){ strum.drop(ev.target); }
+		}
+	};
 	const controllers = [0, 1].map((i)=>{
 		const c = renderer.xr.getController(i);
+		['ray', 'grip', 'press', 'aimed'].forEach((k)=>{ delete c.userData[k]; });      // 留着没拆的渲染器:上一回记的不作数
 		const line = rayLine();
 		c.add(line);
 		overlay.add(c);
 		c.userData.line = line;
 		c.userData.reticle = reticle();
 		overlay.add(c.userData.reticle);
+		c.userData.dot = skyDot();
+		overlay.add(c.userData.dot);
+		c.userData.aimed = [];      // 最近 PRESS_LOOK_S 秒指过谁:[{ t 目标, s 多久以前 }]
 		c.addEventListener('connected', onConnected);
 		c.addEventListener('disconnected', onDisconnected);
 		return c;
 	});
-	const handGroups = [0, 1].map((i)=>(renderer.xr.getHand ? renderer.xr.getHand(i) : null)).filter(Boolean);
+	const fxHands = [0, 1].map((i)=>(renderer.xr.getHand ? renderer.xr.getHand(i) : null));
+	const handGroups = fxHands.filter(Boolean);
 	handGroups.forEach((h)=>overlay.add(h));
 	const dots = threeHands(THREE) || handDots();
 	const fx = handFx(overlay);
-	const fxHands = [0, 1].map((i)=>(renderer.xr.getHand ? renderer.xr.getHand(i) : null));
+	const sideOf = (i)=>{ const src = controllers[i].userData.src; return (src && src.handedness) || (i === 0 ? 'right' : 'left'); };
 
 	// —— 指向与查看:准星 / 名牌 / 信息卡 / 引线 ——
 	let adapter = null;
@@ -861,91 +692,76 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	}catch(e){
 		adapter = null;   // 模块给不出查看接口:沉浸照常,只是不能点星
 	}
-	// 摘在手上的那颗星:信息卡、准星跟着手上的小球走(key = 哪颗,world = 小球此刻的世界坐标)
-	const held = { key: null, world: null };
+	// —— 化成平面盘(见 flat/stage):挂在叠画层里,原来的天空在后头暗着;那一套单独一个分包,头一回用到才取 ——
+	let flat = null;
+	const flatOn = ()=>!!flat && flat.on;
+	if(target.flat && adapter){
+		flat = createFlatDoor({
+			source: target.flat, overlay, renderer, aniso, calm: calmMotion(),
+			head: camV, look: ()=>gazeDir() || flatGaze(), veil: ()=>roomVeil(session), say: (text)=>tell(text, 6),
+			// 开盘以前:手上的星放回去,镜子收起,不再替人转
+			before(){
+				endFace(false); glide.stop(); cancelHolds(); fist.reset(); say('');      // 攥着天的、捏着星还没拽的那只手也放开;还亮着的说明收起(会压住按钮带)
+				controllers.forEach((c)=>{ if(c.userData.src){ pluck.forget(c.userData.src); } if(c.userData.down && c.userData.down.target === 'sky'){ c.userData.down = null; } });
+				if(ins){ ins.unlock(); }
+				zoomLens(1); state.lens = 1;
+				controllers.forEach((c)=>{ const b = c.userData.src ? holding.of(c.userData.src) : null; if(b){ pluck.release(b.target.key); } });
+			},
+			sound: (k)=>sounds.play(k), close: ()=>{ if(ins){ ins.close(); } }, show: (t)=>{ if(ins){ ins.show(t); } }, renew: ()=>{ if(ins){ ins.relabel(); } }, changed: ()=>ctl.refresh(),
+		});
+		adapter = flat.wrap(adapter);
+	}
 	const ins = adapter ? createInspector({
 		...adapter,
-		position: (t)=>(t && held.key && t.key === held.key && held.world ? held.world : (adapter.position ? adapter.position(t) : null)),
+		hands: ()=>hands,
+		// 摘在手上的那颗:准星与卡片跟着手上的小球走
+		position: (t)=>(t && holding.held.key && t.key === holding.held.key && holding.held.world ? holding.held.world : (adapter.position ? adapter.position(t) : null)),
+		// 点空处报「这片天区」只在站在里头时有意义(从外面看是点在球外)
+		...(adapter.emptyPick ? { emptyPick: (ray)=>(viewNow().near ? adapter.emptyPick(ray) : null) } : {}),
 	}) : null;
 	// 选中那颗在天上的真位置(锁定跟随、放大镜对准用):摘在手上时不按手上的小球算(人转天,手上的球不会跟着到位,会一直转)
 	const skySelected = ()=>{
 		const s = ins ? ins.selected : null;
-		if(s && held.key && s.key === held.key){
-			try{
-				return adapter && adapter.position ? adapter.position(s) : null;
-			}catch(e){
-				return null;
-			}
-		}
-		return ins ? ins.selectedPosition() : null;
+		return s ? holding.starAt(s) : null;
 	};
-	// 指向吸附(见 magnet.js):指到星附近就算,稍偏开一点也不丢
-	const magnet = magnetPick((ray, w)=>(adapter ? adapter.pick(ray, w) : null));
-	const holo = { tag: null, card: null, hoverRet: null, selRet: null, leader: null, cardRatio: 1, cardPose: null, selKind: null };
-	if(ins){
-		holo.tag = canvasPlane(TAG_W, TAG_H, TAG_M, (g)=>drawTag(g, ins.tag || {}), aniso);
-		holo.card = canvasPlane(CARD_W, CARD_H, CARD_M, (g)=>{
-			if(ins.layout){ drawCard(g, ins.card, ins.layout, ins.cardHover, ins.pressed); }
-		}, aniso);
-		holo.hoverRet = canvasPlane(RETICLE_PX, RETICLE_PX, { width: 1, height: 1 }, (g)=>drawReticle(g, 'hover'), aniso);
-		holo.selRet = canvasPlane(RETICLE_PX, RETICLE_PX, { width: 1, height: 1 }, (g, kind)=>drawReticle(g, kind || 'selected'), aniso);
-		const lgeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
-		holo.leader = new THREE.Line(lgeo, new THREE.LineBasicMaterial({ color: 0x6ee6ff, transparent: true, opacity: 0.75, depthTest: false }));
-		holo.leader.renderOrder = 9998;
-		[holo.tag, holo.card, holo.hoverRet, holo.selRet, holo.leader].forEach((m)=>{
-			if(m){ m.visible = false; overlay.add(m); }
-		});
-	}
-	// 卡片只显示有内容的那一截:板按比例缩短、贴图只取画布上面那一截(射线落点的 v 换回画布坐标见 cardUv)
-	const fitCard = ()=>{
-		const r = ins && ins.layout ? Math.min(1, Math.max(0.05, ins.layout.height / CARD_H)) : 1;
-		holo.cardRatio = r;
-		const tex = holo.card && holo.card.material && holo.card.material.map;
-		if(tex && tex.repeat && tex.offset){
-			tex.repeat.set(1, r);
-			tex.offset.set(0, 1 - r);
-		}
-	};
-	const cardUv = (uv)=>(uv ? { u: uv.u, v: 1 - (1 - uv.v) * holo.cardRatio } : null);
+	// 指向吸附(见 magnet.js):指到星附近就算,稍偏开一点也不丢。天文馆一挑要比整张星表:每帧瞄准走缓存,按下那一刻照实算
+	const aimCache = sky && adapter ? pickCache((ray, w)=>adapter.pick(ray, w) || null) : null;
+	let aimKey = 0;
+	let aimFresh = true;
+	const magnet = magnetPick((ray, w)=>(!adapter ? null : (aimCache && !aimFresh ? aimCache(ray, aimKey, w) : adapter.pick(ray, w))));
+	const hud = ins ? createHud({ overlay, ins, aniso }) : null;
+	const cardUv = (uv)=>hud.cardUv(uv);
 
-	// —— 放大镜(站在球心时,摇杆前推):渲染到贴图、贴在眼前一片圆镜上 ——
-	const lens = { rt: null, cam: null, disc: null, rim: null, dir: null, shown: 1, ok: !!(THREE.WebGLRenderTarget && typeof renderer.setRenderTarget === 'function' && typeof renderer.getRenderTarget === 'function') };
-	const ensureLens = ()=>{
-		if(lens.rt || !lens.ok){
-			return !!lens.rt;
-		}
-		try{
-			lens.rt = new THREE.WebGLRenderTarget(LENS_RT, LENS_RT);
-			lens.cam = new THREE.PerspectiveCamera(lensFov(1), 1, XR_NEAR, XR_FAR);
-			lens.disc = new THREE.Mesh(new THREE.CircleGeometry(LENS_R, 96), new THREE.MeshBasicMaterial({ map: lens.rt.texture, depthTest: false }));
-			lens.disc.renderOrder = 9990;
-			lens.rim = canvasPlane(LENS_PX, LENS_PX, { width: LENS_R / 0.455, height: LENS_R / 0.455 }, (g)=>drawLensRim(g, state.lens, L('放大镜', 'Magnifier')), aniso);
-			if(lens.rim){ lens.rim.renderOrder = 9991; overlay.add(lens.rim); }
-			overlay.add(lens.disc);
-			lens.disc.visible = false;
-			if(lens.rim){ lens.rim.visible = false; }
-		}catch(e){
-			lens.ok = false;
-			return false;
-		}
-		return true;
-	};
+	// —— 放大镜(站在里头时,摇杆前推) ——
+	const lens = createLens({ renderer, overlay, aniso, near: XR_NEAR, far: XR_FAR });
+	const lensOn = ()=>lens.on && !!viewNow().lens;      // 刚换到外面的那一帧镜片还没收起来:外面那几种站法没有放大镜
+	// 镜心对着哪里:锁着一颗星时镜头跟着它,不是脸朝着的方向 —— 挑、量、摘都按镜子里看见的正中算
+	const lensRay = ()=>{ const at = lockedLensAim(), o = camV(), d = at ? norm(sub(at, o)) : lens.dir; return d ? { origin: o, direction: d } : null; };
+	const throughLens = (widen)=>{ const ray = adapter ? lensRay() : null; return ray ? adapter.pick(ray, widen, { lens: true }) : null; };
+	const lensAim = createLensAim({
+		pick: throughLens,
+		ins,
+		onShow: ()=>sounds.play('select'),
+		every: sky ? LENS_PICK_S : 0,
+	});
 
-	// —— 头显里看得清:粗线 / 淡线托亮 / 小字放大 ——
+	// —— 模块自己的场景:底色与雾、字牌的钩子、粗线、挪开压在点上的名牌(见 sceneCare);粗线 / 淡线托亮 / 小字放大(见 legible3) ——
+	const care = sky ? null : createSceneCare(scene, { every: LEGIBLE_FRAMES, onBackground: paintBack });
 	let legible = null;
 	try{
 		legible = target.legible ? createLegibility(scene, target.legible) : null;
 	}catch(e){
 		legible = null;
 	}
-	// 站在球心时藏起来的东西(球心附近的地球、轴线,站进去会糊在脸上):离开球心 / 退出时放回
+	// 站在球心时藏起来的东西(球心附近的地球、轴线,站进去会糊在脸上):离开球心 / 退出时放回。模块重建后换了新的:清点时再藏
 	const hiddenInside = new Map();
 	const applyInsideHide = (inside)=>{
 		if(inside && typeof target.insideHide === 'function'){
 			let list = [];
 			try{ list = target.insideHide() || []; }catch(e){ list = []; }
+			hiddenInside.forEach((v, o)=>{ if(list.indexOf(o) < 0){ hiddenInside.delete(o); } });
 			list.forEach((o)=>{
-				if(o && !hiddenInside.has(o)){
+				if(o && (!hiddenInside.has(o) || o.visible)){
 					hiddenInside.set(o, o.visible);
 					o.visible = false;
 				}
@@ -955,12 +771,31 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			hiddenInside.clear();
 		}
 	};
+	const careFor = (inside)=>{
+		const lists = care.scan(inside);
+		if(inside){ applyInsideHide(true); }
+		if(!legible){
+			return;
+		}
+		try{
+			scene.updateMatrixWorld();      // 量字有多大要用这一帧的位置(刚进来时场景才缩放过)
+			legible.syncLines(lists.lines);
+			legible.syncWide(lists.fats);
+			legible.syncSprites(headNow(), lists.sprites);
+		}catch(e){
+			legible = null;   // 某个模块的线对不上:放弃加粗,不影响沉浸
+		}
+	};
 
-	const pickTargets = ()=>[
-		handleMesh && handleMesh.visible && gazeNear(gazeDir(), headNow(), handleMesh.position) ? handleMesh : null,   // 没看着「调整」:射线从它跟前穿过也不算
-		panelMesh && panelMesh.visible ? panelMesh : null,
-		holo.card && holo.card.visible ? holo.card : null,
-	].filter(Boolean);
+	const targets = [];
+	const pickTargets = ()=>{
+		targets.length = 0;
+		if(handleMesh && handleMesh.visible && gazeNear(gazeDir(), headNow(), handleMesh.position)){ targets.push(handleMesh); }   // 没看着「菜单」:射线从它跟前穿过也不算
+		if(panelMesh && panelMesh.visible){ targets.push(panelMesh); }
+		if(hud && hud.card && hud.card.visible){ targets.push(hud.card); }
+		if(flat && flat.bar){ targets.push(flat.bar); }
+		return targets;
+	};
 	const pick = (c)=>{
 		if(!uiOk || !c || !c.matrixWorld || c.visible === false){   // 失去追踪的手柄停在旧位姿上,不再悬停 / 点选
 			return null;
@@ -973,23 +808,53 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			raycaster.setFromXRController(c);
 		}
 		const hits = raycaster.intersectObjects(pickTargets(), false) || [];
-		const h = hits.find((x)=>x.object !== panelMesh || !x.uv || onPanelBody(ctl.layout, x.uv.y));
+		// 信息卡压在「菜单」前头画(见 hud.js),点也先算点在卡上
+		const onCard = ins && hud && hud.card ? hits.find((x)=>x.object === hud.card && x.uv && hud.onBody({ u: x.uv.x, v: x.uv.y })) : null;
+		const first = hits.find((x)=>x.object !== panelMesh || !x.uv || onPanelBody(ctl.layout, x.uv.y, x.uv.x));
+		const h = onCard && first && first.object === handleMesh ? onCard : first;
 		if(!h){
 			return null;
 		}
-		const which = h.object === panelMesh ? 'panel' : (h.object === holo.card ? 'card' : 'handle');
-		return { target: which, uv: h.uv ? { u: h.uv.x, v: h.uv.y } : null, distance: h.distance, point: h.point || null };
+		const which = h.object.userData.flat ? 'flat' : h.object === panelMesh ? 'panel' : (hud && h.object === hud.card ? 'card' : 'handle');
+		const uv = h.uv ? { u: h.uv.x, v: h.uv.y } : null;
+		if(which === 'card' && !(ins && uv && hud.onBody(uv))){
+			return null;   // 落在卡片透明的下半截:不算点在卡上(穿过去照样指星)
+		}
+		return { target: which, uv, distance: h.distance, point: h.point || null };
 	};
 	// 这只手柄的射线(世界坐标;pick 之后 raycaster 里就是它)
 	const rayOf = ()=>{
 		const r = raycaster.ray;
 		return r && r.origin && r.direction ? { origin: v3(r.origin.x, r.origin.y, r.origin.z), direction: v3(r.direction.x, r.direction.y, r.direction.z) } : null;
 	};
+	// 这只手柄此刻的射线;跟丢了(不显示)返回 null —— 不拿上一只手柄留在拾取器里的射线顶替
+	const rayFor = (c)=>{
+		if(!c || c.visible === false || !c.matrixWorld){
+			return null;
+		}
+		if(typeof c.updateWorldMatrix === 'function'){ c.updateWorldMatrix(true, false); }
+		if(typeof raycaster.setFromXRController === 'function'){ raycaster.setFromXRController(c); }
+		return rayOf();
+	};
+	// 这个输入源此刻「捏着的那一点」(世界坐标):手 = 拇指尖与食指尖中间,手柄 = 射线起点往前 8 厘米
+	const slotOf = (src)=>(src ? controllers.findIndex((c)=>c.userData.src === src) : -1);
+	const pinchPoint = (src)=>{
+		const i = slotOf(src);
+		if(i < 0){
+			return null;
+		}
+		if(src.hand){
+			return fx.pinchPoint(fxHands[i]);
+		}
+		const r = rayFor(controllers[i]);
+		return r ? add(r.origin, vscale(norm(r.direction), 0.08)) : null;
+	};
 	// 射线没落在板上时,它指着哪颗星(模块按自己的对象拾取)
 	// 定信息卡放哪边用的射线起点:只在扣扳机 / 按握把那一刻按做这个动作的手记下,不随每帧瞄准改写
 	let lastAimOrigin = null;
 	let aimOrigin = null;      // 这一帧指着星的那只手的射线起点(握把选中时用)
-	const aimAt = (c)=>{
+	const takeSide = (o)=>{ if(o){ lastAimOrigin = o; if(hud){ hud.reside(); } } };   // 信息卡按这只手重新判边
+	const aimAt = (c, i, fresh = false)=>{
 		if(!ins || !c || !c.matrixWorld || c.visible === false){
 			return null;
 		}
@@ -998,138 +863,400 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		if(!ray){
 			return null;
 		}
+		aimKey = i;
+		aimFresh = fresh;
 		try{
-			return magnet(ray, controllers.indexOf(c), !!(c.userData.src && c.userData.src.hand));
+			return magnet(ray, i, !!(c.userData.src && c.userData.src.hand));
 		}catch(e){
 			return null;
 		}
 	};
+	// 按下那一刻指着谁。捏合时手会带一下,射线常在捏上的那一瞬滑开,而且往哪边滑没准:看最近这一小段里指着哪颗最久
+	// (越近越算数;最后几十毫秒已经带歪了,只算三成);它离射线太远就不算,免得把早先扫过的星摘下来
+	const settled = (list, now)=>{
+		if(!now){ return !list.length || list[0].s >= PRESS_EMPTY_S; }
+		let k = 0;
+		while(k < list.length && list[k].t.key === now.key){ k += 1; }
+		return k > 0 && list[k - 1].s >= PRESS_JERK_S + 0.015;
+	};
+	const aimPress = (c, i, src)=>{
+		const now = aimAt(c, i, true), ray = c.userData.ray, votes = new Map();
+		if(!src || !ray){ return now; }
+		c.userData.aimed.forEach((x, k, all)=>{ const v = votes.get(x.t.key) || { t: x.t, w: 0 }; v.t = x.t; v.w += (x.s < PRESS_JERK_S ? 0.3 : 1 - 0.7 * x.s / PRESS_LOOK_S) * Math.min(0.03, (k + 1 < all.length ? all[k + 1].s : PRESS_LOOK_S) - x.s); votes.set(x.t.key, v); });
+		let best = null;
+		votes.forEach((v)=>{ if(!best || v.w > best.w){ best = v; } });
+		// 手快的人移过去停不到一两百毫秒就捏:在带歪以前已经指着眼前这颗(或已经移到空处)了,就是它
+		if(settled(c.userData.aimed, now)){ return now; }
+		if(!best || best.w < PRESS_STEADY_S || (now && (now.key === best.t.key || (votes.get(now.key) || { w: 0 }).w * 1.5 > best.w))){ return now; }
+		const at = holding.starAt(best.t);
+		return at && dot(norm(sub(at, ray.origin)), norm(ray.direction)) > (src.hand ? PRESS_SLIP_HAND : PRESS_SLIP) ? best.t : now;
+	};
 	// 落在按钮(或把手)上,而不只是面板的空白处
-	const onButton = (hit)=>!!(hit && (hit.target === 'handle' || (ctl.layout && hit.uv && hitPanel(ctl.layout, hit.uv.u, hit.uv.v))));
-	// 按下那一刻记住指着什么,松开时按它点(手势一捏、扳机一扣时射线常会往下一滑,滑到别的按钮上)
-	const onSelectStart = (ev)=>{
-		const c = ev && ev.target;
-		if(c){
-			const hit0 = pick(c);
-			const hit = hit0 && hit0.target === 'card' && !(ins && onCardBody(ins.layout, cardUv(hit0.uv).v)) ? null : hit0;
-			// 没落在板上:记下按下这一刻指着的星(与射线),松手时按它点。
-			// 放大镜开着:手不点星 —— 这一捏对的是镜心选中的那颗(往怀里拉照样摘),松手不当点选
-			const inLens = lensOn();
-			let down = hit || { target: 'sky', obj: ins ? (inLens ? lensAim.target : aimAt(c)) : null, ray: c.userData.ray || null, lens: inLens };
-			const src = c.userData.src;
-			if(!hit && src && pluck.holding(src)){
-				pluck.begin(src, null);   // 这只手拿着星:这一捏是把它放回去
-				down.returned = true;
-			}else if(!hit && src){
-				// 没指着星、指着一条相位线:拨响它(这一捏不点星);指着星:往怀里一拉就摘下来
-				if(!down.obj && !inLens && strumDown(c, src, down.ray)){
-					down.strum = true;   // 仍算按在天空里:照常参加两手缩放(扫弦随之停),松手不当点选
-				}else{
-					pluck.begin(src, down.obj);
-				}
+	const onButton = (hit)=>!!(hit && (hit.target === 'handle' || hit.target === 'flat' || (ctl.layout && hit.uv && hitPanel(ctl.layout, hit.uv.u, hit.uv.v))));
+	const uiHands = new Set();   // 这一帧射线指在面板 / 卡片 / 把手的按钮上的输入源(拿着星时伸手去点按钮,不当往外抛)
+
+	// 空手的动作(双手拉开 / 合拢缩放):只认按在天空里的那一捏,按在面板上的照旧是点按钮
+	const palms = createPalmGuard();      // 掌心朝着脸的手让给系统
+	// 眼睛取此刻真的位置(headNow 低于半米时给的是开场的头位:躺在地上看天,掌心朝哪就算错了)
+	const lookPalm = (i)=>{
+		const { src } = controllers[i].userData, j = src && src.hand && fxHands[i] && fxHands[i].joints;
+		return !!j && palms.look(src, (n)=>(j[n] && j[n].visible !== false ? j[n].position : null), src.handedness, eyeMid() || head, performance.now());
+	};
+	const gestures = createHandGestures({
+		session, yields: (src)=>palms.facing(src),
+		onSky: (src)=>controllers.some((c)=>c.userData.src === src && c.userData.down && c.userData.down.target === 'sky'),
+	});
+	// —— 把星星摘下来(见 three/holding) ——
+	const holding = createHolding({
+		session, overlay, adapter, ins, fx, slotOf, pinchPoint, head: headNow, renderer,
+		busy: (src)=>gestures.zooming(src),
+		onUi: (src)=>uiHands.has(src),
+		onPluck(src, t, at){
+			endHold(controllers[slotOf(src)], true);      // 这一捏成了摘星:模块那边候着的(拖太阳)作罢
+			gestures.claim(src, true, true);
+			if(ins){
+				takeSide(at);
+				ins.show(t);
 			}
-			c.userData.down = down;
-			activeHand = c;
-			if(src && src.hand){
-				// 空手没有震动:捏下去亮一下、响一声
-				const i = controllers.indexOf(c);
-				fx.flash(i, renderer.xr.getHand ? renderer.xr.getHand(i) : null);
-				sounds.play('pinch');
-			}
-			if(!hit && c.userData.ray){ lastAimOrigin = c.userData.ray.origin; holo.sideKey = null; }   // 卡片按扣扳机的这只手重新判边
+			tuckPanel(src);
+			sounds.play('grab');
+			pulse(src, 0.5, 30);
+		},
+		onDrop: ()=>sounds.play('drop'),
+	});
+	// 拿起星时开着的「菜单」先收起来(它正好挡在手与卡片的地方),都放回去了再摆回原处;这中间人自己开关过就不管了
+	let tucked = null;
+	const tuckPanel = (src)=>{
+		if(!ctl.open || !panelMesh || ctl.sliding || drag.on){ return; }
+		const p = panelMesh.position, q = panelMesh.quaternion;
+		tucked = { p: v3(p.x, p.y, p.z), q: { x: q.x, y: q.y, z: q.z, w: q.w } };
+		controllers.forEach((c)=>{ const d = c.userData.down; if(d && c.userData.src !== src && (d.target === 'panel' || d.target === 'handle')){ c.userData.down = null; } });
+		ctl.setOpen(false);
+		syncPanel();
+	};
+	const untuckPanel = ()=>{
+		if(!tucked || holding.any){ return; }
+		const was = tucked, g = gazeDir(), h = headNow(), d = was.p ? sub(was.p, h) : null;
+		tucked = null;
+		if(ctl.open){ return; }
+		setPanelOpen(true, true);      // 还是原来那一页,不管星在手上拿了多久
+		if(d && g && Math.cos(Math.atan2(g.x, -g.z) - Math.atan2(d.x, -d.z)) > 0.5 && vlen(d) < 2){      // 人没转开也没走开:摆回原处;不然摆在眼前
+			panelMesh.position.set(was.p.x, was.p.y, was.p.z);
+			panelMesh.quaternion.set(was.q.x, was.q.y, was.q.z, was.q.w);
+			if(panelMesh.updateMatrixWorld){ panelMesh.updateMatrixWorld(); }
 		}
 	};
-	const onSelect = (ev)=>{
+	const { pluck, held } = holding;
+	const strum = stringsOf ? createStrum({
+		session, overlay, read: stringsOf, sounds, head: headNow, rayFor,
+		eyePixels: ()=>[eyes.width, eyes.height],
+		zooming: (src)=>gestures.zooming(src),
+	}) : null;
+
+	// 天空里按下,没落在板上。谁先要:模块的描星宿 / 量角(claim)→ 手里拿着星就是放回去 → 拨相位线 → 摘星(与模块的拖太阳一起候着,看手往哪边走)
+	const skyDown = (c, i, src)=>{
+		// 放大镜开着:手不点星 —— 这一捏对的是镜心选中的那颗(往怀里拉照样摘),松手不当点选
+		const inLens = lensOn();
+		const down = { target: 'sky', obj: ins ? (inLens ? lensAim.target : aimPress(c, i, src)) : null, ray: (inLens ? rayFor(c) : c.userData.ray) || null, lens: inLens };      // 放大镜开着时不逐帧瞄,记着的那条是开镜子以前的
+		if(!src){
+			return down;
+		}
+		if(flatOn()){      // 面前是平面盘:只点盘上的星(与两手拉开);正演着就直接到头
+			down.flat = true;
+			pluck.anew(src);
+			if(flat.skip()){ down.returned = true; }
+			return down;
+		}
+		let take = null;
+		if(typeof target.skyDown === 'function'){
+			const seen = c.visible !== false;
+			take = hook('skyDown', { i, src, ray: seen ? down.ray || rayFor(c) : null, obj: down.obj, hand: !!src.hand, lens: inLens, late: false, holding: pluck.holding(src), point: seen ? pinchPoint(src) : null }) || null;
+		}
+		if(take && take.claim){
+			holds.set(c, { take, lost: 0 });
+			down.returned = true;
+			return down;
+		}
+		if(pluck.holding(src)){
+			pluck.begin(src, null);
+			down.returned = true;
+			if(take){ holds.set(c, { take, lost: 0 }); endHold(c, true); }
+			return down;
+		}
+		if(!down.obj && !inLens && strum && strum.down(c, down.ray)){
+			down.strum = true;   // 仍算按在天空里:照常参加两手缩放(扫弦随之停),松手不当点选
+		}else{
+			pluck.begin(src, down.obj, down.ray && !inLens ? norm(down.ray.direction) : null);
+		}
+		if(take){ holds.set(c, { take, lost: 0 }); down.take = take; }
+		return down;
+	};
+	// 按下那一刻指着什么就办什么(手势一捏、扳机一扣时射线常会往下一滑,滑到别的按钮上)
+	const folded = {};
+	const folding = (i)=>{ const j = fxHands[i] && fxHands[i].joints, k = j ? curl((n)=>(j[n] && j[n].visible !== false ? j[n].position : null), folded) : null; return !!k && k.shut >= 2; };
+	const pressBoard = (c, hit, src)=>{
+		if(hit.target === 'handle' || hit.target === 'flat' || (hit.target === 'panel' && ctl.pressDown(hit.uv)) || hit.target === 'card'){ sounds.play('tick'); }else if(src && src.hand){ sounds.play('pinch'); }
+		c.userData.down = { target: 'done' };
+		const from = hit.target === 'panel' ? rayOf() : null;
+		if(from){ lastAimOrigin = from.origin; }      // 从菜单里点出来的星:它的卡片也背着这只手放
+		tapBoard(hit, src);
+	};
+	const onSelectStart = (ev)=>{
 		const c = ev && ev.target;
 		if(!c){
 			return;
 		}
-		const hit = c.userData.down || null;
+		const i = controllers.indexOf(c);
+		const src = c.userData.src;
+		endHold(c, true);      // 上一捏没收到松手
+		dropSlide(c);
 		c.userData.down = null;
-		if(!hit){
+		if(src && src.hand && (lookPalm(i) || palms.fresh(src))){ gestures.claim(src, true, true); return; }      // 掌心朝着脸:系统菜单的手势。照捏下这一刻的手看,不等下一帧
+		if(src && src.hand && fist.closed(src)){ return; }      // 攥着拳转天:头显常把攥拳也报成捏合
+		if(controllers.some((x)=>slideOf(x))){ return; }      // 另一只手正拖着杆 / 曲线:两只手都拨同一个时刻会来回跳,只认先捏的那只
+		const hit = pastCard(c, i, pick(c));
+		c.userData.down = hit || skyDown(c, i, src);
+		// 捏在拖杆 / 高度曲线上:从这一刻起逐帧跟着手,松手定下
+		const to = hit && hit.target === 'panel' ? ctl : (hit && hit.target === 'card' ? ins : null);
+		if(to && to.slideStart(to === ins ? cardUv(hit.uv) : hit.uv, cancelHolds)){ c.userData.down = { target: 'slide', to, which: hit.target }; }      // 另一只手正捏着太阳 / 月亮:那一捏作废
+		activeHand = c;
+		if(src && src.hand){ fx.flash(i, fxHands[i]); }      // 空手没有震动:捏下去亮一下、响一声
+		if(hit && hit.target === 'panel' && c.userData.down.target !== 'slide' && grabPanel(c, hit, 'select')){ return; }
+		// 捏下就办,不等松手:空手松手要等指尖分开、再过一道防抖,真人手上从捏下到办事中位 270 毫秒。
+		// 松手也从来不管射线滑没滑开(按下时指的说了算),所以早办晚办是同一件事
+		const at = c.userData.down;
+		if(hit && at.target !== 'slide'){
+			// 另外三根手指已经收拢:多半是在攥拳,拇指先碰着了食指。等松手再办;这中间认出是拳,就作废(见 stepTurns)
+			if(src && src.hand && folding(i)){ c.userData.down = { target: 'late', hit }; return; }
+			pressBoard(c, hit, src);
 			return;
 		}
-		if(hit.strum || hit.returned || hit.lens){
-			return;   // 拨相位线的那一捏 / 放回星的那一捏 / 放大镜开着(手不点星)
+		if(src && src.hand){ sounds.play('pinch'); }
+		if(!hit && c.userData.ray){ takeSide(c.userData.ray.origin); }
+		// 点星也是捏下就办。空手先等 PRESS_SOON_S:可能是两只手一起捏住要缩放、或者正在攥拳
+		if(at.target === 'sky' && at.obj && ins && src && !at.strum && !at.returned && !at.lens && (!at.take || at.take.click)){
+			// 连捏两下的第二下、锁着一颗时点别的、正量着角度:办了不好收回,等松手看清没在拽、没在缩放再办
+			at.twice = ins.twice(at.obj);
+			if(at.twice || (src.hand && (ins.locked || !!(ins.tag && ins.tag.marks)))){ return; }
+			if(src.hand){ at.soon = PRESS_SOON_S; }else{ tapStar(c, at); }
 		}
-		if(hit.target === 'sky'){
-			if(!ins || gestures.suppressed(c.userData.src) || pluck.suppressed(c.userData.src)){   // 这一捏挪远了 / 在缩放 / 摘了星,不是点星
-				return;
-			}
-			const did = ins.trigger(hit.obj, hit.ray);
-			if(did === 'select' || did === 'same' || did === 'close'){ pulse(c.userData.src, 0.3, 20); }
-			if(did === 'lock' || did === 'unlock'){ pulse(c.userData.src, 0.6, 40); }
-			if(did === 'select'){ sounds.play('select'); }
-			if(did === 'lock' || did === 'unlock'){ sounds.play('toggle'); }
-			return;
-		}
+	};
+	const tapStar = (c, down)=>{
+		const { src } = c.userData, was = ins.selected, lock = ins.locked;
+		down.soon = null; down.fired = true;
+		if(pluck.suppressed(src)){ return; }
+		const did = ins.trigger(down.obj, down.ray, !!down.twice);
+		if(did === 'select'){ down.at = ctx.now; c.userData.lately = down; down.undo = ()=>{ if(was){ ins.show(was); if(lock && !ins.locked){ ins.toggleLock(); } }else{ ins.close(); } }; }
+		if(did === 'select' || did === 'same' || did === 'close'){ pulse(src, 0.3, 20); }
+		if(did === 'lock' || did === 'unlock'){ pulse(src, 0.6, 40); }
+		if(did === 'select'){ sounds.play('select'); }
+		if(did === 'lock' || did === 'unlock'){ sounds.play('toggle'); }
+	};
+	// 捏着没松的:等够了就点;点完才看出是要缩放、要拖太阳,就把刚打开的卡片收回去
+	const stepPresses = (dt)=>controllers.forEach((c)=>{
+		const { src, down } = c.userData;
+		if(!down || down.target !== 'sky' || !src){ return; }
+		const other = gestures.zooming(src) || !!(down.take && down.take.live);
+		if(down.soon !== null && down.soon !== undefined){
+			if(other || fist.closed(src)){ down.soon = null; down.returned = true; return; }
+			down.soon -= dt;
+			if(down.soon <= 0){ tapStar(c, down); }
+		}else if(other && down.undo){ down.undo(); down.undo = null; }
+	});
+	// 点在板上:信息卡 / 把手 / 菜单
+	const tapBoard = (hit, src)=>{
+		if(hit.target === 'flat'){ if(flat.press(hit.uv)){ pulse(src, 0.45, 28); } return; }
 		if(hit.target === 'card'){
 			const sel = ins ? ins.selected : null;
 			const id = ins ? ins.cardClick(cardUv(hit.uv)) : null;
 			if(id){
-				pulse(c.userData.src, 0.45, 28);
+				pulse(src, 0.45, 28);
 			}
 			if(id === 'card:return' && sel){
 				pluck.release(sel.key);   // 「放回天上」
 			}
 			return;
 		}
+		if(hit.target === 'handle'){ pulse(src, 0.45, 28); bring(); return; }
 		const wasOpen = ctl.open;
 		const id = ctl.click(hit.target, hit.uv);
+		if(ctl.open !== wasOpen){ tucked = null; }
 		if(id){
-			pulse(c.userData.src, 0.45, 28);   // 点中:明显一点的震动
+			pulse(src, 0.45, 28);   // 点中:明显一点的震动
 		}
 		if(ctl.open !== wasOpen){
-			forgetDowns();   // 开合变了:另一只手按下时记的命中(指着把手或旧的板)作废,不然它一松手又把板开合一次
+			forgetDowns();   // 开合变了:另一只手按着的(拖杆……)作废
 		}
 		syncPanel();   // 点把手 / 「收起」改了开合:板的显隐与摆位跟上
+	};
+	const onSelect = (ev)=>{
+		const c = ev && ev.target;
+		if(!c){
+			return;
+		}
+		letPanel(c, 'select');
+		const used = endHold(c, false);
+		const hit = c.userData.down || null;
+		c.userData.down = null;
+		if(!hit || used){
+			return;
+		}
+		const src = c.userData.src;
+		if(hit.target === 'slide'){
+			hit.to.slideEnd();
+			pulse(src, 0.45, 28);
+			return;
+		}
+		if(hit.target === 'late'){ if(hit.hit.target !== 'panel' || ctl.open){ activeHand = c; pressBoard(c, hit.hit, src); c.userData.down = null; } return; }
+		// 板上的、点着星的,捏下那一刻已经办了;拨相位线的那一捏 / 放回星的那一捏 / 放大镜开着(手不点星)松手也没有事
+		if(hit.target !== 'sky' || hit.fired || hit.strum || hit.returned || hit.lens){ return; }
+		// 剩下的是点空处(收起卡片、报这片天区)与一碰就松的:这一捏挪远了 / 在缩放 / 摘了星,不是点星
+		if(!ins || gestures.suppressed(src) || pluck.suppressed(src) || pluck.going(src)){ return; }
+		tapStar(c, hit);
 	};
 	// 松手但没成「点选」(被系统打断、追踪丢失):按下时记的命中作废(规范里 select 先于 selectend,正常点选不受影响)
 	const onSelectEnd = (ev)=>{
 		if(ev && ev.target){
-			ev.target.userData.down = null;
-			strumBy.delete(ev.target);
+			endHold(ev.target, true);
+			dropSlide(ev.target);
+			letPanel(ev.target, 'select');
+			unpress(ev.target);
+			if(strum){ strum.drop(ev.target); }
 		}
 	};
-	const forgetDowns = ()=>controllers.forEach((c)=>{ c.userData.down = null; });
+	const unpress = (c)=>{ c.userData.down = null; };
+	const forgetDowns = ()=>{ dropPanel(true); controllers.forEach((c)=>{ dropSlide(c); unpress(c); }); };
+	const slideOf = (c)=>{ const d = c.userData.down; return d && d.target === 'slide' ? d : null; };
+	const dropSlide = (c)=>{ const d = slideOf(c); if(d){ d.to.slideEnd(true); } };
+	const stepSlides = ()=>controllers.forEach((c)=>{
+		const d = slideOf(c);
+		if(!d){ return; }
+		const h = pick(c);      // 射线出了板:停在最后那一处
+		if(h && h.target === d.which && h.uv){ d.to.slideMove(d.to === ins ? cardUv(h.uv) : h.uv); }
+	});
 	let activeHand = null;   // 最近按过扳机的那只手:两只手都指着星时,它指的说了算
 	controllers.forEach((c)=>{
 		c.addEventListener('selectstart', onSelectStart);
 		c.addEventListener('select', onSelect);
 		c.addEventListener('selectend', onSelectEnd);
 	});
+	const stepHolds = (dt)=>{
+		if(!holds.size){
+			return;
+		}
+		holds.forEach((h, c)=>{
+			const ray = rayFor(c);
+			h.lost = ray ? 0 : h.lost + 1;
+			if(h.lost > HOLD_LOST_FRAMES){
+				cancelHold(c);
+				return;
+			}
+			try{ h.take.move(ray, dt, ray ? pinchPoint(c.userData.src) : null); }catch(e){ cancelHold(c); }
+		});
+	};
 
+	// —— 抓着板挪(见 panelDrag.js):捏住 / 扣住空白处,或用握把键、拳头抓住板上随便哪一处 ——
+	const drag = createPanelDrag();
+	let dragBy = null;           // { c 哪只手, how 'select' | 'grip' | 'fist' }
+	// 攥着拳的那只手:肩膀 → 手掌;手没了 = null
+	const fistRay = (c)=>{
+		const { src } = c.userData, hand = fxHands[controllers.indexOf(c)], j = hand && hand.joints, w = j && j.wrist, k = j && j['middle-finger-phalanx-proximal'], y = yawOfHead();
+		return src && w && k && w.visible !== false && k.visible !== false ? armRay(camV(), v3(Math.cos(y), 0, -Math.sin(y)), vscale(add(w.position, k.position), 0.5), src.handedness === 'left' ? -1 : 1) : null;
+	};
+	const dragRay = (c, how)=>(how === 'fist' ? fistRay(c) : rayFor(c));
+	let landing = null;          // 松手以后还差的那一点(位置、朝向)慢慢归位:{ p, left 还有几秒 }
+	const setPanelAt = (p)=>{
+		landing = null;
+		const h = headNow();
+		panelMesh.position.set(p.x, p.y, p.z);
+		panelMesh.lookAt(h.x, h.y, h.z);
+		if(panelMesh.updateMatrixWorld){ panelMesh.updateMatrixWorld(); }      // 射线检测读的是世界矩阵:挪过当拍就更新
+	};
+	// 挪着的时候:位置照给的,朝向慢慢转正 —— 打开以后人挪过身子的,一抓不会整块板猛地一拧
+	const easePanel = (p, dt)=>{
+		const was = panelMesh.quaternion.clone(), keep = landing;
+		setPanelAt(p); landing = keep;
+		panelMesh.quaternion.copy(was.slerp(panelMesh.quaternion, 1 - Math.exp(-dt / 0.08)));
+		if(panelMesh.updateMatrixWorld){ panelMesh.updateMatrixWorld(); }
+	};
+	const land = (p)=>{ landing = { p, left: LAND_S }; };
+	function grabPanel(c, hit, how){
+		if(drag.on || ctl.sliding || !ctl.open || !hit || !hit.point || (how === 'select' && !ctl.blank(hit.uv))){ return false; }
+		const ray = dragRay(c, how), p = panelMesh.position;
+		if(!ray){ return false; }
+		drag.begin(ray, camV(), v3(p.x, p.y, p.z), how === 'fist' ? null : v3(hit.point.x, hit.point.y, hit.point.z), how === 'grip' || !c.userData.src.hand ? undefined : (how === 'fist' ? SLOP_FIST : SLOP_PINCH));
+		landing = null;
+		dragBy = { c, how };
+		c.userData.down = { target: 'drag' };
+		ctl.grab(true);
+		sounds.play('tick');
+		pulse(c.userData.src, 0.3, 18);
+		return true;
+	}
+	function dropPanel(cancelled){
+		if(!drag.on){ return; }
+		const { c, how } = dragBy, end = drag.end();
+		dragBy = null;
+		if(c.userData.down && c.userData.down.target === 'drag'){ c.userData.down = null; }
+		ctl.grab(false);
+		if(!end.moved){ return; }
+		// 往回找补那一点只给空手捏的:手指一松射线才会跳
+		const at = panelMesh.position, p = !cancelled && how === 'select' && c.userData.src && c.userData.src.hand ? end.p : v3(at.x, at.y, at.z);
+		stay = stayOf(camV(), yawOfHead(), p);      // 另一只手点「收起」关掉的也记着
+		if(!ctl.open){ return; }
+		land(p);
+		pulse(c.userData.src, 0.2, 14);
+	}
+	// 这只手松开了(how 不给 = 手没了)
+	function letPanel(c, how = null){ if(dragBy && dragBy.c === c && (!how || dragBy.how === how)){ dropPanel(false); } }
+	const stepDrag = (dt)=>{
+		if(!drag.on){
+			if(!landing || !(dt > 0)){ return; }
+			landing.left -= dt;
+			if(landing.left <= 0){ setPanelAt(landing.p); return; }
+			const a = panelMesh.position; easePanel(add(v3(a.x, a.y, a.z), vscale(sub(landing.p, a), 1 - Math.exp(-dt / 0.05))), dt);
+			return;
+		}
+		if(dragBy.how === 'fist' && !fist.closed(dragBy.c.userData.src)){ letPanel(dragBy.c); return; }      // 松开了拳头
+		const p = drag.step(dragRay(dragBy.c, dragBy.how), camV(), dt);
+		if(drag.moving){ easePanel(p, dt); }
+	};
+
+	// —— 把手与面板摆在哪 ——
+	const orreryOpen = ()=>flatOn() || (typeof target.orreryOpen === 'function' && !!hook('orreryOpen'));
 	let handleYaw = 0;
+	let handleSide = 0;          // 正往信息卡哪边让着
 	const placeHandle = (force)=>{
 		if(!handleMesh){
 			return;
 		}
 		// 把手跟着朝向慢慢转:转身超过 50° 才挪过去,平时不动、不晃
 		const yaw = yawOfHead();
-		let d = yaw - handleYaw;
-		d = Math.atan2(Math.sin(d), Math.cos(d));
-		if(force || Math.abs(d) > 0.87){
+		if(force || Math.abs(wrapPi(yaw - handleYaw)) > 0.87){
 			handleYaw = yaw;
 		}
 		const h = headNow();
-		const p = panelPose(h, handleYaw, HANDLE_POSE);
+		// 手上那颗的信息卡正好停在这儿:往旁边让一让,不然没有手柄的人找不回「菜单」
+		const at = orreryOpen() ? ORRERY_HANDLE : HANDLE_POSE, card = hud && hud.card && hud.card.visible ? hud.card : null;
+		const clear = hintClear(h, handleYaw, { ...at, width: HANDLE_M.width, height: HANDLE_M.height }, card ? { center: card.position, width: CARD_M.width * card.scale.x, height: CARD_M.height * card.scale.y } : null, handleSide);
+		handleSide = clear.side;
+		const p = panelPose(h, clear.yaw, at);
 		handleMesh.position.set(p.x, p.y, p.z);
 		handleMesh.lookAt(h.x, h.y, h.z);
 		// 射线检测读的是世界矩阵,渲染时才会更新:挪过位置当拍就更新,免得这一帧还按旧位置命中
 		if(handleMesh.updateMatrixWorld){ handleMesh.updateMatrixWorld(); }
 	};
+	const panelHome = ()=>(stay ? stayAt(camV(), yawOfHead(), stay) : panelPose(headNow(), yawOfHead(), PANEL_POSE));
 	const placePanel = ()=>{
 		if(!panelMesh){
 			return;
 		}
-		const h = headNow();
-		const p = panelPose(h, yawOfHead(), PANEL_POSE);
-		panelMesh.position.set(p.x, p.y, p.z);
-		panelMesh.lookAt(h.x, h.y, h.z);
-		if(panelMesh.updateMatrixWorld){ panelMesh.updateMatrixWorld(); }
+		dropPanel(true);
+		setPanelAt(panelHome());
 	};
 	let hintLeft = HINT_SECONDS;
-	// 板的显隐跟控制器的开合走;刚打开时摆到当前朝向正前方、视线下方;打开时把手与提示藏起来(面板里有「收起」)
+	let away = false, awayFor = 0;      // 板开着却不在眼前(见 stepAway):走开多久了
+	// 板的显隐跟控制器的开合走;刚打开时摆到当前朝向正前方、视线下方;打开时把手与提示藏起来(面板里有「收起」),板落到身后了把手才又出来
 	function syncPanel(){
 		if(panelMesh){
 			if(ctl.open && !panelMesh.visible){
@@ -1138,24 +1265,72 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 			}
 			panelMesh.visible = ctl.open;
 		}
+		if(!ctl.open){ away = false; awayFor = 0; dropPanel(true); }
 		if(handleMesh){
-			handleMesh.visible = !ctl.open;
+			handleMesh.visible = (!ctl.open || awayFor > AWAY_SHOW_S) && poseReady();
 		}
 	}
-	const setPanelOpen = (v)=>{
-		ctl.setOpen(v);
+	// 板开着、人却转开了或走开了:板不自己动,眼前露出「菜单」把手,点它(或按 B / Y、拇指点两下)把板挪回眼前。只看水平朝向 —— 抬头看星不算走开
+	const stepAway = (dt)=>{
+		if(!ctl.open || !panelMesh || drag.on){ return; }
+		const d = sub(panelMesh.position, headNow()), turn = Math.abs(wrapPi(yawOfHead() - yawOfForward(d.x, d.z))), far = vlen(d), was = awayFor > AWAY_SHOW_S;
+		const give = stay ? Math.max(0, stay.dist - PANEL_FAR) : 0;      // 人自己把板推远了:不算走开
+		away = away ? turn > BACK_TURN || far > BACK_FAR + give : turn > AWAY_TURN || far > AWAY_FAR + give;
+		awayFor = away ? awayFor + dt : 0;
+		if((awayFor > AWAY_SHOW_S) !== was){ if(!was){ placeHandle(true); } syncPanel(); }
+	};
+	const setPanelOpen = (v, keep = false)=>{
+		tucked = null;
+		ctl.setOpen(v, keep);
 		syncPanel();
 	};
+	// 叫到眼前:没开就打开,开着就把板挪过来
+	const bring = ()=>{
+		forgetDowns();
+		if(!ctl.open){ setPanelOpen(true); return; }
+		tucked = null; away = false; awayFor = 0;
+		placePanel();
+		syncPanel();
+	};
+	// B / Y 与拇指点两下:不在眼前就叫过来,在眼前就收起
+	const summon = ()=>{ if(ctl.open && !away){ forgetDowns(); setPanelOpen(false); }else{ bring(); } };
 
-	// 捧在面前:球心在切换那一刻的正前方;放大后往外推,球面离脸始终留 ORB_CLEARANCE
+	// 捧在面前:球心在切换那一刻的正前方;放大后往外推,球面离脸始终留一截
 	const orbCentre = ()=>{
-		const a = state.orbHead || head;
-		const d = Math.max(ORB_DIST, VIEWS[VIEW_ORB].radiusM * state.userScale + ORB_CLEARANCE);
-		return v3(a.x - Math.sin(state.orbYaw) * d, a.y - ORB_DROP, a.z - Math.cos(state.orbYaw) * d);
+		const v = viewNow();
+		return ballAt(state.orbHead || head, state.orbYaw, Math.max(v.dist, v.radiusM * state.userScale + v.clear), v.drop);
+	};
+	const ballCentre = ()=>(state.ball ? v3(state.ball.x, state.ball.y, state.ball.z) : orbCentre());
+	const ballRadius = ()=>(state.ball ? state.ball.r : viewNow().radiusM * state.userScale);
+	const pose = { view: state.view, mode: '', yaw: 0, q: state.q, origin: state.origin, head: v3(), ball: null };
+	const placeSky = ()=>{
+		const h = headNow();
+		const yaw = headingOf(state.q);
+		const turned = wrapPi(yaw - state.yaw);
+		if(turned){
+			pivotOrigin(state.origin, h, turned);
+			state.yaw = yaw;
+		}
+		pose.view = state.view;
+		pose.mode = viewNow().mode;
+		pose.yaw = yaw;
+		pose.q = state.q;
+		pose.head.x = h.x; pose.head.y = h.y; pose.head.z = h.z;
+		pose.ball = state.ball;
+		hook('place', pose);
 	};
 	const place = ()=>{
-		const v = VIEWS[state.view];
-		if(state.view === VIEW_INSIDE){
+		if(hasFloor){
+			// 地面在真实地板上(local-floor 的 y = 0),中心在人脚下
+			ground.matrixWorld.setPosition(head.x, 0, head.z);
+		}
+		ground.visible = state.ground && roomVeil(session) === null;
+		if(sky){
+			placeSky();
+			return;
+		}
+		const v = viewNow();
+		if(v.near){
 			scene.position.copy(head);
 		}else{
 			const c = orbCentre();
@@ -1173,9 +1348,6 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		scene.scale.setScalar(sc);
 		scene.quaternion.set(state.q.x, state.q.y, state.q.z, state.q.w);
 		scene.matrixAutoUpdate = true;
-		// 地面在真实地板上(local-floor 的 y = 0),中心在人脚下
-		ground.position.set(head.x, 0, head.z);
-		ground.visible = state.ground && !(roomVeil(session) !== null);
 	};
 	// 重新居中(长按系统键):参考空间原点挪到人现在的位置,头位要重测、把手与面板跟到新的正前方
 	let refSpace = null;
@@ -1188,501 +1360,449 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		const m = microShown();
 		if(next !== hands){
 			hands = next;
-			if(hintMesh){
-				if(!ctl.open){ hintPage = 0; hintLeft = HINT_SECONDS; }
-				hintMesh.userData.repaint();
-			}
-		}else if(m !== microWas && hintMesh && hintPage === 0){
-			hintMesh.userData.repaint();   // 手先连上、微手势按钮后报:「转身环顾」换成「拇指左右划转向」
+			repaintHint(true);
+		}else if(m !== microWas && hintPage === 0){
+			repaintHint(false);   // 手先连上、微手势按钮后报:那一页的说法跟着换
 		}
 		microWas = m;
 	};
 	session.addEventListener('inputsourceschange', onInputsChange);
-	// 空手的动作(双手拉开 / 合拢缩放):只认按在天空里的那一捏,按在面板上的照旧是点按钮
-	const gestures = createHandGestures({
-		session,
-		onSky: (src)=>controllers.some((c)=>c.userData.src === src && c.userData.down && c.userData.down.target === 'sky'),
-	});
-	// 这只手柄此刻的射线;跟丢了(不显示)返回 null —— 不拿上一只手柄留在拾取器里的射线顶替
-	const rayFor = (c)=>{
-		if(!c || c.visible === false || !c.matrixWorld){
-			return null;
-		}
-		if(typeof c.updateWorldMatrix === 'function'){ c.updateWorldMatrix(true, false); }
-		if(typeof raycaster.setFromXRController === 'function'){ raycaster.setFromXRController(c); }
-		return rayOf();
+
+	// —— 锁定、替人转过去 ——
+	// 内容绕着谁转:从外面看 = 球心,站在里头 = 天空的中心(星盘是球心,天文馆就是头)
+	const pivotNow = ()=>(viewNow().near ? (sky ? camV() : v3(scene.position.x, scene.position.y, scene.position.z)) : ballCentre());
+	const azOf = (v)=>Math.atan2(v.x, v.z);
+	// 替人转还差 a 弧度,这一帧转几成。站在里头又差得多,平滑转就是整片天地从身边扫过去,会晕:先暗下去,全黑那一帧一次转到,再亮回来。
+	// 暗着这件事每帧重新开口(见 fade.js):人自己转了、换了视角、位置没了、系统菜单盖上来(dt = 0),没人再要就自己亮。
+	// 看得见自己的房间时不暗:四周不动,不晕,直接转到
+	// 四周要大变样时逐帧来问:true = 这一帧看不见(或用不着遮),现在就变;false = 正在暗下去,下一帧再问
+	const unseen = ()=>{
+		if(!viewNow().near || fade.dark || roomVeil(session) !== null){ return true; }
+		dip = true;
+		return false;
 	};
-	// 这个输入源此刻「捏着的那一点」(世界坐标):手 = 拇指尖与食指尖中间,手柄 = 射线起点往前 8 厘米
-	const pinchPoint = (src)=>{
-		const i = src ? controllers.findIndex((c)=>c.userData.src === src) : -1;
-		if(i < 0){
-			return null;
-		}
-		if(src.hand){
-			return fx.pinchPoint(renderer.xr.getHand ? renderer.xr.getHand(i) : null);
-		}
-		const r = rayFor(controllers[i]);
-		return r ? add(r.origin, vscale(norm(r.direction), 0.08)) : null;
+	const turnShare = (a, tau, dt)=>{
+		if(!dt || !viewNow().near || Math.abs(a) < DIP_TURN){ return ease(dt, tau); }
+		return unseen() ? 1 : 0;
 	};
-	// —— 把星星摘下来(见 pluck.js):小球从星的位置飞到手上,松手飞回去 ——
-	const pluck = createPluck({ session });
-	const balls = new Map();   // 输入源 → { target, flight, hand, slot }
-	const figures = heldFigures(overlay);   // 手上的那颗照天上的样子(字形 / 模型);模块给不出就画小球
-	const starAt = (t)=>{
-		try{
-			return adapter && adapter.position ? adapter.position(t) : null;   // 天上的真位置(不经过「跟着小球」那层)
-		}catch(e){
-			return null;
+	// 锁定时跟着转、解锁后摆正。高倍速播放时锁着的星一直甩在后面,接连地暗就成了闪:暗过一次要等它安稳一会儿
+	let calm = 0;
+	const followShare = (a, tau, dt)=>{
+		if(Math.abs(a) < DIP_TURN){
+			calm += dt;
+		}else if(calm >= DIP_GAP_S){
+			const k = turnShare(a, tau, dt);
+			if(k === 1){ calm = 0; }
+			return k;
+		}else{
+			calm = 0;
 		}
+		return ease(dt, tau);
 	};
-	const stepPluck = (xrFrame, dt)=>{
-		const evs = pluck.frame(xrFrame, refSpace, { busy: (src)=>gestures.zooming(src), onUi: (src)=>uiHands.has(src) });
-		for(let i = 0; i < evs.length; i += 1){
-			const e = evs[i];
-			if(e.type === 'pluck'){
-				gestures.claim(e.src, true);
-				const prev = balls.get(e.src);
-				if(prev){ prev.flight.back(); }
-				const slot = Math.max(0, controllers.findIndex((c)=>c.userData.src === e.src));
-				balls.set(e.src, { target: e.target, flight: createBallFlight(), hand: pinchPoint(e.src), slot });
-				held.key = e.target.key;
-				held.world = null;
-				if(ins){
-					const o = pinchPoint(e.src);
-					if(o){ lastAimOrigin = o; holo.sideKey = null; }   // 卡片按这只手判边
-					ins.show(e.target);
-				}
-				sounds.play('grab');
-				pulse(e.src, 0.5, 30);
-			}else if(e.type === 'drop'){
-				const b = balls.get(e.src);
-				if(b){
-					b.flight.back();
-					sounds.play('drop');
-				}
-			}
+	// 找星 / 天象点了一个:只绕竖直轴转,把它的方位转到正前方(从外面看:转到朝着人的那一面)就停
+	const stepFace = (dt)=>{
+		const f = state.face;
+		let p = null;
+		try{ p = f.at(); }catch(e){ p = null; }
+		f.left -= dt;
+		if(p === undefined && f.left > 0){
+			return;   // 位置还没算出来:等一等
 		}
-		balls.forEach((b, src)=>{
-			const k = b.flight.step(dt);
-			const hand = pinchPoint(src);
-			if(hand){ b.hand = hand; }
-			const star = starAt(b.target);
-			const from = star || b.hand;
-			const to = b.hand || star;
-			const done = b.flight.phase === 'done' || !from;
-			const pos = done ? null : add(from, vscale(sub(to, from), k));
-			const shaped = adapter && adapter.figure ? figures.show(b.slot, b.target.key, ()=>adapter.figure(b.target), pos) : false;
-			fx.orb(b.slot, shaped ? null : pos, 1);
-			if(held.key === b.target.key){ held.world = pos; }
-			if(done){
-				balls.delete(src);
-				figures.show(b.slot, null, null, null);
-				const still = [...balls.values()].some((o)=>o.target.key === b.target.key);   // 另一只手还拿着同一颗
-				if(held.key === b.target.key && !still){
-					held.key = null;
-					held.world = null;
-				}
-			}
-		});
-		if(ins){ ins.setHeld(!!(ins.selected && pluck.heldBy(ins.selected.key))); }   // 卡片上「放回天上」跟着出 / 收
-	};
-	// —— 拨响相位线(见 aspectStrum.js、strings3.js;只有 3D 星盘给了相位线) ——
-	const stringFx = stringsOf ? createStrings(overlay, ()=>[eyeW, eyeH]) : null;
-	let aspects = { at: -1e9, list: [] };
-	let strumFrames = 0;
-	const aspectsNow = (fresh)=>{
-		if(!stringsOf){
-			return [];
-		}
-		if(fresh || strumFrames - aspects.at > 15){
-			let list = [];
-			try{
-				list = stringsOf() || [];
-			}catch(e){
-				list = [];
-			}
-			aspects = { at: strumFrames, list };
-		}
-		return aspects.list;
-	};
-	const STRUM_DEG = 1.2;   // 站在球心时相位线都投在黄道带上:门槛放窄,少误拨
-	const ring = (it)=>{
-		if(stringFx){ stringFx.pluck(it, headNow()); }
-		sounds.strum(it.freqs, it.key);
-	};
-	// 按下时没指着星:指着相位线就拨响它;返回是否接下了这一捏
-	const strumDown = (c, src, ray0)=>{
-		if(!stringsOf){
-			return false;
-		}
-		const ray = ray0 || rayFor(c);
-		const it = ray ? pickAspect(ray, aspectsNow(true), STRUM_DEG) : null;
-		if(!it){
-			return false;
-		}
-		strumBy.set(c, it.key);   // 不接走这一捏:另一只手也捏住(两手缩放)就不再扫弦,归手势
-		ring(it);
-		return true;
-	};
-	// 捏着扫:射线扫到另一条就拨那一条(离开所有线再回来,同一条也再响)
-	const stepStrum = (dt)=>{
-		strumFrames += 1;
-		if(strumBy.size && !sessionVisible(session)){
-			strumBy.clear();   // 系统菜单盖上时可能收不到松手:不再扫
-		}
-		strumBy.forEach((last, c)=>{
-			if(c.userData.src && gestures.zooming(c.userData.src)){
-				strumBy.delete(c);   // 成了两手缩放:不再扫
-				return;
-			}
-			const ray = rayFor(c);
-			if(!ray){
-				return;   // 这只手跟丢了:这一帧不扫
-			}
-			const it = ray ? pickAspect(ray, aspectsNow(false), STRUM_DEG) : null;
-			if(it && it.key !== last){
-				ring(it);
-			}
-			strumBy.set(c, it ? it.key : null);
-		});
-		if(stringFx){ stringFx.step(dt); }
-	};
-	// 拇指微手势(见 microGestures.js):左右划 = 转一步、前后划 = 放大 / 缩小、点一下 = 换视角、点两下 = 开合面板
-	const micro = createMicroGestures();
-	// 测试探针(见 xrProbe.js):只有离屏模拟头显放了探针对象才挂。three 的世界坐标就是会话参考空间
-	const detachProbe = attachProbe(xrProbe(), {
-		engine: 'three',
-		adapter,
-		sounds,
-		toWorldRay: (d)=>{ const h = headNow(); return { origin: v3(h.x, h.y, h.z), direction: norm(v3(d.x, d.y, d.z)) }; },
-		toRefPos: (w)=>({ x: w.x, y: w.y, z: w.z }),
-		head: ()=>{ const h = headNow(); return { x: h.x, y: h.y, z: h.z }; },
-		read: ()=>({
-			view: state.view, q: { ...state.q }, lens: state.lens,
-			held: held.key, selected: ins && ins.selected ? ins.selected.key : null, locked: !!(ins && ins.locked), hover: ins && ins.hover ? ins.hover.key : null,
-			hintPage, hint: hintNow(), hands, panel: !!ctl.open, strumming: strumBy.size, zoom: gestures.active,
-		}),
-		extra: {
-			closeCard: ()=>{ if(ins){ ins.close(); } },   // 同信息卡右上角的 ×
-			card: ()=>cardProbe(ins),
-			// 信息卡上某个按钮的中心在参考空间的位置(模拟头显用手瞄着它捏,真点一下)
-			cardPoint: (id)=>{
-				const b = ins && ins.layout ? ins.layout.buttons.find((x)=>x.id === id) : null;
-				const m = holo.card;
-				if(!b || !m || !m.visible || !m.geometry){
-					return null;
-				}
-				m.updateMatrixWorld(true);
-				if(!m.geometry.boundingBox){ m.geometry.computeBoundingBox(); }
-				const bb = m.geometry.boundingBox;
-				const u = (b.x + b.w / 2) / CARD_W;
-				const v = 1 - ((b.y + b.h / 2) / CARD_H) / holo.cardRatio;   // 画布坐标 → 板上贴图坐标(板只显示画布上面那一截)
-				const w = new THREE.Vector3(bb.min.x + u * (bb.max.x - bb.min.x), bb.min.y + v * (bb.max.y - bb.min.y), 0).applyMatrix4(m.matrixWorld);
-				return { x: w.x, y: w.y, z: w.z };
-			},
-			heldShape: ()=>figures.info(),
-			handlePoint: ()=>(handleMesh && handleMesh.visible ? { x: handleMesh.position.x, y: handleMesh.position.y, z: handleMesh.position.z } : null),
-			lensAim: ()=>lensAim.key,
-			// 3D 星盘的相位线:各线中点的方向(参考空间)与 key(拨弦测试瞄准用)
-			aspectInfo: ()=>{
-				const h = headNow();
-				return aspectsNow(false).map((it)=>{
-					const m = { x: (it.a.x + it.b.x) / 2 - h.x, y: (it.a.y + it.b.y) / 2 - h.y, z: (it.a.z + it.b.z) / 2 - h.z };
-					const l = Math.hypot(m.x, m.y, m.z) || 1;
-					return { key: it.key, asp: it.asp, dir: { x: m.x / l, y: m.y / l, z: m.z / l }, mid: { x: m.x + h.x, y: m.y + h.y, z: m.z + h.z } };
-				});
-			},
-		},
-	});
-	const LENS_STEP = 1.6;    // 前划一下放大镜放大这么多倍(从关着划一下 = 1.6 倍)
-	const ORB_STEP = 1.25;    // 从外面看:前划一下球放大这么多
-	const doMicro = (events)=>{
-		if(!events.length){
+		const c = p ? pivotNow() : null;
+		const v = p ? sub(p, c) : null;
+		if(!v || Math.hypot(v.x, v.z) < 1e-6){
+			endFace(!!v);
 			return;
 		}
-		const n = countMicro(events);
-		const v = VIEWS[state.view];
-		const turns = n.right - n.left;
-		if(turns){
-			if(ins){ ins.unlock(); }
-			// 往右划 = 人往右转一步(与摇杆往右推同向);从外面看 = 球往右转
-			const a = (state.view === VIEW_INSIDE ? 1 : -1) * turns * SNAP;
-			state.q = qnorm(qmul(qyaw(a), state.q));
-			sounds.play('snap');
+		// 黑着的时候人可能转过头去了:转到他此刻面对的方向
+		if(f.dir === null || (viewNow().near && fade.dark)){ f.dir = azOf(viewNow().near ? flatGaze() : sub(headNow(), c)); }
+		const turn = wrapPi(f.dir - azOf(v));
+		if(f.left <= 0 || Math.abs(turn) < FACE_DONE){
+			endFace(true);
+			return;
 		}
-		const zooms = n.forward - n.backward;
-		if(zooms){
-			if(state.view === VIEW_INSIDE){
-				const next = state.lens * Math.pow(LENS_STEP, zooms);
-				state.lens = Math.min(LENS_MAX, next < 1.04 ? 1 : next);
-			}else{
-				state.userScale = Math.min(v.scaleMax, Math.max(v.scaleMin, state.userScale * Math.pow(ORB_STEP, zooms)));
-			}
-			sounds.play(zooms > 0 ? 'zoomIn' : 'zoomOut');
-		}
-		if(n.tap % 2 === 1){
-			setView(state.view === VIEW_INSIDE ? VIEW_ORB : VIEW_INSIDE);
-			ctl.refresh();
-			sounds.play('toggle');
-		}
-		if(n.double % 2 === 1){
-			forgetDowns();
-			setPanelOpen(!ctl.open);
-			sounds.play('toggle');
-		}
+		const k = turnShare(turn, FACE_TAU, dt);
+		turnBy(turn * k);
+		if(k === 1){ endFace(true); }
 	};
-
-	// —— 锁定 / 准星 / 信息卡 / 放大镜:每帧 ——
-	const camV = ()=>{ const h = headNow(); return v3(h.x, h.y, h.z); };
-	const gazeDir = ()=>{
-		const cam = renderer.xr.getCamera && renderer.xr.getCamera();
-		if(!cam || !cam.getWorldDirection){
-			return null;
-		}
-		const f = cam.getWorldDirection(FWD);
-		return norm(v3(f.x, f.y, f.z));
-	};
-	// 放大镜开着:手不点星(镜里的星放大了,手的射线反倒指不准),镜心(视线正前方)对着哪颗停 LENS_DWELL_S 就选中哪颗。
-	// 对准的门槛随倍数收紧(倍数越大镜里越细,门槛 = 平常的 1 / 倍数)
-	const lensAim = { key: null, t: 0, target: null, lost: 0 };
-	const uiHands = new Set();   // 这一帧射线指在面板 / 卡片 / 把手的按钮上的输入源(拿着星时伸手去点按钮,不当往外抛)
-	const lensOn = ()=>!!(lens.disc && lens.disc.visible && lens.dir);
-	const stepLensAim = (dt)=>{
-		let t = null;
-		try{
-			t = adapter && lens.dir ? adapter.pick({ origin: camV(), direction: lens.dir }, Math.max(0.05, 1 / state.lens)) : null;
-		}catch(e){
-			t = null;
-		}
-		let key = t ? t.key : null;
-		// 镜心在门槛边上一两帧拾不到:0.2 秒内当作还对着刚才那颗(不然计时从头来,关掉的卡片过 0.35 秒又弹回来)
-		if(!key && lensAim.key){
-			lensAim.lost = (lensAim.lost || 0) + dt;
-			if(lensAim.lost < 0.2){
-				lensAim.target = null;
-				return null;
-			}
-		}
-		lensAim.lost = 0;
-		if(key !== lensAim.key){
-			lensAim.key = key;
-			lensAim.t = 0;
-		}else{
-			lensAim.t += dt;
-		}
-		// 镜心这颗已经是选中的(手先选的 / 别处选的):不再计时 —— 不然关掉卡片的下一帧它马上又被选上;视线移开再回来才重新计
-		if(ins && ins.selected && ins.selected.key === key){
-			lensAim.t = -Infinity;
-		}else if(ins && ins.locked){
-			lensAim.t = Math.min(lensAim.t, 0);   // 锁定着不计时:解锁后从头停够 0.35 秒才选
-		}
-		lensAim.target = t;
-		if(t && lensAim.t >= LENS_DWELL_S && (!ins.selected || ins.selected.key !== key) && !ins.locked){
-			ins.show(t);
-			sounds.play('select');
-			lensAim.t = -Infinity;   // 这颗选过一次就够:人关了卡片不再自己弹回来,视线移开再回来才重新计时
-		}
-		return t;
-	};
-	// 锁定:天球转过来,让选中的星待在锁定那一刻的视线正中(站在球心)/ 球面正对着人(捧在面前);播放时星在动,天球一直跟着转。
-	// 解锁:慢慢摆正(去掉俯仰与横滚,保留朝向)
+	// 锁定:转过来,让选中的星待在锁定那一刻的视线正中(站在里头)/ 球面正对着人(从外面看);播放时星在动,一直跟着转。
+	// 站在地上只转身、不俯仰(地面不能歪)。解锁:慢慢摆正(去掉俯仰与横滚,保留朝向)
 	const updateLock = (dt)=>{
+		if(state.face && ins && ins.locked){ endFace(false); }
+		if(state.face){
+			stepFace(dt);
+			return;
+		}
 		if(!ins){
 			return;
 		}
+		const v = viewNow();
+		if(ins.locked !== !!state.lockDir){ calm = DIP_GAP_S; }      // 刚锁上、刚解开:头一下差得多可以暗
+		// 快放时星空钉着不动,只有日月行星一步步跳(见 target.still):跟着锁定的月亮就是整片天一下一下地甩。先不跟,停下来再转回去
+		if(ins.locked && hook('still')){ calm = DIP_GAP_S; return; }
 		if(!ins.locked){
 			state.lockDir = null;
+			if(v.mode === 'ground'){ return; }
 			const lv = qlevel(state.q);
-			if(qangle(state.q, lv) > 1e-4){
-				state.q = qnorm(qslerp(state.q, lv, ease(dt, UNLOCK_TAU)));
+			const off = qangle(state.q, lv);
+			if(off > 1e-4){
+				state.q = qnorm(qslerp(state.q, lv, followShare(off, v.unlockTau, dt)));
 			}
 			return;
 		}
 		if(!state.lockDir){
-			state.lockDir = gazeDir() || v3(-Math.sin(lastYaw), 0, -Math.cos(lastYaw));
+			state.lockDir = v.lock === 'yaw' ? flatGaze() : (gazeDir() || v3(-Math.sin(lastYaw), 0, -Math.cos(lastYaw)));
 		}
 		const p = skySelected();
 		if(!p){
 			return;
 		}
-		const c = v3(scene.position.x, scene.position.y, scene.position.z);
+		const c = pivotNow();
 		const cur = sub(p, c);
+		if(v.lock === 'yaw'){
+			if(Math.hypot(cur.x, cur.z) > 1e-6){
+				const turn = wrapPi(azOf(state.lockDir) - azOf(cur));
+				turnBy(turn * followShare(turn, v.lockTau, dt));
+			}
+			return;
+		}
 		if(vlen(cur) < 1e-6){
 			return;
 		}
-		const want = state.view === VIEW_INSIDE ? state.lockDir : norm(sub(camV(), c));
+		const want = v.near ? state.lockDir : norm(sub(camV(), c));
 		const goal = qmul(qarc(norm(cur), want), state.q);
-		state.q = qnorm(qslerp(state.q, goal, ease(dt, LOCK_TAU)));
+		state.q = qnorm(qslerp(state.q, goal, followShare(qangle(state.q, goal), v.lockTau, dt)));
 	};
-	const showPlane = (m, pos, sx, sy, h)=>{
-		m.position.set(pos.x, pos.y, pos.z);
-		m.scale.set(sx, sy, 1);
-		m.lookAt(h.x, h.y, h.z);
-		m.visible = true;
-		if(m.updateMatrixWorld){ m.updateMatrixWorld(); }
+	const lookAt = (at, done)=>{
+		endFace(false);
+		if(typeof at !== 'function'){
+			return;
+		}
+		if(ins){ ins.unlock(); }
+		glide.stop();
+		state.face = { at, done: typeof done === 'function' ? done : null, dir: null, left: FACE_SECONDS };
 	};
-	const hideHolo = (...ms)=>ms.forEach((m)=>{ if(m){ m.visible = false; } });
-	let cardAimed = false;   // 手正指着信息卡:卡片原地不动(按钮不会从射线下跑掉)
-	const updateHud = ()=>{
-		if(!ins){
+
+	// 拇指微手势(见 microGestures.js):左右划 = 转一步、前后划 = 放大 / 缩小、点一下 = 换视角(模块可另作他用)、点两下 = 开合面板
+	const micro = createMicroGestures();
+	const doMicro = (events)=>{
+		if(!events.length || drag.on){      // 正抓着菜单挪:拇指蹭到的不算
 			return;
 		}
-		if(ins.dirty.tag && holo.tag){
-			holo.tag.userData.repaint();
-			ins.dirty.tag = false;
+		const n = countMicro(typeof target.micro === 'function' && !flatOn() ? events.filter((e)=>!hook('micro', e)) : events);
+		const turns = n.right - n.left;
+		if(turns){
+			turnStep(turns);      // 往右划 = 人往右转
 		}
-		const h = camV();
-		const sel = ins.selected;
-		const hp = ins.hover && (!sel || ins.hover.key !== sel.key) ? ins.hoverPosition() : null;
-		if(hp && holo.hoverRet && holo.tag){
-			const f = hudFrame(h, hp);
-			const r = reticlePose(f, 3.4);
-			showPlane(holo.hoverRet, r.pos, r.size, r.size, h);
-			const cardOn = holo.card && holo.card.visible ? holo.card.position : null;
-			const t = tagPose(f, r.size, TAG_M, undefined, tagSide(f, cardOn));
-			showPlane(holo.tag, t.pos, t.k, t.k, h);
-		}else{
-			hideHolo(holo.hoverRet, holo.tag);
-		}
-		const sp = sel ? ins.selectedPosition() : null;
-		if(!sp || !holo.selRet || !holo.card){
-			hideHolo(holo.selRet, holo.card, holo.leader);
-			holo.sideKey = null;   // 关了再选同一颗(也许换了只手):重新判边
-			return;
-		}
-		const f = hudFrame(h, sp);
-		const kind = ins.locked ? 'locked' : 'selected';
-		if(holo.selKind !== kind){
-			holo.selRet.userData.repaint(kind);
-			holo.selKind = kind;
-		}
-		const r = reticlePose(f, ins.locked ? 4.4 : 3.8);
-		showPlane(holo.selRet, r.pos, r.size, r.size, h);
-		if(ins.dirty.card){
-			holo.card.userData.repaint();
-			fitCard();
-			ins.dirty.card = false;
-		}
-		if(!ins.layout){
-			hideHolo(holo.card, holo.leader);
-			return;
-		}
-		cardSide(holo, sel.key, f, ()=>lastAimOrigin);
-		if(!cardAimed || !holo.card.visible){
-			const cp = cardPose(f, CARD_M, holo.cardRatio, { side: holo.side, over: ctl.open && panelMesh ? { center: panelMesh.position, width: PANEL_M.width, height: PANEL_M.height } : null });
-			showPlane(holo.card, cp.pos, cp.k, cp.k * holo.cardRatio, h);
-			holo.cardPose = cp;
-		}
-		const cp = holo.cardPose;
-		if(cp && holo.leader){
-			const a = add(r.pos, vscale(f.right, r.size * 0.5 * (holo.side || 1)));
-			const pos = holo.leader.geometry.attributes.position;
-			pos.setXYZ(0, a.x, a.y, a.z);
-			pos.setXYZ(1, cp.to.x, cp.to.y, cp.to.z);
-			pos.needsUpdate = true;
-			holo.leader.geometry.computeBoundingSphere();
-			holo.leader.visible = true;
-		}
-	};
-	// 放大镜:站在球心、摇杆前推时;镜面在视线正前方 0.8 米(略带滞后跟着头,不抖),镜里按同一方向、窄视场渲染天球
-	const updateLens = (dt)=>{
-		const on = state.view === VIEW_INSIDE && !state.blend && state.lens > 1.04 && ensureLens();
-		if(!lens.disc){
-			return;
-		}
-		lens.disc.visible = !!on;
-		if(lens.rim){ lens.rim.visible = !!on; }
-		if(!on){
-			lens.dir = null;
-			return;
-		}
-		const g = gazeDir();
-		if(!g){
-			return;
-		}
-		lens.dir = lens.dir ? norm(add(lens.dir, vscale(sub(g, lens.dir), ease(dt, 0.12)))) : g;
-		const h = camV();
-		const c = add(h, vscale(lens.dir, LENS_DIST));
-		const lf = lensFactor(lensSize);
-		lens.disc.scale.set(lf, lf, lf);
-		if(lens.rim){ lens.rim.scale.set(lf, lf, lf); }
-		lens.disc.position.set(c.x, c.y, c.z);
-		lens.disc.lookAt(h.x, h.y, h.z);
-		lens.disc.updateMatrixWorld();
-		if(lens.rim){
-			const c2 = add(h, vscale(lens.dir, LENS_DIST - 0.002));
-			lens.rim.position.set(c2.x, c2.y, c2.z);
-			lens.rim.lookAt(h.x, h.y, h.z);
-			lens.rim.updateMatrixWorld();
-			if(Math.abs(lens.shown - state.lens) > 0.05){
-				lens.shown = state.lens;
-				lens.rim.userData.repaint();
+		const zooms = n.forward - n.backward;
+		if(zooms){
+			if(flatOn()){ flat.zoom(Math.pow(BALL_STEP, zooms)); }else if(viewNow().near){
+				const next = state.lens * Math.pow(LENS_STEP, zooms);
+				zoomLens(next < 1.04 ? 1 : next);
+			}else{
+				sizeBall(Math.pow(BALL_STEP, zooms));
 			}
+			sounds.play(zooms > 0 ? 'zoomIn' : 'zoomOut');
 		}
-		lens.cam.fov = lensFov(lensFactor(lensSize)) / state.lens;
-		lens.cam.updateProjectionMatrix();
-		lens.cam.position.set(h.x, h.y, h.z);
-		lens.cam.up.set(0, 1, 0);
-		lens.cam.lookAt(c.x, c.y, c.z);
-		lens.cam.updateMatrixWorld();
-		// 渲染到贴图:头显渲染期间要先关掉 XR(否则 three 换成头显相机)、记下并放回头显的渲染目标
-		const prev = renderer.getRenderTarget();
-		const xrOn = renderer.xr.enabled;
-		try{
-			renderer.xr.enabled = false;
-			// 镜面大了贴图跟着加大(见 lensRtSize),特大档不发软
-			const px = lensRtSize(lensFactor(lensSize));
-			if(lens.rt.width !== px && typeof lens.rt.setSize === 'function'){ lens.rt.setSize(px, px); }
-			if(legible){ legible.setResolution(px, px); }
-			renderer.setRenderTarget(lens.rt);
-			renderer.autoClear = true;
-			renderer.render(scene, lens.cam);
-		}catch(e){
-			lens.ok = false;
-		}finally{
-			renderer.setRenderTarget(prev);
-			renderer.xr.enabled = xrOn;
-			eyeResolution();
+		if(n.tap % 2 === 1 && (flatOn() || !hook('tap'))){
+			swapView();
+			sounds.play('toggle');
+		}
+		if(n.double % 2 === 1){
+			summon();
+			sounds.play('toggle');
 		}
 	};
-	// 粗线按像素定宽:每只眼的像素尺寸
-	let eyeW = 0;
-	let eyeH = 0;
-	const eyeResolution = ()=>{
-		if(!legible){
+
+	// 系统报的微手势,加上自己从关节认出来的左右划(系统常常不报,见 thumbSlide.js);两边都认出来的那一下只算一次
+	const thumb = createThumbSlide();
+	const thumbRight = v3(1, 0, 0);
+	const fist = createFistTurn();
+	let fistTold = 0;
+	// 攥着拳横着挪:天跟着手走(从外面看 = 球的正面跟着手走);一格一格的转也在这儿往前走
+	const stepTurns = (now, dt)=>{
+		const away = session.visibilityState && session.visibilityState !== 'visible';
+		const plate = flatOn();      // 看着平面盘:没有什么可转的,只认拳头 —— 攥着的那只手照样不算捏
+		if(away || !hands){ fist.reset(); }
+		else{
+			fxHands.forEach((hand, i)=>{
+				const c = controllers[i], { src, down } = c.userData, j = hand && hand.joints;
+				if(!src || !src.hand || !j){ return; }
+				if(palms.facing(src)){ fist.drop(src); return; }
+				const d = fist.step(src, (n)=>(j[n] && j[n].visible !== false ? j[n].position : null), thumbRight, { now, dt, look: plate, brisk: viewNow().near ? 1 : BALL_BRISK, pressed: !!down && (down.target === 'sky' || down.target === 'late'), free: !pluck.holding(src) && !((pluck.armed(src) || { k: 0 }).k > 0.25) && (!down || down.target === 'late' || (down.target === 'sky' && !down.strum && !down.returned)) });
+				if(fist.gap > OPENED_M){ c.userData.lately = null; }      // 捏过以后手张开过:那张卡是人要看的
+				if(fist.started){
+					// 慢慢攥拳,拇指先碰着食指:已经点开的那张卡收回去(头显有时在认出拳以前就报松手了)
+					const lately = down && down.undo ? down : c.userData.lately;
+					if(lately && lately.undo && ctx.now - lately.at < FIST_LATE_MS){ lately.undo(); lately.undo = null; }
+					endHold(c, true); c.userData.down = null; pluck.forget(src); gestures.claim(src, true, true);
+					// 指着菜单攥的拳:抓住的是菜单,天不动
+					const over = c.userData.board;
+					if(over && ctx.now - over.at < FIST_BOARD_MS && grabPanel(c, over.hit, 'fist')){ return; }
+					endFace(false); glide.stop(); if(ins){ ins.unlock(); }
+					sounds.play('pinch');
+					if(fistTold < 2){ fistTold += 1; say(L('抓住了 · 左右挪手转动,松开就停', 'Got it · Move your fist left or right, let go to stop'), 2.5); }
+				}
+				if(d && !(dragBy && dragBy.c === c)){ turnBy(viewNow().near ? -d : d); }
+			});
+		}
+		const g = glide.step(dt);
+		if(g){ turnBy(g); }
+	};
+	const handWords = (now)=>{
+		const list = micro.frame(session, now, palms.facing).filter((e)=>{
+			const dir = e.type === 'right' ? 1 : (e.type === 'left' ? -1 : 0);
+			if(!dir){ return true; }
+			if(thumb.recent(e.src, now)){ return false; }
+			thumb.heard(e.src, dir, now);
+			return true;
+		});
+		if(session.visibilityState && session.visibilityState !== 'visible'){ thumb.reset(); return list; }
+		const cam = xrCam(), m = cam && cam.matrixWorld && cam.matrixWorld.elements;
+		if(m){ const l = Math.hypot(m[0], m[2]) || 1; thumbRight.x = m[0] / l; thumbRight.z = m[2] / l; }
+		fxHands.forEach((hand, i)=>{
+			const src = controllers[i].userData.src;
+			if(!src || !src.hand){ return; }
+			// 攥着拳、掌心朝着脸:当成捏着 —— 划到一半的作废,手放下来那一阵拇指挪的也不算
+			const bt = src.gamepad && src.gamepad.buttons, busy = fist.closed(src) || palms.facing(src), dir = thumb.hand(src, src.handedness, hand, thumbRight, busy || !!(bt && bt[0] && bt[0].pressed), now);
+			if(dir){ list.push({ type: dir > 0 ? 'right' : 'left', src }); }
+		});
+		return list;
+	};
+
+	// —— 每帧交给模块的(同一个对象) ——
+	const eyes = { pass: 'eyes', width: 0, height: 0, pxPerRad: 0, fovDeg: 100, dir: v3(0, 0, -1), up: v3(0, 1, 0), lens: 1, camera: null };
+	const lensPass = { pass: 'lens', width: 0, height: 0, pxPerRad: 0, fovDeg: 1, dir: v3(0, 0, -1), up: v3(0, 1, 0), lens: 1, camera: null };
+	const ctx = {
+		now: 0, dt: 0, real: 0, away: false, xrFrame: null, refSpace: null, head: v3(), gaze: v3(0, 0, -1), headUp: v3(0, 1, 0),
+		view: state.view, mode: '', yaw: 0, q: state.q, origin: state.origin, ball: null, lens: 1, frames: 0,
+	};
+	const axisOf = (m, k, sign, out)=>{      // 矩阵的第 k 列(0 右、1 上、2 后)
+		out.x = m[k * 4] * sign; out.y = m[k * 4 + 1] * sign; out.z = m[k * 4 + 2] * sign;
+	};
+	const fillCtx = ()=>{
+		const h = headNow();
+		ctx.head.x = h.x; ctx.head.y = h.y; ctx.head.z = h.z;
+		const cam = xrCam();
+		const g = gazeDir();
+		if(g){ ctx.gaze.x = g.x; ctx.gaze.y = g.y; ctx.gaze.z = g.z; }
+		const m = cam && cam.matrixWorld && cam.matrixWorld.elements;
+		if(m){ axisOf(m, 1, 1, ctx.headUp); }
+		ctx.view = state.view;
+		ctx.mode = viewNow().mode;
+		ctx.yaw = sky ? state.yaw : headingOf(state.q);
+		ctx.q = state.q;
+		ctx.ball = state.ball;
+		ctx.lens = state.lens;
+		ctx.frames = frames;
+		return ctx;
+	};
+
+	const lockedLensAim = ()=>{
+		const cfg = viewNow().lens;
+		return cfg && cfg.followLocked && ins && ins.locked ? skySelected() : null;      // 锁定中就对准锁定的星(望远镜跟踪)
+	};
+	const updateLens = (dt)=>{
+		const v = viewNow();
+		const want = v.near && !!v.lens && !state.blend && state.lens > 1.04 && poseReady();
+		if(!want && !lens.cam){
 			return;
 		}
-		const xc = renderer.xr.getCamera && renderer.xr.getCamera();
-		const vp = xc && xc.cameras && xc.cameras[0] && xc.cameras[0].viewport;
-		if(vp && vp.z > 0 && vp.w > 0){
-			eyeW = vp.z;
-			eyeH = vp.w;
+		if(!lens.aim({ want, gaze: gazeDir(), head: camV(), z: state.lens, size: lensSize, at: lockedLensAim(), pxPerRad: eyes.pxPerRad, dt })){
+			return;
 		}
-		if(eyeW > 0){
-			legible.setResolution(eyeW, eyeH);
-		}
+		const floor = ground.visible;
+		ground.visible = false;      // 镜子里不画脚下的地面
+		lens.render(scene, ()=>{
+			const { cam } = lens;
+			lensPass.width = lens.size;
+			lensPass.height = lens.size;
+			lensPass.fovDeg = cam.fov;
+			lensPass.pxPerRad = lens.size / 2 / Math.tan(cam.fov * Math.PI / 360);
+			axisOf(cam.matrixWorld.elements, 2, -1, lensPass.dir);
+			axisOf(cam.matrixWorld.elements, 1, 1, lensPass.up);
+			lensPass.lens = state.lens;
+			lensPass.camera = cam;
+			hook('beforeRender', lensPass);
+		}, ()=>hook('afterRender', lensPass));
+		ground.visible = floor;
 	};
+
+	// —— 交给模块的服务(onStart) ——
+	const controllerOf = (who)=>(typeof who === 'number' ? controllers[who]
+		: controllers.find((c, i)=>c.userData.src === who || (typeof who === 'string' && c.userData.src && sideOf(i) === who))) || null;
+	const srcOf = (i)=>(controllers[i] ? controllers[i].userData.src : null);
+	const services = {
+		say, tell,
+		lookAt,
+		turn: (steps)=>turnByHand((viewNow().near ? 1 : -1) * steps * SNAP),
+		setView: (id)=>{ setView(id); ctl.refresh(); },
+		show: (t)=>(ins && t ? ins.show(t) : 'none'),
+		close: ()=>{ if(ins){ ins.close(); } },
+		unlock: ()=>(ins ? ins.unlock() : false),
+		sounds,
+		pulse,
+		overlay,
+		handle: ()=>handleMesh,
+		session,
+		state,
+		ins,
+		gestures,
+		fx,
+		refreshPanel: ()=>ctl.refresh(),
+		panelOpen: ()=>!!ctl.open,
+		openPanel: (on = true)=>{ if(!!on !== !!ctl.open){ forgetDowns(); setPanelOpen(!!on); } },
+		closePanel: ()=>services.openPanel(false),
+		endSession,
+		flat,
+		hintUp: ()=>hintLeft > 0 && !flatOn(),
+		rayFor: (who)=>rayFor(controllerOf(who)),
+		pinchPoint: (who)=>pinchPoint(typeof who === 'number' ? srcOf(who) : who),
+		eyePixels: ()=>[eyes.width, eyes.height],
+		lensOn,
+		setLens: (f)=>zoomLens(Number(f) || 1),
+		headNow: camV,
+		gazeNow: gazeDir,
+		lensRay: ()=>(lensOn() ? lensRay() : null),
+		dip: ()=>unseen(),
+		// 这条射线(或镜心)此刻点得到谁,同指着、点开的那一套
+		pick: (ray, inLens)=>(inLens && lensOn() ? throughLens(viewNow().lens.aimWiden(state.lens)) : (adapter && ray ? adapter.pick(ray, 1) : null)),
+		hover: ()=>(ins ? ins.hover : null),
+		selected: ()=>(ins ? ins.selected : null),
+		locked: ()=>!!(ins && ins.locked),
+		pluck: {
+			held: (i)=>!!srcOf(i) && pluck.holding(srcOf(i)),
+			forget: (i)=>pluck.forget(srcOf(i)),
+			pull: (i)=>{ const a = pluck.armed(srcOf(i)); return a ? a.k : 0; },
+			drop: (i)=>{ const b = holding.of(srcOf(i)); return b ? pluck.release(b.target.key) : 0; },
+		},
+	};
+
+	// —— 测试探针(见 xrProbe.js):只有离屏模拟头显放了探针对象才挂。three 的世界坐标就是会话参考空间 ——
+	const theirs = target.probe || {};
+	const plain = (p)=>({ x: p.x, y: p.y, z: p.z });
+	// 板上一颗按钮的中心在参考空间的位置(给手去瞄):x、y = 画布上的位置占整块板的比例
+	const pointOn = (mesh, size, x, y)=>{
+		mesh.updateMatrixWorld(true);
+		return plain(new THREE.Vector3((x - 0.5) * size.width, (0.5 - y) * size.height, 0).applyMatrix4(mesh.matrixWorld));
+	};
+	const detachProbe = attachProbe(xrProbe(), {
+		engine: 'three',
+		adapter,
+		sounds,
+		toWorldRay: (d)=>({ origin: camV(), direction: norm(v3(d.x, d.y, d.z)) }),
+		toRefPos: plain,
+		head: ()=>plain(headNow()),
+		read: ()=>({
+			view: state.view, q: { ...state.q }, lens: state.lens, S: 1,
+			held: held.key, selected: ins && ins.selected ? ins.selected.key : null, locked: !!(ins && ins.locked), hover: ins && ins.hover ? ins.hover.key : null,
+			banner: bannerOn() ? banner.text : '', hintPage, hint: hintNow(), hands, panel: !!ctl.open, strumming: strum ? strum.size : 0, zoom: gestures.active,
+			...(typeof theirs.read === 'function' ? theirs.read() : {}),
+		}),
+		extra: {
+			tag: ()=>(ins ? ins.tag : null),             // 指着的那一个的名牌
+			closeCard: ()=>{ if(ins){ ins.close(); } },   // 同信息卡右上角的 ×
+			card: ()=>cardProbe(ins),
+			onCard: ()=>!!aim.card,             // 有一只手正指着信息卡
+			// 信息卡上某个按钮的中心在参考空间的位置(模拟头显用手瞄着它捏,真点一下)
+			cardPoint: (id, f = 0.5)=>{
+				const b = ins && ins.layout ? ins.layout.buttons.find((x)=>x.id === id) : null;
+				return b && hud.card && hud.card.visible ? pointOn(hud.card, CARD_M, (b.x + b.w * f) / CARD_W, (b.y + b.h / 2) / CARD_H / hud.ratio) : null;      // 板只显示画布上面那一截
+			},
+			// 面板此刻的页、按钮与说明;一颗按钮在参考空间的位置
+			panel: ()=>(ctl.open && ctl.layout ? {
+				buttons: ctl.layout.buttons.map((b)=>({ id: b.id, label: b.label, sub: b.sub || '', active: !!(b.active || b.on), dim: !!b.dim, off: !!b.off, primary: !!b.primary, box: [b.x, b.y, b.w, b.h], ...(b.track ? { value: b.track.value } : {}) })),
+				notes: ctl.layout.labels.filter((l)=>l.note).map((l)=>l.text), texts: ctl.layout.labels.map((l)=>l.text).filter(Boolean), height: ctl.layout.height, tab: ctl.layout.tab, tabs: ctl.layout.tabs, back: ctl.layout.back, title: ctl.layout.title, lit: ctl.pressed, away, draws: panelDraws,
+			} : null),
+			panelPoint: (id, f = 0.5)=>{      // f:从左到右的几成(拖杆两头各让出一点,见 trackValue)
+				if(id === GRAB_ID){ return ctl.open ? pointOn(panelMesh, PANEL_M, 0.5, BAR.y / PANEL_H) : null; }      // 板底下的横条
+				const b = ctl.open && ctl.layout ? ctl.layout.buttons.find((x)=>x.id === id) : null;
+				const pad = b && b.track ? b.track.pad : 0;
+				return b ? pointOn(panelMesh, PANEL_M, (b.x + pad + (b.w - pad * 2) * f) / PANEL_W, (b.y + b.h / 2) / PANEL_H) : null;
+			},
+			// 真机上没有手可摆(scripts/quest_bench.mjs):照按钮正中点一下,走的是与手点一样的那条路
+			press: (id)=>{
+				setPanelOpen(true);
+				for(let i = 0; i < 8; i += 1){
+					const at = ctl.route(id), b = at && ctl.layout.buttons.find((x)=>x.id === at);
+					if(!b){ return null; }
+					ctl.click('panel', { u: (b.x + b.w / 2) / PANEL_W, v: 1 - (b.y + b.h / 2) / PANEL_H }, at);
+					syncPanel();
+					if(at === id){ return id; }
+				}
+				return null;
+			},
+			route: (id)=>(ctl.open ? ctl.route(id) : null),      // 要点到它,这会儿先点哪一颗(在这一页上 = 它自己)
+			openPanel: (v)=>setPanelOpen(v),
+			heldShape: ()=>holding.info(),
+			setLens: (f)=>zoomLens(Number(f) || 1),      // 真机上没有两只手可比划:直接开到几倍
+			// 眼前 near 米、偏右下一点,摆一颗当作拿在手上(t = 引擎的那颗;不给 = 收走)。只供在头显上量显卡
+			pretend: (id, near = 0.4, slot = 0)=>{
+				const h = headNow(), g = gazeDir(), t = id && adapter && adapter.target ? adapter.target(id) : null, r = g ? norm(cross(g, v3(0, 1, 0))) : null;
+				if(!h || !g){ return false; }
+				holding.pretend(t, t ? add(h, add(vscale(g, near), vscale(r, near * (slot ? -0.3 : 0.12)))) : null, slot);
+				return !!t;
+			},
+			gloves: ()=>{ const { spare, ...on } = dots.check(); return on; },
+			raysOn: ()=>controllers.some((c)=>c.visible !== false && !!c.userData.src && !!c.userData.line && c.userData.line.visible !== false),
+			handlePoint: ()=>(handleMesh && handleMesh.visible ? plain(handleMesh.position) : null),
+			// 圈此刻画在哪儿(指着的 / 选中的)、哪只手攥着
+			rings: ()=>({ hover: hud && hud.hoverRet && hud.hoverRet.visible ? plain(hud.hoverRet.position) : null, picked: hud && hud.selRet && hud.selRet.visible ? plain(hud.selRet.position) : null }),
+			fist: ()=>(fist.key ? fist.key.handedness : null),
+			pull: ()=>{ const a = controllers.map((c)=>(c.userData.src ? pluck.armed(c.userData.src) : null)).find(Boolean); return a ? a.k : null; },      // 正拽着的那颗拽了几成
+			lensAim: ()=>lensAim.key,
+			// 平面盘演到哪儿了;盘上一颗星、按钮带上一颗按钮在哪儿
+			flat: ()=>(flat ? flat.probe() : null),
+			flatPoint: (id)=>{ const p = flat && flat.pointOf(id); return p ? plain(p) : null; },
+			flatButton: (id)=>{ const p = flat && flat.barPoint(id); return p ? plain(p) : null; },
+			// 信息卡现在在哪儿(离头多远、偏哪个方向,度)、动没动;看得全不全由调用方按视野算
+			cardAt: ()=>{
+				const p = hud && hud.pose, h = headNow();
+				if(!p){ return null; }
+				const d = sub(p.pos, h), r = vlen(d);
+				return { yaw: Math.atan2(d.x, -d.z) * 180 / Math.PI, alt: Math.asin(d.y / r) * 180 / Math.PI, r, wide: 2 * Math.atan(p.w / 2 / r) * 180 / Math.PI, tall: 2 * Math.atan(p.h / 2 / r) * 180 / Math.PI };
+			},
+			cardFit: ()=>(hud && hud.card && hud.card.visible ? hud.card.scale.y / (hud.card.scale.x * hud.ratio) : null),      // 卡片上的字竖着拉长压扁了几成:1 = 没变形
+			face: ()=>!!state.face,
+			dark: ()=>(fadeMesh && fadeMesh.visible ? fadeMesh.material.opacity : 0),      // 眼前罩着的黑有多浓
+			targetOf: (key)=>(ins && ins.selected && ins.selected.key === key ? ins.selected : null),
+			// 3D 星盘的相位线:各线中点的方向(参考空间)与 key(拨弦测试瞄准用)
+			aspectInfo: ()=>{
+				const h = headNow();
+				return (strum ? strum.lines(false) : []).map((it)=>{
+					const at = vscale(add(it.a, it.b), 0.5);
+					return { key: it.key, asp: it.asp, dir: norm(sub(at, h)), mid: at };
+				});
+			},
+			...Object.fromEntries(Object.entries(theirs).filter(([k])=>k !== 'read')),
+		},
+	});
+
 	let lastInside = null;
-	let comp = null;          // 合成层(会话建好后才建,见下)
-	const quadPlanes = [];    // 交给合成层的板:{ mesh, crop }
+	let quads = null;         // 合成层(会话建好后才建,见 three/quads)
 	// 还原只做一次:会话正常结束、开场失败、开场途中被系统结束,三条路都走这里
 	let ended = false;
 	let threw = false;
-	const restore = ()=>{
-		if(ended){
-			return;
-		}
-		ended = true;
+	let lastRt = null;       // three 给头显配的那张画布:会话一结束它只是撒手、不释放,留着渲染器的模块得自己收(见 keep.js)
+	const tidy = ()=>{
 		renderer.setAnimationLoop(null);
+		// 这一套要留着(见 keep.js):手、面板、加粗线的着色器各留一份,下回进来不必重编
+		if(hook('staying')){ try{ pinPrograms(renderer, [overlay, under, ground, lens.glass]); pinPrograms(renderer, [scene], (o)=>!!(o.userData && o.userData.questFat)); }catch(e){ console.error('[沉浸] 留着色器', e); } }
+		focus.dispose();
+		cancelHolds();
+		endFace(false);
+		if(started){ hook('onEnd'); }
 		if(winFrames){ winFrames.restore(); }
 		renderer.xr.enabled = saved.xrEnabled;
 		renderer.autoClear = saved.autoClear;
-		if(stringFx){ stringFx.clear(); }   // 正抖着的相位线:原线放回来
-		scene.position.copy(saved.position);
-		scene.quaternion.copy(saved.quaternion);
-		scene.scale.copy(saved.scale);
-		scene.matrixAutoUpdate = saved.matrixAutoUpdate;
-		applyLabelSides(scene, false, sidedLabels);
+		if(saved.clear){ renderer.setClearColor(saved.clear.color, saved.clear.alpha); }
+		if(strum){ strum.clear(); }   // 正抖着的相位线:原线放回来
+		if(!sky){
+			scene.position.copy(saved.position);
+			scene.quaternion.copy(saved.quaternion);
+			scene.scale.copy(saved.scale);
+			scene.matrixAutoUpdate = saved.matrixAutoUpdate;
+		}
 		camera.position.copy(saved.cam.position);
 		camera.quaternion.copy(saved.cam.quaternion);
 		camera.fov = saved.cam.fov;
@@ -1691,12 +1811,8 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		camera.near = saved.cam.near;
 		camera.far = saved.cam.far;
 		if(typeof camera.updateProjectionMatrix === 'function'){ camera.updateProjectionMatrix(); }
-		if(resume){ resume(); }
 		offScript();
-		pluck.dispose();
-		figures.dispose();
-		balls.clear();
-		strumBy.clear();
+		holding.dispose();
 		fx.dispose();
 		sounds.dispose();
 		micro.reset();
@@ -1714,6 +1830,9 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 				overlay.remove(c.userData.reticle);
 				disposeMesh(c.userData.reticle);
 				c.userData.reticle = null;
+				overlay.remove(c.userData.dot);
+				disposeMesh(c.userData.dot);
+				c.userData.dot = null;
 			}
 			c.userData.src = null;
 			c.userData.down = null;
@@ -1726,25 +1845,31 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		dots.dispose();
 		disposeMesh(backdrop);
 		// 合成层:只释放图层(换模块时会话管家已换上加载画面的图层),板换回原材质,挖洞材质释放
-		if(comp){ comp.dispose(); comp = null; }
-		quadPlanes.forEach(({ mesh })=>{
-			if(mesh.userData.flatMat){ mesh.material = mesh.userData.flatMat; }
-			if(mesh.userData.holeMat){ mesh.userData.holeMat.dispose(); }
-			mesh.userData.quad = null;
-			mesh.userData.holeMat = null;
-		});
-		[panelMesh, handleMesh, hintMesh, holo.tag, holo.card, holo.hoverRet, holo.selRet, holo.leader, lens.disc, lens.rim, fadeMesh].forEach(disposeMesh);
+		if(quads){ quads.dispose(); quads = null; }
+		[panelMesh, handleMesh, hintMesh, fadeMesh, ...(hud ? [hud.tag, hud.card, hud.hoverRet, hud.selRet, hud.leader] : [])].forEach(disposeMesh);
 		fade.cancel();
-		if(lens.rt){ lens.rt.dispose(); lens.rt = null; }
+		lens.dispose();
 		if(legible){ legible.restore(); }
+		if(care){ care.restore(); }
 		applyInsideHide(false);
 		offLang();
+		if(flat){ flat.dispose(); }
 		if(ins){ ins.dispose(); }
+		scene.remove(ground);
 		ground.children.forEach(disposeMesh);
-		// 开场失败的:会话收完尾、画布尺寸放回后由 restoreCanvas 统一补画;模块已卸掉的不碰
-		if(!threw && alive() && typeof target.wake === 'function'){
-			target.wake(2);
+	};
+	const restore = ()=>{
+		if(ended){
+			return;
 		}
+		ended = true;
+		// 收尾中途哪一步抛了错,后面这几步照做:模块、应用都得知道这一场结束了 —— 不然应用以为人还在这一页,会话停着没人接,最后整个应用被关掉
+		const step = (f)=>{ try{ f(); return true; }catch(e){ console.error('[沉浸] 收尾', e); return false; } };
+		const ok = step(tidy);
+		if(!ok && winFrames){ winFrames.restore(); }
+		if(resume){ step(()=>resume({ ok: ok && started && !threw, rt: lastRt })); }      // 排在最后:天文馆在这里连渲染器一起收掉(或停好,见 keep.js)
+		// 开场失败的:会话收完尾、画布尺寸放回后由 restoreCanvas 统一补画;模块已卸掉的不碰
+		if(!threw && alive() && typeof target.wake === 'function'){ step(()=>target.wake(2)); }
 	};
 	// 会话一拿到就挂结束监听:开场途中被系统结束(摘头显、按系统键)也能还原、也能通知调用方。
 	// 开场已经以报错交还调用方的(threw),之后会话真正结束时不再通知,免得把调用方随后新开的会话也当成结束了
@@ -1776,16 +1901,45 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		restore();
 		await endAndWait();
 		restoreCanvas();
-		throw new Error('沉浸面板画不出来');
+		throw new Error(L('沉浸面板画不出来', 'the menu could not be drawn'));
 	}
+	// 会话里的加粗线、手与面板、房间的黑底也先备好(模块自己的那些由各模块在这之前备过)。换模块交来的会话,加载画面一直画到新图层换上:
+	// 趁这时候慢慢备。新开的会话没有东西遮着:只交代显卡去编,不等
+	const warmHere = async ()=>{
+		if(typeof renderer.compile !== 'function'){ return; }
+		// 手的样子要等头显报出关节才建(进来几帧以后):先拿一只空手建一份、藏着,着色器这时就编好
+		if(THREE.RawShaderMaterial && THREE.Group){ const spare = new THREE.Group(); spare.joints = {}; dots.update(spare, 'spare'); overlay.add(spare); }
+		if(warm){
+			[overlay, under].forEach((r)=>{ if(r){ try{ renderer.compile(r, camera); }catch(e){ /* 头一帧再编 */ } } });
+			if(care){ care.clear(); careFor(viewNow().near); }
+			return;
+		}
+		if(!isRelayedSession(session)){
+			try{ renderer.compile(overlay, camera); }catch(e){ /* 头一帧再编 */ }
+			return;
+		}
+		const pace = createPace({ xr, gone: ()=>ended || !alive() }), until = performance.now() + WARM_MS, rest = ()=>({ pace, limit: Math.max(0, until - performance.now()) });
+		await warmUp(renderer, overlay, rest());
+		if(under){ await warmUp(renderer, under, rest()); }
+		if(care && !pace.gone()){
+			care.clear();
+			careFor(viewNow().near);
+			await pace.turn();
+			await warmUp(renderer, scene, rest());
+		}
+	};
 	try{
-		renderer.xr.enabled = true;
-		renderer.xr.setReferenceSpaceType('local-floor');
-		// 按头显屏幕原生分辨率渲染、注视点压到轻档(见 xrSupport):要在 setSession 之前设
-		if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(renderScaleFor(session)); }
-		if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(XR_FOVEATION); }
-		await renderer.xr.setSession(session);
-		if(isRelayedSession(session)){ replayInputSources(session); }   // 换模块交来的会话:手柄早连上了,补发一次让 three 认上
+		await warmHere();
+		// 备的时候会话没了、模块关了:不往下挂,后面照「开场途中」的两种收场
+		if(!ended && alive()){
+			renderer.xr.enabled = true;
+			renderer.xr.setReferenceSpaceType('local-floor');
+			// 按头显屏幕原生分辨率渲染、注视点压到轻档(见 xrSupport):要在 setSession 之前设
+			if(typeof renderer.xr.setFramebufferScaleFactor === 'function'){ renderer.xr.setFramebufferScaleFactor(renderScaleFor(session)); }
+			if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(XR_FOVEATION); }
+			await renderer.xr.setSession(session);
+			if(isRelayedSession(session)){ replayInputSources(session); }   // 换模块交来的会话:手柄早连上了,补发一次让 three 认上
+		}
 	}catch(e){
 		// 开场失败(参考空间不支持、显卡上下文切不过去等):场景与渲染器原样还原,会话关掉,错误交给调用方提示
 		threw = true;
@@ -1802,7 +1956,7 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		restore();
 		await endAndWait();
 		restoreCanvas();
-		throw new Error('模块已关闭');
+		throw new Error(L('模块已关闭', 'this page was closed'));
 	}
 	if(ended){
 		if(endedInSetup && onEnd){ onEnd(); }
@@ -1810,192 +1964,401 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 	}
 	refSpace = renderer.xr.getReferenceSpace ? renderer.xr.getReferenceSpace() : null;
 	if(refSpace && refSpace.addEventListener){ refSpace.addEventListener('reset', onRecenter); }
+	started = true;
+	if(typeof onStarted === 'function'){ onStarted(); }      // 应用从这里起才算「进去了」:这个函数要到会话结束才返回
+	hook('onStart', services);
+	if(notice){ tell(notice, 10); }      // 上一页没进成,回到这里的:说一声为什么
+	if(focus.away){ tellAway(true); }      // 一进来就盖着系统菜单
+	if(sky && !viewNow().near){ putBall(); }
 	place();
+	quads = createQuads({
+		session, renderer, refSpace, camera, overlay,
+		planes: [[panelMesh], [handleMesh], [hintMesh], ...(hud ? [[hud.tag], [hud.card, ()=>hud.ratio]] : [])],
+	});
 
-	// —— 合成层(见 compLayers):面板、把手、提示、名牌、信息卡交给头显合成器直接采样,字更清楚 ——
-	// 浏览器不支持、会话没开 layers、建层出错:照旧画进投影层(板的网格一直在,射线照旧打在它上面)
-	const projLayer = ()=>{
-		const l = renderer.xr.getBaseLayer ? renderer.xr.getBaseLayer() : null;
-		return l && !(typeof XRWebGLLayer !== 'undefined' && l instanceof XRWebGLLayer) ? l : null;
-	};
-	const useHole = (m, on)=>{
-		const want = on ? m.userData.holeMat : m.userData.flatMat;
-		if(want && m.material !== want){ m.material = want; }
-	};
-	try{
-		if(refSpace && compLayersSupported(session) && projLayer() && typeof renderer.getContext === 'function'){
-			comp = createCompLayers({
-				session,
-				gl: renderer.getContext(),
-				space: refSpace,
-				getProjection: projLayer,
-				onError: ()=>quadPlanes.forEach((q)=>useHole(q.mesh, false)),
-			});
-			[[panelMesh], [handleMesh], [hintMesh], [holo.tag], [holo.card, ()=>holo.cardRatio]].forEach(([m, crop])=>{
-				const map = m && m.material && m.material.map;
-				if(!map || !map.image || !m.geometry || !m.geometry.parameters){
-					return;
-				}
-				m.userData.quad = comp.add(map.image);
-				m.userData.flatMat = m.material;
-				m.userData.holeMat = holeMaterial(map);
-				quadPlanes.push({ mesh: m, crop });
-			});
-		}
-	}catch(e){
-		comp = null;   // 建不起来:照旧画
-	}
-	const quadTmp = comp ? new THREE.Matrix4() : null;
-	const parentInv = comp ? new THREE.Matrix4() : null;
-	// 每帧画之前:板的位姿(参考空间里;相机挂在父节点下时先回到父节点里)交给合成层,live 的板改挖洞
-	function syncComp(xrFrame){
-		if(!comp){
-			return;
-		}
-		if(!comp.ok || !xrFrame){
-			quadPlanes.forEach((q)=>useHole(q.mesh, false));
-			return;
-		}
-		overlay.updateMatrixWorld();
-		const parent = camera.parent || null;
-		if(parent){
-			parent.updateMatrixWorld();
-			parentInv.copy(parent.matrixWorld).invert();
-		}
-		quadPlanes.forEach(({ mesh, crop })=>{
-			const h = mesh.userData.quad;
-			if(!mesh.visible){
-				h.hide();
-				return;
-			}
-			const e = parent ? quadTmp.multiplyMatrices(parentInv, mesh.matrixWorld).elements : mesh.matrixWorld.elements;
-			const g = mesh.geometry.parameters;
-			h.show(quadPoseFromMatrix(e, g.width, g.height, crop ? crop() : 1));
-		});
-		comp.frame(xrFrame);
-		quadPlanes.forEach((q)=>useHole(q.mesh, comp.ok && q.mesh.userData.quad.live));
-	}
-
-	// 帧率保底(见 quality.js):掉帧就自动降清晰度
-	const quality = createQualityGovernor({ session, setFoveation: (v)=>{ if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(v); } } });
+	// 帧率保底(见 quality.js):掉帧就自动降清晰度;降到底还不够,请模块换省的画法
+	const quality = createQualityGovernor({
+		session,
+		setFoveation: (v)=>{ if(typeof renderer.xr.setFoveation === 'function'){ renderer.xr.setFoveation(v); } },
+		onStruggle: typeof target.onStruggle === 'function' ? ()=>hook('onStruggle') : null,
+	});
 	let last = null;   // 第一帧不动:帧时间戳与 performance.now() 未必同一起点,拿它当基准会算出负的时间步
 	let aWas = false;
 	let bWas = false;
-	let gripWas = false;
+	let reeling = false;
 	let snapArmed = true;
 	let frames = 0;
 	let measureFrom = 2;      // 开场头两帧 XR 相机位姿还没更新
-	let alignYaw = true;      // 头位第一次测到时把天球正面转到人面前(开场与重新居中各一次)
+	let alignYaw = !startYawFixed;   // 头位第一次测到时把天球正面转到人面前(开场与重新居中各一次)
 	let poseLive = false;     // 重新居中时位姿早已在更新:新头位多低都照实采信(只有开场那几帧的低值才可能是还没更新)
-	renderer.setAnimationLoop((t, xrFrame)=>{
+	let posed = !warm;        // 叫醒的渲染器手里还是上一回的头位,位姿没到时 three 不改它:等到真有这一帧的位姿再画,画了就照实采信
+	// 模块的钩子可能动过渲染器(传贴图、画别的目标):three 只在回调之前绑一次头显的目标,画之前绑回去
+	const targetNow = ()=>(typeof renderer.getRenderTarget === 'function' ? renderer.getRenderTarget() : undefined);
+	// 头显浏览器里 three 每画完一遍就把深度作废(updateMultisampleRenderTarget 里的 invalidateFramebuffer),下一遍读到什么没准:
+	// 每一遍都从干净的深度画起
+	const clearDepth = ()=>{ if(typeof renderer.clearDepth === 'function'){ renderer.clearDepth(); } };
+	const rebind = (rt)=>{ if(rt !== undefined && renderer.getRenderTarget() !== rt){ renderer.setRenderTarget(rt); } };
+
+	// 头位第一次测到(开场、复位、重新居中之后)
+	const headArrived = ()=>{
+		headMeasured = true;
+		if(hud){ hud.recenter(); }
+		if(flat){ flat.recenter(); }
+		if(tucked){ tucked.p = null; }
+		state.lockDir = null;      // 重新居中后正前方换了:锁着的、正转过去的都按新的算
+		if(state.face){ state.face.dir = null; }
+		placeHandle(true);
+		syncPanel();
+		if(panelMesh && panelMesh.visible){
+			if(landing){ land(panelHome()); }else{ placePanel(); }   // 位姿没到时面板按默认眼高 / 旧头位摆过,测到新头位再按它摆正;正滑回去的接着滑
+		}
+		if(!state.orbHead){
+			state.orbHead = head.clone();
+			state.orbYaw = yawOfHead();
+		}
+		if(sky){
+			anchorFloor();
+			if(!viewNow().near){ putBall(); }
+		}
+		if(alignYaw){
+			alignYaw = false; glide.stop();
+			state.q = qyaw(yawOfHead());   // 天球正面对着人(测到得晚也照样对上)
+			state.yaw = headingOf(state.q);
+		}
+	};
+	// 头位:开场头两帧 XR 相机位姿还没更新,之后取一次实测值(坐着用也能正好在球心),只取一次,免得球跟着头晃
+	const measureHead = ()=>{
+		if(headMeasured || frames < measureFrom || !renderer.xr.getCamera){
+			return;
+		}
+		const p = eyeMid();
+		const y = p ? p.y : 0;
+		if(y > HEAD_MIN_Y || (y > 0.05 && (poseLive || frames - measureFrom >= HEAD_FALLBACK_FRAMES))){
+			head.set(p.x, p.y, p.z);
+			headArrived();
+		}
+	};
+	// 摇杆、按键、拇指划、两手拉开
+	// 握把键:指着星 = 摘到手上,手上拿着 = 放回去;没指着星 = 锁定 / 解锁开着卡片的那颗
+	const stepGrip = (c, i)=>{
+		const { src } = c.userData, gp = src && !src.hand && src.gamepad, on = !!(gp && gp.buttons && gp.buttons[1] && gp.buttons[1].pressed), was = c.userData.grip;
+		c.userData.grip = on;
+		if(!on && was){ letPanel(c, 'grip'); }
+		if(!on || was || was === undefined){ return; }
+		const hit = pastCard(c, i, pick(c));
+		if(!pluck.holding(src) && hit && hit.target === 'panel' && !c.userData.down && grabPanel(c, hit, 'grip')){ return; }
+		if(flatOn()){ return; }
+		activeHand = c;
+		if(pluck.holding(src)){ pluck.begin(src, null); pulse(src, 0.4, 24); return; }
+		if(hit){ return; }
+		const star = lensOn() ? lensAim.target : aimPress(c, i, src);
+		if(star && pluck.take(src, star)){ return; }
+		takeSide(c.userData.ray ? c.userData.ray.origin : aimOrigin);
+		const did = ins.grip();
+		if(did === 'lock' || did === 'unlock'){ pulse(src, 0.6, 40); }
+	};
+	const readInputs = (xrFrame, now, dt)=>{
+		// 系统菜单盖在上面时不读手柄(键松开前的状态也清掉,回来不会误触发)
+		const s = sessionVisible(session) ? readSticks(session) : { x: 0, y: 0, a: false, b: false, squeeze: false, src: null };
+		if(ins && !focus.away){ controllers.forEach(stepGrip); }
+		if(s.b && !bWas){
+			summon();   // 扣着扳机指着把手时按 B:松手不再按把手再开合一次(按下时记的命中作废)
+		}
+		bWas = s.b;
+		if(s.a && !aWas){
+			swapView();
+			if(sky){ pulse(s.src, 0.3, 20); }
+		}
+		aWas = s.a;
+		const v = viewNow();
+		// 扣着扳机指着一颗星、把摇杆往回拉:拽到手上。这一推用掉了,回中以前不拿它缩放、转身
+		if(reeling && Math.hypot(s.x, s.y) < SNAP_OFF){ reeling = false; }
+		if(!reeling && s.y > SNAP_ON && Math.abs(s.x) < s.y){
+			controllers.forEach((c)=>{
+				const { src } = c.userData, a = src && !src.hand ? pluck.armed(src) : null;
+				if(a){ reeling = pluck.take(src, a.target) || reeling; }
+			});
+		}
+		const sx = reeling ? 0 : dz(s.x);
+		const sy = reeling ? 0 : dz(s.y);
+		if(drag.on){
+			drag.push(-dz(s.y) * dt * 0.9);      // 抓着板:摇杆前后只推远拉近,不转身、不缩放。松开板时摇杆还推着:这一推用掉了,回中以前不算数
+			snapArmed = false;
+			reeling = Math.hypot(s.x, s.y) >= SNAP_OFF;
+		}else if(flatOn()){
+			if(sy){ flat.zoom(Math.exp(-sy * dt * 1.2)); }
+		}else if(v.near){
+			// 分段转向:推过阈值转一步并轻震一下,回中后才能再转(锁定中转身 = 解除锁定)
+			if(!snapArmed && Math.abs(s.x) < SNAP_OFF){
+				snapArmed = true;
+			}
+			if(snapArmed && !reeling && Math.abs(s.x) > SNAP_ON){
+				turnByHand(Math.sign(s.x) * SNAP);   // 往右推 = 人往右转一步(天球相对人往左挪),与头显上通行的分段转向同向
+				snapArmed = false;
+				pulse(s.src, 0.2, 14);
+			}
+			// 上下:放大镜(前推放大、后拉缩小,拉回 1 倍就收起)。站在球心时缩放整个天球角度不变、看不出变化,所以这里换成放大镜
+			if(sy && !(typeof target.stick === 'function' && hook('stick', { x: sx, y: sy, dt })) && v.lens){
+				const before = state.lens;
+				zoomLens(state.lens * Math.exp(-sy * dt * v.lens.stickRate));
+				if(before <= 1.04 && state.lens > 1.04){ pulse(s.src, 0.15, 12); }
+			}
+		}else{
+			if(sx){ turnByHand(-sx * dt * 1.6); }
+			if(sy){ sizeBall(sky ? Math.exp(-sy * dt * 1.2) : 1 - sy * dt * 1.2); }
+		}
+		controllers.forEach((c, i)=>{ lookPalm(i); if(c.userData.src){ palms.met(c.userData.src); } });
+		const g = gestures.frame(xrFrame, refSpace, dt);
+		doMicro(handWords(now));
+		stepTurns(now, dt);
+		if(g.zoom !== 1){
+			if(flatOn()){ flat.zoom(g.zoom); }else if(viewNow().near){ zoomLens(state.lens * lensZoom(g.zoom)); }else{ sizeBall(g.zoom); }
+		}
+		return { g, src: s.src };
+	};
+	// 提示:开场几秒、在把手上方,之后收起;模块的临时说明也在这块板上
+	const stepHint = (dt)=>{
+		if(!hintMesh){
+			return;
+		}
+		const was = hintLeft, plate = flatOn();
+		if(!plate){ hintLeft -= dt; }      // 看着平面盘:那几页说的手势都用不上,又会压住盘下的按钮 —— 先停着,回到天空再接着放
+		banner.age += dt;
+		// 捏合那页自己显示完(不是开面板收掉的),头显支持微手势的再接一页微手势;之后再接一页招牌动作(各每次沉浸一次)
+		if(was > 0 && hintLeft <= 0 && !ctl.open){
+			if(hintPage === 0 && !microHinted && hands && microShown()){
+				microHinted = true;
+				hintPage = 1;
+				hintLeft = HINT_SECONDS;
+				paintHint();
+			}else if(hintPage < 2 && !moreHinted){
+				moreHinted = true;
+				hintPage = 2;
+				hintLeft = HINT_SECONDS;
+				paintHint();
+			}
+		}
+		if(banner.left > 0){
+			banner.left -= dt;
+			if(banner.left <= 0){
+				banner.text = '';
+				if(hintLeft > 0){ paintHint(); }      // 说明收起:提示板换回原来那页
+			}
+		}
+		if(banner.dirty && banner.age >= BANNER_GAP_S){ paintHint(); }
+		hintMesh.visible = ((hintLeft > 0 && !plate) || (bannerOn() && !ctl.open)) && poseReady();
+		if(hintMesh.visible){
+			const h = headNow();
+			const at = orreryOpen() ? ORRERY_HINT : HINT_POSE;
+			const card = hud && hud.card && hud.card.visible ? hud.card : null;
+			const clear = hintClear(h, handleYaw, { ...at, width: HINT_M.width * hintWide / HINT_W, height: HINT_M.height }, card ? { center: card.position, width: CARD_M.width * card.scale.x, height: CARD_M.height * card.scale.y } : null, hintSide);
+			hintSide = clear.side;
+			const p = panelPose(h, clear.yaw, at);
+			hintMesh.position.set(p.x, p.y, p.z);
+			hintMesh.lookAt(h.x, h.y, h.z);
+		}else{
+			hintSide = 0;
+		}
+	};
+	// 射线:落到板上就截短到落点、变亮并在落点亮一个小圈;两只手都指着板时,指在按钮上的那只说了算
+	const aim = { hover: null, hoverBy: null, star: null, starBy: null, card: null, pull: null, blocked: null };
+	let aimDt = 0;
+	// 新的在前
+	const noteAim = (c, star, dt)=>{
+		const list = c.userData.aimed;
+		for(let k = list.length - 1; k >= 0; k -= 1){ list[k].s += dt; if(list[k].s > PRESS_LOOK_S){ list.length = k; } }
+		if(star){ list.unshift({ t: star, s: 0 }); }
+	};
+	// 射线与天上的光点。指着星:线一直连到那颗星(吸附时手其实偏开一点,光点仍照手真正指的地方画,看得出偏了多少)
+	const rayEnd = new THREE.Vector3();
+	const SKY_M = 100;
+	const drawRay = (c, line, spot, hit, star, aims, closed)=>{
+		if(!line){ return; }
+		line.visible = !closed;
+		if(spot){ spot.visible = false; }
+		if(closed){ return; }
+		if(hit){ castRay(line, 0, 0, -Math.max(0.05, hit.distance), 'panel'); return; }
+		const ray = c.visible === false || !aims ? null : c.userData.ray, at = star ? holding.starAt(star) : null;
+		const p = ray && spot ? skyPoint(ray, at) : null;
+		if(p){ putDot(spot, headNow(), p); }
+		const to = at || p;
+		if(!to){ castRay(line, 0, 0, -1.5, 'idle'); return; }
+		rayEnd.set(to.x, to.y, to.z);
+		c.worldToLocal(rayEnd);
+		castRay(line, rayEnd.x, rayEnd.y, rayEnd.z, at ? 'star' : 'idle');
+	};
+	// 射线落在天上(球面上)哪一处,与那儿的星一样远;从外面看、没碰着球 = null
+	const skyPoint = (ray, at)=>{
+		if(flatOn()){ return flat.spot(ray); }
+		const { origin: o } = ray, d = norm(ray.direction), h = headNow();
+		if(viewNow().near && (sky || !(ballRadius() > 0))){ const r = at ? vlen(sub(at, h)) : SKY_M; return add(h, vscale(d, r)); }
+		const c = viewNow().near ? v3(scene.position.x, scene.position.y, scene.position.z) : ballCentre(), r = at ? vlen(sub(at, c)) : ballRadius(), v = sub(o, c), b = dot(v, d), k = b * b - (dot(v, v) - r * r);
+		if(k < 0){ return null; }
+		const t = dot(v, v) < r * r ? -b + Math.sqrt(k) : (at && dot(sub(at, c), d) > 0 ? -b + Math.sqrt(k) : -b - Math.sqrt(k));
+		return t > 0 ? add(o, vscale(d, t)) : null;
+	};
+	// 信息卡只是挡在手与星之间:卡上那一处没有可点的,眼睛里这颗星又没被卡遮着 —— 人指的是星(选中一颗以后,它自己的卡常常这样挡着,怎么捏都捏不到它)
+	const eyeRay = new THREE.Vector3(), eyeAt = new THREE.Vector3();
+	const pastCard = (c, i, hit)=>{
+		if(!hit || hit.target !== 'card' || lensOn()){ return hit; }
+		const uv = cardUv(hit.uv), star = aimAt(c, i), at = star ? holding.starAt(star) : null, h = headNow(), own = !!at && !!ins.selected && ins.selected.key === star.key;
+		if(!at){ return hit; }
+		// 那一处有按钮、有曲线:只有正正地对着选中的那颗时才算指星
+		if(hitCard(ins.layout, uv.u, uv.v)){ const { origin: o, direction: d } = c.userData.ray; if(!own || dot(norm(sub(at, o)), norm(d)) < PAST_COS){ return hit; } }
+		raycaster.set(eyeAt.set(h.x, h.y, h.z), eyeRay.set(at.x - h.x, at.y - h.y, at.z - h.z).normalize());
+		const over = raycaster.intersectObjects([hud.card], false).some((x)=>x.uv && hud.onBody({ u: x.uv.x, v: x.uv.y }));
+		if(typeof raycaster.setFromXRController === 'function'){ raycaster.setFromXRController(c); }      // 后面还要照这只手的射线挑星
+		if(over){ return hit; }
+		if(own && (c === activeHand || !activeHand)){ aim.blocked = c.userData.ray.origin; }      // 卡片换到这只手够不着的那一边去。只听最近按过的那只:两只手都指着它时,一边让一次会来回甩
+		return null;
+	};
+	const aimHand = (c, i, zooming)=>{
+		const { src } = c.userData, closed = !!src && !!src.hand && fist.closed(src), hit = closed ? null : pastCard(c, i, pick(c));
+		// 没落在板上:看它指着哪颗星(按过扳机的那只手优先);两手正在缩放 / 放大镜开着 / 攥着拳:手不指星。
+		// 正捏着一颗往回拽:一直算指着它 —— 手一收射线就扫开了,名牌不跟着乱跳
+		if(hit && hit.target === 'panel'){ c.userData.board = { hit, at: ctx.now }; }else if(!closed){ c.userData.board = null; }
+		const armed = src ? pluck.armed(src) : null, aims = !hit && !zooming && !closed && !lensOn();
+		const star = aims ? (armed ? armed.target : aimAt(c, i)) : null;
+		noteAim(c, star, aimDt);
+		if(star && (!aim.star || c === activeHand)){
+			aim.star = star;
+			aim.starBy = c;
+			aimOrigin = c.userData.ray ? c.userData.ray.origin : null;
+		}
+		const onCard = !!hit && hit.target === 'card';
+		if(onCard && !aim.card){ aim.card = hit; }
+		if(hit && c.userData.src){
+			let onUi = false;
+			if(onCard){
+				const uv = cardUv(hit.uv);
+				onUi = cardStopsToss(ins.layout, uv.u, uv.v);
+			}else{
+				onUi = onButton(hit);
+			}
+			if(onUi){ uiHands.add(c.userData.src); }   // 指在按钮上(卡片上空白处不算:往外抛时射线常从卡片上扫过)
+		}
+		const { line, reticle: r, dot: spot } = c.userData;
+		drawRay(c, line, spot, hit, star, aims, closed);
+		if(r){
+			r.visible = !!(hit && hit.point);
+			if(r.visible){
+				const h = headNow();
+				r.position.copy(hit.point);
+				r.lookAt(h.x, h.y, h.z);
+			}
+		}
+		if(hit && !onCard && (!aim.hover || (!onButton(aim.hover) && onButton(hit)))){
+			aim.hover = hit;
+			aim.hoverBy = c;
+		}
+	};
+	const aimHands = (zooming, dt)=>{
+		aim.hover = null; aim.hoverBy = null; aim.star = null; aim.starBy = null; aim.card = null; aim.pull = null; aim.blocked = null;
+		aimDt = dt;
+		uiHands.clear();
+		aimOrigin = null;
+		for(let i = 0; i < controllers.length; i += 1){ aimHand(controllers[i], i, zooming); }
+		if(flat && flat.hoverBar(aim.hover && aim.hover.target === 'flat' ? aim.hover.uv : null)){ pulse(aim.hoverBy && aim.hoverBy.userData.src, 0.12, 10); }
+		if(!ins){
+			return;
+		}
+		controllers.forEach((c)=>{ const a = c.userData.src ? pluck.armed(c.userData.src) : null; if(a && a.k > 0.08){ aim.pull = { key: a.target.key, k: a.k }; } });
+		if(lensOn()){
+			aim.star = lensAim.step(dt, viewNow().lens.aimWiden(state.lens));   // 放大镜:镜心对着的那颗当「指着」,停一会儿就选中
+			aim.starBy = null;
+		}else{
+			lensAim.drop();
+		}
+		if(ins.aim(calmAim(aim.star, dt)) && ins.hover){
+			pulse(aim.starBy && aim.starBy.userData.src, 0.08, 8);   // 震指着它的那只手(还没按过扳机也震)
+		}
+		const moved = ins.cardHoverAt(aim.card ? cardUv(aim.card.uv) : null);
+		if(moved && ins.cardHover){
+			pulse(activeHand && activeHand.userData.src, 0.1, 8);
+		}
+		ins.tick(dt);
+		if(aim.blocked){ takeSide(aim.blocked); }
+		hud.update({ wall: flat && flat.landed ? flat.board() : null, h: camV(), aimOrigin: ()=>lastAimOrigin, blocked: !!aim.blocked, aimed: !!aim.card, panel: ctl.open ? panelMesh : null, gaze: gazeDir(), gazeYaw: -yawOfHead() * 180 / Math.PI, anchor: holding.any && !ins.held ? skySelected() : null, through: lensOn() ? lens.through : null, pull: aim.pull, bare: typeof target.swift === 'function' && target.swift(ins.selected), dt, held: ins.held ? holding.grip(ins.selected.key) : null,
+			press: moved || controllers.some((c)=>c.userData.down && c.userData.down.target === 'card'), gap: lensOn() ? Math.min(LENS_CARD_MAX, lensFov(lensFactor(lensSize)) / 2 + LENS_CARD_GAP) : undefined });
+	};
+	// 天在飞快地走时星一颗接一颗从手指前头掠过:停住 AIM_REST_S 才报名字、才震(捏下去照样立刻选中此刻指着的那颗)
+	const passing = { key: null, t: 0 };
+	const calmAim = (star, dt)=>{
+		if(!star || lensOn() || !(typeof target.hurry === 'function' && target.hurry(star)) || (ins.hover && ins.hover.key === star.key)){ passing.key = null; return star; }
+		if(passing.key !== star.key){ passing.key = star.key; passing.t = 0; return null; }
+		passing.t += dt;
+		return passing.t >= AIM_REST_S ? star : null;
+	};
+	let panelWaits = false, panelDraws = 0;
+	const stepPanel = (dt)=>{
+		const was = ctl.hover;
+		if(!drag.on){ ctl.hoverAt(aim.hover ? aim.hover.target : null, aim.hover ? aim.hover.uv : null); }      // 抓着板:板追着射线走,射线会从按钮上扫过
+		if(ctl.hover && ctl.hover !== was && aim.hoverBy){
+			pulse(aim.hoverBy.userData.src, 0.12, 10);   // 移到新按钮上:轻轻一下
+		}
+		ctl.tick(dt);
+		// 面板内容跟着应用状态走(时间、命盘、显示项……):每隔几帧比一次指纹,变了才重画
+		if(ctl.open && frames % (ctl.running ? RUN_REFRESH_FRAMES : REFRESH_FRAMES) === 0){
+			ctl.refresh();
+		}
+		// 信息卡这一帧刚重画过:面板晚一帧,两块大板不挤在同一帧里传
+		panelWaits = ctl.dirty.panel && !!(hud && hud.painted) && !panelWaits;
+		if(ctl.dirty.panel && ctl.open && !panelWaits){
+			panelMesh.userData.repaint();
+			panelDraws += 1;
+			ctl.dirty.panel = false;
+		}
+		if(ctl.dirty.handle){
+			handleMesh.userData.repaint();
+			ctl.dirty.handle = false;
+		}
+	};
+	renderer.setAnimationLoop(timed(`${(ctl.state && ctl.state.module) || target.kind || ''}`, (t, xrFrame)=>{
 		// 只跑头显的帧:three 的 setAnimationLoop 同时在窗口上挂了一份(沉浸时本不该跑),
 		// 而我们代为推进窗口逐帧回调(winFrames)会把它也推起来 —— 不拦的话每帧整套逻辑跑两遍、场景画两遍
 		// (头显实测:3D 星盘每帧多 2–3 毫秒、每秒 6 帧赶不上;放大镜跟着闪)
 		if(!xrFrame || ended || ending){
 			return;
 		}
+		if(!posed){
+			if(refSpace && typeof xrFrame.getViewerPose === 'function' && !xrFrame.getViewerPose(refSpace)){ return; }
+			posed = true; measureFrom = 0; poseLive = true;
+		}
 		const now = typeof t === 'number' ? t : performance.now();
+		const rt = targetNow();
+		if(rt && rt.isXRRenderTarget){ lastRt = rt; }
+		focus.look();
 		if(winFrames){ winFrames.tick(now); }
 		quality.frame(now, xrFrame, refSpace);
-		const dt = last === null ? 0 : Math.max(0, Math.min(0.1, (now - last) / 1000));
+		const real = last === null ? 0 : Math.max(0, Math.min(0.1, (now - last) / 1000));
+		const dt = focus.away ? 0 : real;      // 系统菜单盖着:会自己走的都停
 		last = now;
-		stepFade(dt);
+		stepFade(real);
 		if(recentered){
 			recentered = false;
 			headMeasured = false;
 			measureFrom = frames + 1;   // 下一帧起位姿已在新参考空间里
 			poseLive = true;
-			alignYaw = true;            // 重新居中 = 「我现在面对的就是正前方」:天球正面再对一次
+			alignYaw = !startYawFixed;  // 重新居中 = 「我现在面对的就是正前方」:天球正面再对一次
+			if(hud){ hud.recenter(); }
+			if(tucked){ tucked.p = null; }
 			state.orbHead = null;   // 捧在面前的球回到重新居中后的正前方
 			state.orbYaw = 0;
 			if(panelMesh && panelMesh.visible){ placePanel(); }
 		}
-		// 系统菜单盖在上面时不读手柄(键松开前的状态也清掉,回来不会误触发)
-		const s = sessionVisible(session) ? readSticks(session) : { x: 0, y: 0, a: false, b: false, squeeze: false, src: null };
-		// 握把:锁定 / 解锁(没选中但指着一颗:选中并锁定)
-		if(s.squeeze && !gripWas && ins){
-			if(aimOrigin){ lastAimOrigin = aimOrigin; holo.sideKey = null; }
-			const did = ins.grip();
-			if(did === 'lock' || did === 'unlock'){ pulse(s.src, 0.6, 40); }
-		}
-		gripWas = s.squeeze;
-		if(s.b && !bWas){
-			forgetDowns();   // 扣着扳机指着把手时按 B:松手不再按把手再开合一次
-			setPanelOpen(!ctl.open);
-		}
-		bWas = s.b;
-		if(s.a && !aWas){
-			setView(state.view === VIEW_INSIDE ? VIEW_ORB : VIEW_INSIDE);
-			ctl.refresh();
-		}
-		aWas = s.a;
-		const v = VIEWS[state.view];
-		if(state.view === VIEW_INSIDE){
-			// 分段转向:推过阈值转一步并轻震一下,回中后才能再转(锁定中转身 = 解除锁定)
-			if(!snapArmed && Math.abs(s.x) < SNAP_OFF){
-				snapArmed = true;
-			}
-			if(snapArmed && Math.abs(s.x) > SNAP_ON){
-				if(ins){ ins.unlock(); }
-				state.q = qnorm(qmul(qyaw(Math.sign(s.x) * SNAP), state.q));   // 往右推 = 人往右转一步(天球相对人往左挪),与头显上通行的分段转向同向
-				snapArmed = false;
-				pulse(s.src, 0.2, 14);
-			}
-			// 上下:放大镜(前推放大、后拉缩小,拉回 1 倍就收起)。站在球心时缩放整个天球角度不变、看不出变化,所以这里换成放大镜
-			if(dz(s.y)){
-				const before = state.lens;
-				state.lens = Math.min(LENS_MAX, Math.max(1, state.lens * Math.exp(-dz(s.y) * dt * 1.6)));
-				if(before <= 1.04 && state.lens > 1.04){ pulse(s.src, 0.15, 12); }
-			}
-		}else{
-			if(dz(s.x)){
-				if(ins){ ins.unlock(); }
-				state.q = qnorm(qmul(qyaw(-dz(s.x) * dt * 1.6), state.q));
-			}
-			state.userScale = Math.min(v.scaleMax, Math.max(v.scaleMin, state.userScale * (1 - dz(s.y) * dt * 1.2)));
-		}
-		const g = gestures.frame(xrFrame, refSpace, dt);
-		doMicro(micro.frame(session, now));
-		if(g.zoom !== 1){
-			if(state.view === VIEW_INSIDE){
-				state.lens = Math.min(LENS_MAX, Math.max(1, state.lens * lensZoom(g.zoom)));
-			}else{
-				state.userScale = Math.min(v.scaleMax, Math.max(v.scaleMin, state.userScale * g.zoom));
-			}
-		}
-		// 头位:开场头两帧 XR 相机位姿还没更新,之后取一次实测值(坐着用也能正好在球心),只取一次,免得球跟着头晃
-		if(!headMeasured && frames >= measureFrom && renderer.xr.getCamera){
-			const cam = renderer.xr.getCamera();
-			const y = cam && cam.position ? cam.position.y : 0;
-			if(y > HEAD_MIN_Y || (y > 0.05 && (poseLive || frames - measureFrom >= HEAD_FALLBACK_FRAMES))){
-				head.set(cam.position.x, cam.position.y, cam.position.z);
-				headMeasured = true;
-				placeHandle(true);
-				if(panelMesh && panelMesh.visible){
-					placePanel();   // 重新居中后面板当帧按旧头位摆过一次,测到新头位再按它摆正
-				}
-				if(!state.orbHead){
-					state.orbHead = head.clone();
-					state.orbYaw = yawOfHead();
-				}
-				if(alignYaw){
-					alignYaw = false;
-					state.q = qyaw(yawOfHead());   // 天球正面对着人(测到得晚也照样对上)
-				}
-			}
-		}
+		ctx.now = now; ctx.dt = dt; ctx.real = real; ctx.away = focus.away; ctx.xrFrame = xrFrame; ctx.refSpace = refSpace;
+		if(target.beforeFrame){ hook('beforeFrame', fillCtx()); }
+		syncViews();
+		const { g, src } = readInputs(xrFrame, now, dt);
+		measureHead();
 		frames += 1;
 		if(frames === STEADY_FRAMES){ roomSteady(); }
-		// 捧在面前时人走进球里:换成站在球心。量到球「应在」的位置(本帧 place 之前 scene 还停在上一帧:
+		// 从外面看时人走进球里:换成站在里头。量到球「应在」的位置(本帧 place 之前 scene 还停在上一帧:
 		// 刚按 A 换过来的那一帧它还在头上,按它量会当场判成走进去、立刻弹回站在球心)
-		if(state.view === VIEW_ORB && headMeasured && !state.blend){
-			const hn = headNow();
-			const rr = VIEWS[VIEW_ORB].radiusM * state.userScale;
-			if(vlen(sub(v3(hn.x, hn.y, hn.z), orbCentre())) < rr * WALK_IN){
-				walkIn();
-				ctl.refresh();
-				pulse(s.src, 0.4, 30);
-			}
+		if(!viewNow().near && headMeasured && !state.blend && !flatOn() && vlen(sub(headNow(), ballCentre())) < ballRadius() * viewNow().walkIn){
+			walkIn();
+			ctl.refresh();
+			pulse(src, 0.4, 30);
 		}
 		if(state.blend){
 			state.blend.t += dt;
@@ -2003,146 +2366,64 @@ export async function enterThreeXR(target, { xr = navigator.xr, onEnd, view = VI
 		}
 		updateLock(dt);
 		place();
-		const inside = state.view === VIEW_INSIDE;
-		applyLabelSides(scene, inside, sidedLabels);
-		if(inside !== lastInside){
-			lastInside = inside;
-			applyInsideHide(inside);
-		}
-		if(legible && frames % LEGIBLE_FRAMES === 1){
-			try{
-				eyeResolution();
-				legible.syncLines();
-				legible.syncSprites(headNow());
-			}catch(e){
-				legible = null;   // 某个模块的线对不上:放弃加粗,不影响沉浸
+		const inside = viewNow().near;
+		if(care){
+			care.clear();
+			if(care.due()){
+				careFor(inside);
+			}else if(inside !== lastInside){
+				care.sides(inside);
+			}
+			if(inside !== lastInside){
+				lastInside = inside;
+				applyInsideHide(inside);
 			}
 		}
 		stepBackdrop();
-		handGroups.forEach((h)=>dots.update(h));
-		stepPluck(xrFrame, dt);
-		stepStrum(dt);
+		for(let i = 0; i < fxHands.length; i += 1){ if(fxHands[i]){ dots.update(fxHands[i], sideOf(i)); } }
+		if(target.afterPlace){ hook('afterPlace', fillCtx()); }
+		if(flat){ flat.step({ dt, head: camV(), look: gazeDir(), busy: ctl.open }); }
+		holding.step(xrFrame, refSpace, dt);
+		if(tucked){ untuckPanel(); }
+		stepHolds(dt);
+		stepPresses(dt);
+		stepSlides();
+		stepDrag(dt);
+		stepLensTop(dt);
+		if(strum){ strum.step(dt); }
 		fx.step(dt, fxHands, headNow());
+		stepAway(dt);
 		placeHandle(false);   // 先定把手朝向,提示跟着它摆(同一帧里两者朝向一致)
-		// 提示:开场几秒、在把手上方,之后收起
-		if(hintMesh){
-			const hintWas = hintLeft;
-			hintLeft -= dt;
-			// 捏合那页自己显示完(不是开面板收掉的),头显支持微手势的再接一页微手势;之后再接一页招牌动作(各每次沉浸一次)
-			if(hintWas > 0 && hintLeft <= 0 && !ctl.open){
-				if(hintPage === 0 && !microHinted && hands && microShown()){
-					microHinted = true;
-					hintPage = 1;
-					hintLeft = HINT_SECONDS;
-					hintMesh.userData.repaint();
-				}else if(hintPage < 2 && !moreHinted){
-					moreHinted = true;
-					hintPage = 2;
-					hintLeft = HINT_SECONDS;
-					hintMesh.userData.repaint();
-				}
-			}
-			hintMesh.visible = hintLeft > 0;
-			if(hintMesh.visible){
-				const h = headNow();
-				const p = panelPose(h, handleYaw, HINT_POSE);
-				hintMesh.position.set(p.x, p.y, p.z);
-				hintMesh.lookAt(h.x, h.y, h.z);
-			}
-		}
-		// 射线:落到板上就截短到落点、变亮并在落点亮一个小圈;两只手都指着板时,指在按钮上的那只说了算
-		let hover = null;
-		let hoverBy = null;
-		let aimed = null;
-		let aimedBy = null;
-		let cardHit = null;
-		uiHands.clear();
-		aimOrigin = null;
-		controllers.forEach((c)=>{
-			const hit0 = pick(c);
-			// 射线落在卡片透明的下半截:不算点在卡上(穿过去照样指星)
-			const hit = hit0 && hit0.target === 'card' && !(ins && onCardBody(ins.layout, cardUv(hit0.uv).v)) ? null : hit0;
-			// 没落在板上:看它指着哪颗星(按过扳机的那只手优先)
-			const star = !hit && !g.mode && !lensOn() ? aimAt(c) : null;   // 两手正在缩放 / 放大镜开着:手不指星
-			if(star && (!aimed || c === activeHand)){
-				aimed = star;
-				aimedBy = c;
-				aimOrigin = c.userData.ray ? c.userData.ray.origin : null;
-			}
-			if(hit && hit.target === 'card' && !cardHit){
-				cardHit = hit;
-			}
-			const onUiBtn = hit && (hit.target === 'card'
-				? !!(ins && hit.uv && cardStopsToss(ins.layout, cardUv(hit.uv).u, cardUv(hit.uv).v))   // 卡片按 cardHoverAt 同一套坐标
-				: onButton(hit));
-			if(c.userData.src && onUiBtn){
-				uiHands.add(c.userData.src);   // 指在按钮上(卡片上空白处不算:往外抛时射线常从卡片上扫过)
-			}
-			const line = c.userData.line;
-			if(line){
-				line.scale.z = hit ? Math.max(0.05, hit.distance) : (star ? 2.4 : RAY_IDLE.length);
-				line.material.opacity = hit || star ? RAY_AIM.opacity : RAY_IDLE.opacity;
-			}
-			const r = c.userData.reticle;
-			if(r){
-				r.visible = !!(hit && hit.point);
-				if(r.visible){
-					const h = headNow();
-					r.position.copy(hit.point);
-					r.lookAt(h.x, h.y, h.z);
-				}
-			}
-			if(hit && hit.target !== 'card' && (!hover || (!onButton(hover) && onButton(hit)))){
-				hover = hit;
-				hoverBy = c;
-			}
-		});
-		if(ins && lensOn()){
-			aimed = stepLensAim(dt);   // 放大镜:镜心对着的那颗当「指着」,停一会儿就选中
-			aimedBy = null;
-		}else if(lensAim.key !== null || lensAim.target){
-			lensAim.key = null; lensAim.t = 0; lensAim.target = null;   // 镜子收了:下次打开从头计,不拿上回镜心那颗
-		}
-		if(ins){
-			if(ins.aim(aimed)){
-				if(aimed){ pulse(aimedBy && aimedBy.userData.src, 0.08, 8); }   // 震指着它的那只手(还没按过扳机也震)
-			}
-			cardAimed = !!cardHit;
-			if(ins.cardHoverAt(cardHit ? cardUv(cardHit.uv) : null) && ins.cardHover){
-				pulse(activeHand && activeHand.userData.src, 0.1, 8);
-			}
-			ins.tick(dt);
-			updateHud();
-		}
+		stepHint(dt);
+		aimHands(!!g.mode, dt);
+		readEyes(xrCam(), eyes);
 		updateLens(dt);
-		const wasHover = ctl.hover;
-		ctl.hoverAt(hover ? hover.target : null, hover ? hover.uv : null);
-		if(ctl.hover && ctl.hover !== wasHover && hoverBy){
-			pulse(hoverBy.userData.src, 0.12, 10);   // 移到新按钮上:轻轻一下
+		stepPanel(dt);
+		if(quads){ quads.sync(xrFrame); }
+		if(target.beforeRender){
+			eyes.lens = state.lens;
+			eyes.camera = xrCam();
+			eyes.dir = ctx.gaze;
+			eyes.up = ctx.headUp;
+			hook('beforeRender', eyes);
 		}
-		ctl.tick(dt);
-		// 面板内容跟着应用状态走(时间、命盘、显示项……):每隔几帧比一次指纹,变了才重画
-		if(ctl.open && frames % REFRESH_FRAMES === 0){
-			ctl.refresh();
-		}
-		if(ctl.dirty.panel && ctl.open){
-			panelMesh.userData.repaint();
-			ctl.dirty.panel = false;
-		}
-		if(ctl.dirty.handle){
-			handleMesh.userData.repaint();
-			ctl.dirty.handle = false;
-		}
-		syncComp(xrFrame);
+		if(rt !== undefined){ rebind(rt); }
 		renderer.autoClear = true;
 		if(under && backdrop.visible){
 			renderer.render(under, camera);
 			renderer.autoClear = false;
+			clearDepth();
 		}
+		// 看得见房间、面前又是平面盘:原来的天空让开(只清画面不画)
+		const cover = !!flat && flat.covers, shown = scene.visible;
+		if(cover){ scene.visible = false; }
 		renderer.render(scene, camera);
+		if(cover){ scene.visible = shown; }
+		if(target.afterRender){ hook('afterRender', eyes); }
 		renderer.autoClear = false;
+		clearDepth();
 		renderer.render(overlay, camera);
 		renderer.autoClear = saved.autoClear;
-	});
+	}));
 	return finished;
 }

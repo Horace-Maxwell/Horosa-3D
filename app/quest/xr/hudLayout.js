@@ -1,6 +1,7 @@
-// 全息界面在空间里的摆位(纯数据,两种引擎共用):准星、名牌、信息卡、引线都按「从眼睛看过去」的方向摆。
-// 准星不放在星的真实距离上(天文馆的星在几百米外),而放在 HUD 深度:最多 maxDist 米,星更近就略近于星。
-// 角大小固定(离得远就放大),看哪儿都一样大。handed:three.js 是右手系,Babylon 缺省左手系(「右边」的叉乘次序不同)。
+// 全息界面在空间里的摆位(纯数据):准星、名牌、信息卡、引线都按「从眼睛看过去」的方向摆。
+// 准星与名牌放在星那么远的地方,角大小固定(离得远就放大)。原先放在眼前两米二:两只眼睛隔着六厘米多,盯着远处的星看时,
+// 左眼里圈偏右、右眼里圈偏左,各偏 0.8 度 —— 圈的半径才 1.7 度,看着就是两个圈、哪个都没套住星。
+// handed:坐标是右手系(three,缺省)还是左手系(「右边」的叉乘次序不同)。
 import { v3, add, sub, scale, cross, norm, len, dot } from './vecMath';
 
 const UP = v3(0, 1, 0);
@@ -10,7 +11,7 @@ const DEG = Math.PI / 180;
 export const TAG_DEG = 20;
 export const CARD_DEG = 30;
 
-export function hudFrame(head, target, { maxDist = 2.2, handed = 'right' } = {}){
+export function hudFrame(head, target, { maxDist = Infinity, handed = 'right' } = {}){
 	const to = sub(target, head);
 	const dist = len(to);
 	const dir = norm(to);
@@ -20,11 +21,11 @@ export function hudFrame(head, target, { maxDist = 2.2, handed = 'right' } = {})
 	}
 	right = norm(right);
 	const up = norm(handed === 'left' ? cross(dir, right) : cross(right, dir));
-	const D = Math.max(0.3, Math.min(maxDist, dist * 0.95));
+	const D = Math.max(0.3, Math.min(maxDist, dist));
 	return { head, dir, dist, D, right, up, handed };
 }
 
-// 准星:在 HUD 深度、角直径 deg 度
+// 准星:在星那么远、角直径 deg 度
 export function reticlePose(f, deg = 3.2){
 	return { pos: add(f.head, scale(f.dir, f.D)), size: 2 * f.D * Math.tan(deg / 2 * DEG) };
 }
@@ -67,10 +68,12 @@ export function cardSide(st, key, f, hand){
 	return st.side;
 }
 
-// 信息卡:在 cardDist 处、目标方向偏右;卡顶比目标略高。ratio = 卡片有内容那一截占整张画布的比例
-// 返回 { pos(卡心), k(缩放), from(引线起点:目标方向上的点), to(引线终点:卡片左上角附近) }
+// 信息卡:在 cardDist 处、目标方向偏右;卡心尽量在平视略高处,离目标的高低差不超过 CARD_OFF 度(原来整张挂在目标下面,看着星时下半截落在视野外头)。
+// ratio = 卡片有内容那一截占整张画布的比例。返回 { pos(卡心), k(缩放), from(引线起点:目标方向上的点), to(引线终点:卡片靠星那条边上、与星一样高的地方) }
 // side:1 = 目标右边(缺省),−1 = 左边(指着它的手在右边时放左边,免得射线正好穿过卡片)
-// over:开着的调整面板 { center, width, height }(正对着眼睛):卡片会和它叠上时抬到面板上沿以上(找星页一点就出卡,不抬的话下半截被面板挡住)
+// over:开着的菜单 { center, width, height }(正对着眼睛):卡片会和它叠上时抬到面板上沿以上(找星页一点就出卡,不抬的话下半截被面板挡住)
+const CARD_REST = 6;           // 卡心想待的高度(度)
+const CARD_OFF = 12;
 export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = CARD_DEG, gapDeg = 4, side = 1, over = null } = {}){
 	const d = Math.min(cardDist, f.D);
 	const k = (2 * d * Math.tan(cardDeg / 2 * DEG)) / cardM.width;
@@ -78,12 +81,21 @@ export function cardPose(f, cardM, ratio, { cardDist = 1.45, cardDeg = CARD_DEG,
 	const h = cardM.height * k * ratio;
 	const at = add(f.head, scale(f.dir, d));
 	const gap = d * Math.tan(gapDeg * DEG);
-	const topAbove = d * Math.tan(3 * DEG);
+	const starAlt = Math.asin(Math.max(-1, Math.min(1, f.dir.y))) / DEG;
+	const most = Math.max(0, Math.min(CARD_OFF, Math.atan(h / 2 / d) / DEG - 3));      // 矮卡片:星仍要落在上下沿以内
+	const rise = d * Math.tan(Math.max(-most, Math.min(most, CARD_REST - starAlt)) * DEG);
 	const sr = scale(f.right, side < 0 ? -1 : 1);
-	const c = add(at, add(scale(sr, gap + w / 2), scale(f.up, topAbove - h / 2)));
-	const corner = add(at, add(scale(sr, gap), scale(f.up, topAbove - Math.min(h * 0.08, d * 0.04))));
+	const c = add(at, add(scale(sr, gap + w / 2), scale(f.up, rise)));
+	const corner = add(at, scale(sr, gap));
 	const lift = over ? sub(liftOver(f.head, c, w, h, over), c) : v3();
-	return { pos: add(c, lift), k, w, h, from: add(at, scale(sr, d * Math.tan(1.8 * DEG))), to: add(corner, lift) };
+	return { pos: add(c, lift), k, w, h, lifted: !!(over && len(lift) > 1e-6), from: add(at, scale(sr, d * Math.tan(1.8 * DEG))), to: add(corner, lift) };
+}
+
+// 面前开着一张平面盘:卡片贴着盘的外侧放(side:1 = 盘的右边),不压着盘。b 见 flat/unfold 的 boardAt
+const WALL_DEG = 28 * DEG, WALL_GAP = 1.5 * DEG, WALL_UP = 2 * DEG, WALL_MOST = 37 * DEG;      // 盘很大时宁可压着一点外圈:再偏就得扭头去看
+export function wallPose(f, b, cardM, ratio, side){
+	const c = polar(f.head, b.P), r = Math.max(0.9, c.r), k = 2 * r * Math.tan(WALL_DEG / 2) / cardM.width, yaw = c.yaw - (side < 0 ? -1 : 1) * Math.min(WALL_MOST, Math.atan(b.width / 2 / c.r) + WALL_DEG / 2 + WALL_GAP), alt = c.alt + WALL_UP;
+	return { pos: add(f.head, scale(v3(Math.sin(yaw) * Math.cos(alt), Math.sin(alt), Math.cos(yaw) * Math.cos(alt)), r)), k, w: cardM.width * k, h: cardM.height * k * ratio, lifted: false };
 }
 
 // 卡心绕着头往上转,转到卡片下沿高出面板上沿 LIFT_GAP 度;左右错得开、本来就在上面的不动
@@ -93,6 +105,27 @@ const polar = (head, p)=>{
 	const d = sub(p, head);
 	return { r: len(d), yaw: Math.atan2(d.x, d.z), alt: Math.atan2(d.y, Math.hypot(d.x, d.z)) };
 };
+// 提示板与信息卡叠上了:提示板绕着人往卡片外头挪(哪边近往哪边,挪开了就不再换边)。返回 { yaw, side },side 下一帧交回来(0 = 没挪)
+//   yaw = 提示板原来的朝向(同 panelPose:0 = −Z);hint = { width, height, dist, drop };card = { center, width, height }(null = 没开着)
+const HINT_GAP = 1.5 * DEG;
+export function hintClear(head, yaw, hint, card, was = 0){
+	if(!card){ return { yaw, side: 0 }; }
+	const d = sub(card.center, head);
+	const r = len(d);
+	const at = Math.atan2(-d.x, -d.z);
+	const need = Math.atan(card.width / 2 / r) + Math.atan(hint.width / 2 / hint.dist) + HINT_GAP;
+	const tall = Math.atan(card.height / 2 / r) + Math.atan(hint.height / 2 / hint.dist);
+	const off = Math.atan2(Math.sin(yaw - at), Math.cos(yaw - at));
+	const lap = Math.abs(Math.atan2(d.y, Math.hypot(d.x, d.z)) + Math.atan(hint.drop / hint.dist)) < tall;
+	if(Math.abs(off) >= need || !(lap || was)){ return { yaw, side: 0 }; }
+	const side = was || (off > 0 ? 1 : -1);
+	return { yaw: at + side * need, side };
+}
+
+// 卡片(心在 c,宽 w 高 h)正压着开着的面板吗
+const TOUCHING = 0.5 * DEG;
+export const onPanel = (head, c, w, h, over)=>polar(head, liftOver(head, c, w, h, over)).alt - polar(head, c).alt > TOUCHING;
+
 function liftOver(head, c, w, h, over){
 	const p = polar(head, over.center);
 	const a = polar(head, c);

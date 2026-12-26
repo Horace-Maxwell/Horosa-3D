@@ -28,7 +28,7 @@ export function compLayersSupported(session, Binding = (typeof XRWebGLBinding !=
 	return !f || (typeof f.indexOf === 'function' && f.indexOf(LAYERS_FEATURE) >= 0);
 }
 
-// 列主序 4×4(three 的 elements;Babylon 的 m 数组按同样的下标存平移)拆成 quad 层的位姿。
+// 列主序 4×4(three 的 matrixWorld.elements)拆成 quad 层的位姿。
 // 板的几何体宽 geoW、高 geoH(本地单位),朝本地 +Z;crop = 板只显示画布上面那一截的比例(1 = 整张):
 // quad 层按整张画布建(不能只取贴图的一截),中心下移到整张画布的中心,下面多出的那截在投影层的洞外,看不见
 export function quadPoseFromMatrix(e, geoW, geoH, crop = 1){
@@ -82,47 +82,11 @@ export function quatFromBasis(m00, m10, m20, m01, m11, m21, m02, m12, m22){
 	return { x: x / n, y: y / n, z: z / n, w: w / n };
 }
 
-// Babylon(左手系、人可被放大 k 倍、头显相机可挂在人节点下)的世界矩阵 → 参考空间(右手系、米)里的列主序矩阵。
-// 世界点先回到相机父节点里,再翻 Z、除以 k(与 WebXRCamera 把位姿换进场景的做法相反)
-export function babylonToRef(world, parentInv, k = 1){
-	const a = parentInv ? mul4(parentInv, world) : world.slice(0, 16);
-	const out = new Array(16);
-	for(let col = 0; col < 4; col++){
-		for(let row = 0; row < 4; row++){
-			const i = col * 4 + row;
-			const flip = (row === 2) !== (col === 2) ? -1 : 1;
-			out[i] = a[i] * flip;
-		}
-	}
-	const s = k > 0 ? 1 / k : 1;
-	for(let col = 0; col < 4; col++){
-		for(let row = 0; row < 3; row++){
-			out[col * 4 + row] *= s;
-		}
-	}
-	return out;
-}
-
-// 列主序 a × b
-export function mul4(a, b){
-	const o = new Array(16);
-	for(let col = 0; col < 4; col++){
-		for(let row = 0; row < 4; row++){
-			let s = 0;
-			for(let k = 0; k < 4; k++){
-				s += a[k * 4 + row] * b[col * 4 + k];
-			}
-			o[col * 4 + row] = s;
-		}
-	}
-	return o;
-}
-
 const near = (a, b)=>Math.abs(a - b) < 1e-6;
 
 // createCompLayers({ session, gl, space, getProjection, Binding?, Transform?, onError? }) →
 //   add(canvas)   一块板:返回句柄 { live, show(pose), hide(), mark(), remove() }
-//   setSpace(s)   参考空间换了(Babylon 挪人时换偏移空间):图层按新空间重建
+//   setSpace(s)   参考空间换了:图层按新空间重建
 //   frame(xrFrame) 每帧一次(引擎画之前):位姿、可见集合、需要时传贴图
 //   ok            false = 已退回(出过错 / 不支持)
 //   dispose()     释放所有板的图层(不改会话的图层表)

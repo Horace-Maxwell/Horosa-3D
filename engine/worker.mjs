@@ -14,6 +14,7 @@ import { loadPyodide } from './pyodide/pyodide.mjs';
 import { bootEngine, gunzip } from './boot.mjs';
 
 const base = new URL('./', import.meta.url);
+const WASM = 'pyodide/pyodide.asm.wasm';
 const t0 = performance.now();
 const timings = {};
 let stage = 'runtime';
@@ -50,27 +51,21 @@ async function getPacked(name){
 }
 
 // 快照只在本机已经存着时用:第一次打开时它还没下载,多下几兆换不来时间 —— 那一次逐个导入,快照随离线缓存在后台取
-async function getSnapshot(name){
-	try{
-		const url = new URL(`${name}.gz`, base).href;
-		if(!name || !(await self.caches.match(url))){
-			return null;
-		}
-		return new Uint8Array(await getPacked(`${name}.gz`));
-	}catch(e){
-		return null;
-	}
-}
+const kept = async (name)=>{ try{ return !!name && !!(await self.caches.match(new URL(name, base).href)); }catch(e){ return false; } };
 
 async function boot(){
 	const pack = getPacked('horosa.pack.gz');
 	pack.catch(()=>{});   // 在 bootEngine 里等它、报它;这里只为不留「没人接的失败」
-	const manifest = await (await get('manifest.json')).json();
+	// 运行时已经存着的:一上来就编,不等别的。没存着(第一次打开)就不抢,免得同一个文件下两遍
+	const wasm = kept(WASM).then((yes)=>(yes ? WebAssembly.compileStreaming(get(WASM)) : Promise.reject(new Error('没存着'))));
+	wasm.catch(()=>{});
+	const manifest = await (await get('manifest.json')).json(), image = manifest.snapshot && `${manifest.snapshot}.gz`;
 	const started = await bootEngine({
 		loadPyodide,
 		indexURL: new URL('pyodide/', base).href,
 		pack,
-		snapshot: getSnapshot(manifest.snapshot),
+		snapshot: await kept(image) ? getPacked(image).then((b)=>new Uint8Array(b)) : null,
+		wasm,
 		mark: (name)=>{ mark(name); stage = name === 'runtime' ? 'packages' : 'source'; },
 		options: { stderr: (s)=>console.debug('[engine]', s) },
 		onFallback: (e)=>console.warn('[engine] snapshot not usable, starting the long way', e),
@@ -85,7 +80,7 @@ async function boot(){
 function warmRest(paths){
 	const next = ()=>{
 		const p = paths.shift();
-		if(!p){ try{ engine.load_tables(); }catch(e){ console.debug('[engine] tables', e); } return; }
+		if(!p){ return; }
 		try{ engine.warm(p); }catch(e){ console.debug('[engine] warm failed', p, e); }
 		setTimeout(next, 200);
 	};
@@ -137,7 +132,7 @@ boot().then(()=>{
 	while(queue.length){
 		const m = queue.shift();
 		if(m.type === 'call'){
-			self.postMessage({ type: 'result', id: m.id, ok: false, error: '计算引擎没能启动' });
+			self.postMessage({ type: 'result', id: m.id, ok: false });      // 为什么没起来另有一条消息说;这里不写死一种语言
 		}
 	}
 });

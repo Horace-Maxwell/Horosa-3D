@@ -40,17 +40,38 @@ export function unpack(FS, buffer){
 	return index.length;
 }
 
+// 运行时(九兆多的 wasm)先编好再用:pyodide.mjs 自己是取一段编一段、编完才接着往下走,先编的话与取快照、取脚本同时进行。
+// 它只认 WebAssembly.instantiateStreaming 这一个入口:换掉它,只管接下来这一次,用完、没用上都换回去
+export function handOver(wasm){
+	const real = WebAssembly.instantiateStreaming;
+	if(!wasm || typeof real !== 'function'){ return ()=>{}; }
+	const back = ()=>{ if(WebAssembly.instantiateStreaming === mine){ WebAssembly.instantiateStreaming = real; } };
+	async function mine(source, imports){
+		back();
+		let module;
+		try{ module = await wasm; }catch(e){ return real.call(WebAssembly, source, imports); }      // 先编的那份没成:照它原来的办法
+		Promise.resolve(source).then((r)=>r && r.body && r.body.cancel()).catch(()=>{});      // 它自己另取的那份用不着了
+		return { module, instance: await WebAssembly.instantiate(module, imports) };
+	}
+	WebAssembly.instantiateStreaming = mine;
+	return back;
+}
+
 /**
  * @param o.loadPyodide  pyodide.mjs 的 loadPyodide
  * @param o.indexURL     运行时目录
  * @param o.pack         horosa.pack 的内容(已解压)的 Promise
- * @param o.snapshot     快照内容(已解压)的 Promise 或 null
+ * @param o.snapshot     快照内容(已解压),或它的 Promise;没有快照给 null(别给「结果是空的 Promise」:运行时一边等它一边先起,拿到空的就起坏了,只能从头再来)
+ * @param o.wasm         先编好的运行时(WebAssembly.Module 的 Promise),可不给
  * @param o.mark(stage)  进度:runtime / packages / source
  */
-export async function bootEngine({ loadPyodide, indexURL, pack, snapshot = null, mark = ()=>{}, options = {}, onFallback = ()=>{} }){
+export async function bootEngine({ loadPyodide, indexURL, pack, snapshot = null, wasm = null, mark = ()=>{}, options = {}, onFallback = ()=>{} }){
 	const base = { indexURL, env: { ...PY_ENV }, stdout: ()=>{}, ...options };
-	const image = await snapshot;
-	if(image){
+	if(snapshot){
+		// 不等快照到手就让运行时先起:取脚本、编 wasm 与取快照、解快照同时进行
+		const image = Promise.resolve(snapshot).then((x)=>{ if(!x || !x.length){ throw new Error('快照没取到'); } return x; });
+		image.catch(()=>{});
+		const back = handOver(wasm);
 		try{
 			const py = await loadPyodide({ ...base, _loadSnapshot: image });
 			mark('runtime');
@@ -62,6 +83,8 @@ export async function bootEngine({ loadPyodide, indexURL, pack, snapshot = null,
 			return { py, engine, mode: 'snapshot' };
 		}catch(e){
 			onFallback(e);   // 铺不回来:照普通办法起,慢一点但一定能用
+		}finally{
+			back();
 		}
 	}
 	const py = await loadPyodide(base);

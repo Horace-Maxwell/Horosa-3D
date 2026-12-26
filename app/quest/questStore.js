@@ -47,26 +47,29 @@ export function newProfileId(){
 	return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-// 读出全部命盘(坏条目丢弃,不让一条坏数据拖垮整页)
-export function loadProfiles(){
+// 存着的原样(只丢连编号都没有的):眼下读不懂的那几条不显示,但改别的盘时照原样留着,不能顺手抹掉
+function readKept(){
 	const list = readJson(PROFILES_KEY, []);
-	if(!Array.isArray(list)){
-		return [];
-	}
-	return list.filter((p)=>p && p.id && validateProfile(p).ok);
+	return Array.isArray(list) ? list.filter((p)=>p && p.id) : [];
+}
+const readable = (list)=>list.filter((p)=>validateProfile(p).ok);
+
+// 读出全部命盘(坏条目不给,不让一条坏数据拖垮整页)
+export function loadProfiles(){
+	return readable(readKept());
 }
 
-// 新增或覆盖(按 id),最近改的排最前
+// 新增或覆盖(按 id),最近改的排最前。存满了不收新的:挤掉最早的那张等于悄悄删人家的盘
 export function saveProfile(profile){
-	const list = loadProfiles().filter((p)=>p.id !== profile.id);
-	const next = [{ ...profile, updatedAt: Date.now() }, ...list].slice(0, MAX_PROFILES);
-	return writeJson(PROFILES_KEY, next) ? next : list;
+	const kept = readKept(), rest = kept.filter((p)=>p.id !== profile.id);
+	if(rest.length === kept.length && readable(kept).length >= MAX_PROFILES){ return readable(kept); }
+	const next = [{ ...profile, updatedAt: Date.now() }, ...rest];
+	return writeJson(PROFILES_KEY, next) ? readable(next) : loadProfiles();   // 没写进去:存着什么就还是什么(覆盖旧盘没成时,旧的那份还在)
 }
 
 export function removeProfile(id){
-	const next = loadProfiles().filter((p)=>p.id !== id);
-	writeJson(PROFILES_KEY, next);
-	return next;
+	const next = readKept().filter((p)=>p.id !== id);
+	return writeJson(PROFILES_KEY, next) ? readable(next) : loadProfiles();
 }
 
 export function loadSession(){

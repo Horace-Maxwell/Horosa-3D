@@ -1,7 +1,7 @@
 {
   "appName": "星阙 3D",
   "appNameEn": "Horosa 3D",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "pyodide": "314.0.8",
   "wheels": [
     "pyswisseph",
@@ -48,8 +48,8 @@
   ],
   "packageName": "com.horosa.astro3d",
   "themeColor": "#0f0e0c",
-  "descriptionZh": "星阙的天文馆、3D 星盘与主限法天球。全部计算在头显本机完成,不联网、不上传数据。",
-  "descriptionEn": "Planetarium, 3D chart and primary-direction sphere from Horosa. All computation runs on the headset; no network, no data upload.",
+  "descriptionZh": "星阙的天文馆、3D 星盘与主限法天球。全部计算在头显本机完成,不上传数据;文件下载完以后断网可用。",
+  "descriptionEn": "Planetarium, 3D chart and primary-direction sphere from Horosa. All computation runs on the headset; no data is uploaded, and it works offline once its files are downloaded.",
   "signingSha256": [
     "4F:EC:02:AB:72:1A:1D:9F:A7:FE:16:6D:9D:97:8A:25:34:D3:95:18:07:EE:29:6E:C3:A7:B1:42:56:C0:07:FD"
   ],

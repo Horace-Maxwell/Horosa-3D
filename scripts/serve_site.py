@@ -19,6 +19,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                              '.whl': 'application/zip', '.zip': 'application/zip',
                              '.webmanifest': 'application/manifest+json'})
 
+    def send_head(self):
+        # 换接到一份更早的站点时(scripts/quest_boot.mjs 的 via),按改动时间比会答「没变」,浏览器就换不到那一版:这一个文件总给全文
+        if self.path.split('?')[0].endswith('/sw.js'):
+            del self.headers['If-Modified-Since']
+        return super().send_head()
+
     def end_headers(self):
         # 离线缓存脚本本身每次都要能取到最新的(浏览器据此发现新版本)
         if self.path.split('?')[0].endswith('/sw.js'):

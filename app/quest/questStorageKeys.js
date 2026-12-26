@@ -16,6 +16,10 @@ export const QUEST_STORAGE_KEYS = [
 	{ key: 'horosa.quest.roomLook.v1', kind: 'device-local', backup: false, label: '头显版看见房间时压暗还是全亮' },
 	{ key: 'horosa.quest.roomTry.v1', kind: 'device-local', backup: false, label: '头显版正在试开混合现实会话(没成就关掉)' },
 	{ key: 'horosa.quest.ambience.v1', kind: 'device-local', backup: false, label: '头显版天文馆环境声开关' },
+	{ key: 'horosa.quest.chartPrefs.v1', kind: 'settings', backup: true, format: 'json', label: '头显版 3D 星盘显示哪些星体、希腊点、盘面选项与容许度' },
+	{ key: 'horosa.quest.skyStock.v1', kind: 'cache', label: '头显版天文馆的星历存货(引擎算好的一段,没了会再要)' },
+	{ key: 'horosa.quest.nextOpen.v1', kind: 'cache', label: '头显版下次打开会是哪一页、哪一刻(启动脚本看的,没了会再记)' },
+	{ key: 'horosa.quest.keep.v1', kind: 'device-local', backup: false, label: '头显版换模块时最多留着几个不拆(测速用;没有就照缺省)' },
 	{ key: 'horosa.quest.lang.v1', kind: 'settings', backup: true, format: 'text', label: '头显版界面语言(英文 / 中文)' },
 ];
 

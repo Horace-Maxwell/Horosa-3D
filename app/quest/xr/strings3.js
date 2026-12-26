@@ -23,11 +23,18 @@ export function createStrings(overlay, res = ()=>[0, 0]){
 			segs[i * 6 + 5] = pts[i * 3 + 5];
 		}
 	};
+	// 原线藏起 / 放回:有自己的线对象就改它的 visible;合批画的交给它的 hide(on)
+	const cover = (e, on)=>{
+		if(typeof e.item.hide === 'function'){ e.item.hide(on); return; }
+		const line = e.item.line;
+		if(!line){ return; }
+		line.visible = on ? false : e.wasVisible;
+		if(line.userData){ if(on){ line.userData.questStrum = true; } else { delete line.userData.questStrum; } }   // 相位线表照样算它(见 chartAspects)
+	};
+	const endsOf = (it)=>(typeof it.ends === 'function' ? it.ends() : lineEnds(it.line));
+	const colorOf = (it)=>{ const m = it.line && it.line.material; return m && m.color ? m.color.getHex() : (Number.isFinite(it.color) ? it.color : 0xffffff); };
 	const restore = (e)=>{
-		if(e.item.line){
-			e.item.line.visible = e.wasVisible;
-			if(e.item.line.userData){ delete e.item.line.userData.questStrum; }
-		}
+		cover(e, false);
 		if(e.mesh && e.mesh.parent){ e.mesh.parent.remove(e.mesh); }
 		if(e.geo){ e.geo.dispose(); }
 		if(e.mat){ e.mat.dispose(); }
@@ -42,8 +49,7 @@ export function createStrings(overlay, res = ()=>[0, 0]){
 			let e = live.get(item.key);
 			if(!e){
 				try{
-					const src = item.line && item.line.material;
-					const color = src && src.color ? src.color.getHex() : 0xffffff;
+					const color = colorOf(item);
 					const geo = new LineSegmentsGeometry();
 					stringPoints(item.a, item.b, { x: 0, y: 0, z: 0 }, 0, pts);
 					fill();
@@ -61,13 +67,11 @@ export function createStrings(overlay, res = ()=>[0, 0]){
 					return false;   // 抖不起来:声音照样响
 				}
 			}
-			e.item = { ...item, line: e.item.line || item.line };
+			// 盘在换时刻时线对象会重建:一直对着头一次拨的那条,停了放回的也是它
+			e.item = e.item.line ? { ...item, line: e.item.line } : { ...item };
 			e.t = 0;
 			e.side = wobbleSide(item.a, item.b, eye || { x: 0, y: 1.6, z: 0 });
-			if(e.item.line){
-				e.item.line.visible = false;
-				if(e.item.line.userData){ e.item.line.userData.questStrum = true; }   // 相位线表照样算它(见 chartAspects)
-			}
+			cover(e, true);
 			return true;
 		},
 		step(dt){
@@ -83,7 +87,7 @@ export function createStrings(overlay, res = ()=>[0, 0]){
 					return;
 				}
 				// 天球这时可能刚转过(拇指划、摇杆):两端按线此刻的世界位置算
-				const ends = lineEnds(e.item.line);
+				const ends = endsOf(e.item);
 				if(ends){
 					e.item.a = ends.a;
 					e.item.b = ends.b;

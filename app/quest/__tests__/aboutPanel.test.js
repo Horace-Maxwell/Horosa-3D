@@ -38,12 +38,20 @@ test('面板给出 AGPL 声明、许可全文链接与第三方清单;Esc 关闭
 test('第三方清单里与仓库声明重合的条目,许可口径一致', ()=>{
 	const pairs = [['Swiss Ephemeris', 'AGPL-3.0', /Swiss Ephemeris[\s\S]*?License: GNU Affero General Public License, version 3/],
 		['flatlib', 'MIT', /## flatlib[\s\S]*?License: MIT License/],
-		['d3-celestial', 'BSD-3-Clause', /## d3-celestial[\s\S]*?License: BSD 3-Clause License/]];
+		['d3-celestial', 'BSD-3-Clause', /## d3-celestial[\s\S]*?License: BSD 3-Clause License/],
+		['Stellarium', 'GPL-2.0-or-later', /## 天文馆 sky data and pictures \(Stellarium[\s\S]*?GPL-2\.0-or-later/],
+		['银河全景图', '署名使用', /Milky Way panorama: Axel Mellinger[^\n]*used with attribution/],
+		['星座图画', 'Free Art License 1.3', /Constellation figures: Johan Meuris, Free Art License 1\.3/],
+		['GeoNames', 'CC BY 4.0', /## GeoNames[\s\S]*?Creative Commons Attribution 4\.0/]];
 	for(const [needle, lic, re] of pairs){
 		const row = THIRD_PARTY.find((t)=>t.name.includes(needle));
 		expect(row && row.license).toBe(lic);
 		expect(re.test(NOTICES)).toBe(true);
 	}
+	// 每张行星表面图的作者都在声明里写着
+	const maps = THIRD_PARTY.find((t)=>t.key === 'Surface maps').holder.replace(/ 等$/, '').split('、');
+	maps.forEach((who)=>expect(NOTICES).toContain(who));
+	expect(THIRD_PARTY.some((t)=>/babylon/i.test(t.name))).toBe(false);      // 已经不用了
 });
 
 test('没有离线缓存接管时,内容版本为 null', async ()=>{

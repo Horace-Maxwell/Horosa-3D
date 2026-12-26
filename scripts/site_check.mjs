@@ -17,10 +17,11 @@ const page = await context.newPage();
 await page.addInitScript(()=>{ try{ localStorage.setItem('horosa.quest.lang.v1', 'zh'); }catch(e){} });
 const errors = [];
 page.on('console', (m)=>{ if(m.type() === 'error'){ errors.push(m.text().slice(0, 300)); } });
-page.on('pageerror', (e)=>errors.push(`pageerror: ${e.message.slice(0, 300)}`));
+const fatal = [];      // 有一条就不算过:站外请求、没人接住的异常(断网那一步的控制台报错只列出来)
+page.on('pageerror', (e)=>fatal.push(`pageerror: ${e.message.slice(0, 300)}`));
 // 头显版承诺不联网:除本站以外的请求一条都不许有
 const own = new URL(url).origin;
-page.on('request', (r)=>{ if(/^(https?|wss?):/.test(r.url()) && new URL(r.url()).origin !== own){ errors.push(`站外请求:${r.url().slice(0, 200)}`); } });
+page.on('request', (r)=>{ if(/^(https?|wss?):/.test(r.url()) && new URL(r.url()).origin !== own){ fatal.push(`站外请求:${r.url().slice(0, 200)}`); } });
 const report = { steps: [] };
 const t0 = Date.now();
 const step = async (name, fn)=>{
@@ -39,10 +40,32 @@ const canvasPainted = async ()=>page.waitForFunction(()=>{
   const c = [...document.querySelectorAll('.quest-stage canvas')].find((x)=>x.width > 200 && x.height > 200);
   return !!c;
 }, null, { timeout: 120000 });
+// 画布在不等于画了东西:截下舞台正中那一块,数一数亮的像素
+const litShare = async ()=>{
+  const box = await page.locator('.quest-stage').first().boundingBox();
+  const clip = { x: box.x + box.width * 0.25, y: box.y + box.height * 0.25, width: box.width * 0.4, height: box.height * 0.42 };
+  const png = (await page.screenshot({ clip })).toString('base64');
+  return page.evaluate(async (b64)=>{
+    const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    const c = new OffscreenCanvas(img.width, img.height), g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, img.width, img.height).data;
+    let n = 0;
+    for(let i = 0; i < d.length; i += 4){ if(Math.max(d[i], d[i + 1], d[i + 2]) > 70){ n += 1; } }
+    return n / (d.length / 4);
+  }, png);
+};
+const drawn = async (what)=>{
+  let share = 0;
+  for(let i = 0; i < 20 && share < 0.0008; i += 1){ await page.waitForTimeout(500); share = await litShare(); }
+  if(share < 0.0008){ throw new Error(`${what}:舞台正中一片黑(亮的像素 ${(share * 100).toFixed(3)}%)`); }
+  return { lit: `${(share * 100).toFixed(2)}%` };
+};
 const openModule = async (label)=>{
   await page.getByRole('button', { name: label, exact: false }).first().click();
   await canvasPainted();
   await page.waitForTimeout(2500);
+  return drawn(label);
 };
 
 let failed = false;
@@ -99,8 +122,9 @@ try{
   report.failure = `${(e && e.message) || e}`.slice(0, 600);
 }
 report.errors = errors;
+report.fatal = fatal;
 report.totalMs = Date.now() - t0;
 fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 1));
 console.log(JSON.stringify(report, null, 1));
 await browser.close();
-process.exit(failed ? 1 : 0);
+process.exit(failed || fatal.length ? 1 : 0);

@@ -2,7 +2,7 @@
 // 真机(Quest 3 浏览器 157)上沉浸启动的应用里,会话一结束系统就把整个应用关掉,所以换模块绝不能真结束会话。
 import { createSessionKeeper, loadingDots, mergeSessionInit, isRelayedSession, replayInputSources, KEEP_SESSION_INIT, PARK_TIMEOUT_MS, FRAME_CRASHES, LAYER_SWEEP_MS } from '../xr/sessionKeeper';
 import { XR_STALL_MS, XR_FAIL_READ_MS } from '../xrLoading';
-import { releaseWhenDetached, releaseThreeRenderer, releaseBabylonEngine, loseContextOf } from '../xr/releaseGl';
+import { releaseWhenDetached, releaseThreeRenderer, loseContextOf } from '../xr/releaseGl';
 
 // 像浏览器的会话:监听按类型存;end() 派发结束;逐帧回调排队,tick() 跑一帧
 function fakeSession(){
@@ -267,6 +267,18 @@ test('停着时管家挂自己的图层画黑底 + 加载点(先试 baseLayer,�
 	}
 });
 
+test('加载画面还没起好会话就交出去了:不再把自己的图层挂上去(会把新引擎的顶掉)', async ()=>{
+	let open;
+	const gl = { makeXRCompatible: ()=>new Promise((r)=>{ open = r; }), getExtension: ()=>null }, Layer = jest.fn();
+	const { s, tm, k } = await liveKeeper({ doc: { createElement: ()=>({ getContext: ()=>gl }) }, Layer, Binding: null });
+	k.park(); const p = s.end(); await flush();
+	tm.runMs(1000); await p;                              // 起得太慢:最多等一秒,旧引擎先收尾
+	await k.xr.requestSession('immersive-vr', {});
+	const mine = { engine: 1 }; s.updateRenderState({ baseLayer: mine });
+	open(); await flush(); await flush();
+	expect(Layer).not.toHaveBeenCalled(); expect(s.renderState.baseLayer).toBe(mine); expect(s.rafs.size).toBe(0);
+});
+
 test('交接时补发输入源变化:带上会话里已有的全部输入源(没有输入源就不发)', ()=>{
 	const s = fakeSession();
 	s.inputSources = [{ handedness: 'left' }, { handedness: 'right' }];
@@ -316,7 +328,7 @@ describe('换模块时交还旧模块的显卡上下文', ()=>{
 		tm3.run();
 		expect(lose3).not.toHaveBeenCalled();
 	});
-	test('three 用 forceContextLoss;Babylon 用 WEBGL_lose_context(已丢的不再丢)', ()=>{
+	test('three 用 forceContextLoss;没有的用 WEBGL_lose_context(已丢的不再丢)', ()=>{
 		const tm = timers();
 		const renderer = { domElement: { isConnected: false }, forceContextLoss: jest.fn() };
 		releaseThreeRenderer(renderer, tm);
@@ -324,8 +336,7 @@ describe('换模块时交还旧模块的显卡上下文', ()=>{
 		expect(renderer.forceContextLoss).toHaveBeenCalledTimes(1);
 		const ext = { loseContext: jest.fn() };
 		const gl = { getExtension: ()=>ext, isContextLost: ()=>false };
-		const engine = { getRenderingCanvas: ()=>({ isConnected: false }), _gl: gl };
-		releaseBabylonEngine(engine, tm);
+		releaseThreeRenderer({ domElement: { isConnected: false }, getContext: ()=>gl }, tm);
 		tm.run();
 		expect(ext.loseContext).toHaveBeenCalledTimes(1);
 		expect(loseContextOf({ getExtension: ()=>ext, isContextLost: ()=>true })).toBe(false);
@@ -350,6 +361,33 @@ describe('接手启动脚本开好的会话', ()=>{
 		expect(painter.release).toHaveBeenCalledTimes(1);
 		expect(k.state).toBe('live');
 	});
+	test('新模块备料照它的节拍:加载画面画了几帧、会话还在不在;交给新引擎后还画着就还算,停了、会话没了就没有', async ()=>{
+		const s = fakeSession(), painter = { ready: Promise.resolve(), release: jest.fn(), stop: jest.fn(), frames: 3, stopped: false };
+		const k = createSessionKeeper({ xr: {}, doc: null, ...timers() });
+		expect([k.xr.picture(), k.xr.holding()]).toEqual([null, null]);
+		k.adopt(s, painter);
+		expect(k.xr.picture()).toBe(3); expect(k.xr.holding()).toBe(s);
+		painter.frames = 9;
+		await k.xr.requestSession('immersive-vr', {});
+		expect(k.xr.picture()).toBe(9); expect(k.xr.holding()).toBe(s);
+		painter.stopped = true; expect(k.xr.picture()).toBe(null);      // 新引擎的图层换上了
+		painter.stopped = false; s.end();
+		expect([k.xr.picture(), k.xr.holding()]).toEqual([null, null]);
+	});
+	test('三个小方块的那种加载画面也数帧、也记最长隔了多久;系统菜单盖着的那一段不算', async ()=>{
+		const gl = new Proxy({}, { get: (o, n)=>(n === 'getExtension' ? ()=>null : (n === 'then' ? undefined : ()=>({}))) }), doc = { createElement: ()=>({ getContext: ()=>gl }) };
+		const Layer = function(){ this.framebufferWidth = 100; this.framebufferHeight = 50; };
+		let t = 100; const clock = jest.spyOn(performance, 'now').mockImplementation(()=>t);
+		window.__horosaXRProbe = {};
+		const { s, k } = await liveKeeper({ doc, Layer, Binding: null });
+		k.park(); const ended = s.end(); await flush();
+		const go = (ms)=>{ t += ms; s.tick(t); };
+		go(0); await ended; go(14); go(60); go(14);
+		expect(k.xr.picture()).toBe(4);
+		s.visibilityState = 'visible-blurred'; go(5000); s.visibilityState = 'visible'; go(3000); go(14);
+		expect(window.__horosaXRProbe.long().pictures).toEqual([{ frames: 7, gap: 60, on: true }]);
+		clock.mockRestore(); delete window.__horosaXRProbe;
+	});
 	test('加载中会话被系统结束:停画、通知应用;换模块时用同一种加载画面', async ()=>{
 		const s = fakeSession();
 		const onLost = jest.fn();
@@ -371,6 +409,76 @@ describe('接手启动脚本开好的会话', ()=>{
 		// 交给它的逐帧回调不记进引擎的租期(新引擎接手后它还要接着画)
 		makePainter.mock.calls[0][1].raf(()=>{});
 		expect(live.s.rafs.size).toBe(1);
+	});
+});
+
+describe('加载画面上画的已经是真星空:交接时它在上面多盖几帧', ()=>{
+	const parked = async (sky = { at: {} })=>{
+		const p = { ready: Promise.resolve(), stopped: false, sky, layer: sky && 'P', bare: false, release: jest.fn(), stop: jest.fn() };
+		const { s, tm, k } = await liveKeeper({ makePainter: ()=>p });
+		k.park(); await s.end(); await flush();
+		return { s, tm, k, p };
+	};
+
+	test('新引擎的图层垫在下面;它画过五帧、加载牌也淡没了才撤上面那一层', async ()=>{
+		const { s, k, p } = await parked();
+		let ready = false;
+		expect(k.xr.cover(()=>ready)).toBe(true);
+		await k.xr.requestSession('immersive-vr', {});
+		s.updateRenderState({ layers: ['E'] });
+		expect(s.renderState.layers).toEqual(['E', 'P']); expect(k.xr.covered()).toBe(true);
+		const loop = ()=>s.requestAnimationFrame(loop);
+		s.requestAnimationFrame(loop);
+		for(let i = 0; i < 6; i += 1){ s.tick(); }
+		expect(s.renderState.layers).toEqual(['E', 'P']);      // 牌还没淡没
+		p.bare = true;
+		s.tick();
+		expect(k.xr.covered()).toBe(true);      // 月面的图还没取到
+		ready = true;
+		s.tick();
+		expect(s.renderState.layers).toEqual(['E']); expect(k.xr.covered()).toBe(false);
+		s.updateRenderState({ layers: ['E', 'Q'] });
+		expect(s.renderState.layers).toEqual(['E', 'Q']);
+	});
+	test('图层认透明度:撤的时候几帧里化掉,不是一下子变锐', async ()=>{
+		const { s, k, p } = await parked();
+		p.layer = { opacity: 1 }; p.bare = true;
+		k.xr.cover(()=>true);
+		await k.xr.requestSession('immersive-vr', {});
+		s.updateRenderState({ layers: ['E'] });
+		const loop = ()=>s.requestAnimationFrame(loop), seen = [];
+		s.requestAnimationFrame(loop);
+		for(let i = 0; i < 20 && k.xr.covered(); i += 1){ s.tick(); seen.push(p.layer.opacity); }
+		expect(s.renderState.layers).toEqual(['E']);
+		expect(seen.slice(0, 4)).toEqual([1, 1, 1, 1]);
+		const fade = seen.filter((o)=>o < 1);
+		expect(fade.length).toBeGreaterThanOrEqual(8);
+		fade.forEach((o, i)=>{ expect(o).toBeGreaterThan(0); if(i){ expect(o).toBeLessThanOrEqual(fade[i - 1]); } });
+	});
+	test('新引擎一直没画:最多盖一秒半;没说要盖、画的是假星点:照旧', async ()=>{
+		const a = await parked();
+		a.k.xr.cover(()=>true);
+		await a.k.xr.requestSession('immersive-vr', {});
+		a.s.updateRenderState({ layers: ['E'] });
+		a.tm.runMs(1500);
+		expect(a.s.renderState.layers).toEqual(['E']);
+		// 新引擎备料超过一秒半才挂图层:从挂上算起,不会当中露一下黑;怎么也不挂的,十秒后不再等
+		const slow = await parked();
+		slow.k.xr.cover(()=>true);
+		await slow.k.xr.requestSession('immersive-vr', {});
+		slow.tm.runMs(2000); expect(slow.k.xr.covered()).toBe(true);
+		slow.s.updateRenderState({ layers: ['E'] }); expect(slow.s.renderState.layers).toEqual(['E', 'P']);
+		slow.tm.runMs(1500); expect(slow.s.renderState.layers).toEqual(['E']);
+		const never = await parked();
+		never.k.xr.cover(()=>true);
+		await never.k.xr.requestSession('immersive-vr', {});
+		never.tm.runMs(10000); expect(never.k.xr.covered()).toBe(false);
+		const b = await parked();
+		await b.k.xr.requestSession('immersive-vr', {});
+		b.s.updateRenderState({ layers: ['E'] });
+		expect(b.s.renderState.layers).toEqual(['E']);
+		const c = await parked(null);
+		expect(c.k.xr.cover(()=>true)).toBe(false);
 	});
 });
 
@@ -473,4 +581,47 @@ test('收尾途中应用在结束监听里真退出:不再计时', async ()=>{
 	expect(s.ended).toBe(1);
 	expect(k.state).toBe('none');
 	expect(tm.list.some((t)=>t.ms === PARK_TIMEOUT_MS)).toBe(false);
+});
+
+describe('换去的那一页还留着没拆:先不画加载画面', ()=>{
+	const setup = async (extra = {})=>{
+		const made = [], makePainter = jest.fn(()=>{ let up = null; const p = { frames: 1, stopped: false, ready: new Promise((r)=>{ up = r; }), up: ()=>up(), stop: jest.fn(()=>{ p.stopped = true; }), release: jest.fn() }; made.push(p); return p; });
+		const w = await liveKeeper({ makePainter, ...extra }), old = jest.fn(); w.s.addEventListener('end', old);
+		const go = async ()=>{ expect(w.k.park({ relay: true })).toBe(true); w.s.end(); await flush(); w.tm.runMs(0); await flush(); };
+		return { ...w, made, makePainter, old, go };
+	};
+	test('暗透的那一帧先送出去,旧引擎再收尾;马上有人来接就一张加载画面也不画,钟也撤掉', async ()=>{
+		const { k, s, tm, old, go, makePainter } = await setup();
+		k.park({ relay: true }); s.end(); await flush(); expect(old).not.toHaveBeenCalled(); tm.runMs(0); await flush(); expect(old).toHaveBeenCalledTimes(1);
+		expect(k.state).toBe('parked'); expect(k.xr.picture()).toBe(null); expect(s.ended).toBe(0);
+		expect(await k.xr.requestSession('immersive-vr', {})).toBe(s); expect(k.state).toBe('live'); expect(makePainter).not.toHaveBeenCalled(); expect(tm.runMs(250)).toBe(0); expect(tm.runMs(PARK_TIMEOUT_MS)).toBe(0);
+		// 只管这一趟:下一回没说就照旧画
+		k.park(); s.end(); await flush(); expect(makePainter).toHaveBeenCalledTimes(1); expect(go).toBeTruthy();
+	});
+	test('过了二百五十毫秒没人接:画出来;正换上的时候有人来接,等它换好再交', async ()=>{
+		const { k, s, tm, go, made } = await setup(); await go(); expect(made).toHaveLength(0); expect(tm.runMs(250)).toBe(1); expect(made).toHaveLength(1); expect(k.xr.picture()).toBe(1);
+		let got = null; k.xr.requestSession('immersive-vr', {}).then((x)=>{ got = x; }); await flush(); expect(got).toBe(null); made[0].up(); await flush(); expect(got).toBe(s); expect(made[0].release).toHaveBeenCalledTimes(1);
+	});
+	test('又得从头搭了:当场画出来,不重画第二张;还没暗下去就知道的,照旧那样换', async ()=>{
+		const { k, tm, go, made } = await setup(); await go(); k.pictureNow(); k.pictureNow(); expect(made).toHaveLength(1); expect(tm.runMs(250)).toBe(0);
+		const b = await setup(); b.k.pictureNow(); expect(b.made).toHaveLength(0); b.k.park({ relay: true }); b.k.pictureNow(); b.s.end(); await flush(); expect(b.made).toHaveLength(1);
+	});
+	test('旧引擎收尾途中应用就发觉又得从头搭(换模块都在那时换页):收完当场画,不等那四分之一秒', async ()=>{
+		const w = await setup(); w.s.addEventListener('end', ()=>w.k.pictureNow()); await w.go(); expect(w.made).toHaveLength(1); expect(w.tm.runMs(250)).toBe(0);
+	});
+	test('眼前正暗着人就退出了、应用真结束:钟撤掉,不往没了的会话上画', async ()=>{
+		const onLost = jest.fn(), { k, s, tm, go, made } = await setup({ onLost }); await go(); s.listeners.end.slice().forEach((f)=>f({ type: 'end' })); expect(onLost).toHaveBeenCalledTimes(1); expect(k.state).toBe('none'); expect(tm.runMs(250)).toBe(0); expect(made).toHaveLength(0);
+		const b = await setup(); await b.go(); b.k.endForReal(); expect(b.tm.runMs(250)).toBe(0); expect(b.k.state).toBe('none'); k.pictureNow(); expect(made).toHaveLength(0);
+		const c = await setup(); c.k.park({ relay: true }); c.k.unpark(); c.s.end(); await flush(); expect(c.k.state).toBe('none'); expect(c.made).toHaveLength(0);
+	});
+	test('停太久没人接:加载画面出来以后照样按时真结束', async ()=>{ const onTimeout = jest.fn(), { k, tm, go } = await setup({ onTimeout }); await go(); tm.runMs(250); tm.runMs(PARK_TIMEOUT_MS); expect(onTimeout).toHaveBeenCalledTimes(1); expect(k.state).toBe('none'); });
+	test('会话里还挂着写字的板:先撤板,只留暗透的那一幅,等一帧再收尾;一帧也不来的不死等', async ()=>{
+		global.XRProjectionLayer = class{ constructor(){ this.destroy = jest.fn(); } };
+		try{
+			const { k, s, tm, old, made } = await setup(), own = new global.XRProjectionLayer(), board = { board: 1 };
+			s.updateRenderState({ layers: [board, own] }); k.park({ relay: true }); s.end(); await flush();
+			expect(s.renderState.layers).toEqual([own]); expect(old).not.toHaveBeenCalled(); s.tick(); await flush(); expect(old).toHaveBeenCalledTimes(1); expect(own.destroy).not.toHaveBeenCalled(); expect(made).toHaveLength(0);
+			await k.xr.requestSession('immersive-vr', {}); const late = jest.fn(); s.addEventListener('end', late); s.updateRenderState({ layers: [board, own] }); k.park({ relay: true }); s.end(); await flush(); expect(late).not.toHaveBeenCalled(); expect(tm.runMs(40)).toBeGreaterThan(0); await flush(); expect(late).toHaveBeenCalledTimes(1);
+		}finally{ delete global.XRProjectionLayer; }
+	});
 });

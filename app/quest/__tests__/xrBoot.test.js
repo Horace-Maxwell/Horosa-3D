@@ -9,7 +9,7 @@ const SRC = fs.readFileSync(path.resolve(process.cwd(), '../../../../site/xr-boo
 
 function gl(){
 	const calls = [];
-	const g = new Proxy({ RGBA8: 0x8058 }, {
+	const g = new Proxy({ RGBA8: 0x8058, isContextLost: ()=>false }, {
 		get(t, k){
 			if(k in t){ return t[k]; }
 			if(typeof k === 'string' && /^[A-Z_0-9]+$/.test(k)){ return k; }
@@ -19,7 +19,7 @@ function gl(){
 	});
 	return { g, calls };
 }
-function boot({ standalone = true, search = '', session = null, fail = 0, failName = 'SecurityError', supported = true, stored = null, channel = undefined, visibility = 'visible' } = {}){
+function boot({ standalone = true, search = '', session = null, fail = 0, failName = 'SecurityError', supported = true, stored = null, channel = undefined, visibility = 'visible', Binding = undefined } = {}){
 	const G = gl();
 	const ctx2d = new Proxy({ texts: [] }, { get(t, k){ if(k in t){ return t[k]; } if(k === 'fillText'){ return (s)=>t.texts.push(s); } if(k === 'measureText'){ return (s)=>({ width: s.length * 20 }); } return ()=>{}; }, set(){ return true; } });
 	let left = fail;
@@ -36,7 +36,7 @@ function boot({ standalone = true, search = '', session = null, fail = 0, failNa
 		addEventListener(t, f){ (this.ons[t] = this.ons[t] || []).push(f); },
 	};
 	// eslint-disable-next-line no-new-func
-	new Function('window', 'XRWebGLLayer', 'XRWebGLBinding', SRC)(win, win.Layer, undefined);
+	new Function('window', 'XRWebGLLayer', 'XRWebGLBinding', SRC)(win, win.Layer, Binding);
 	return { win, b: win.HorosaXrBoot, requestSession, G, ctx2d };
 }
 function fakeSession(){
@@ -52,6 +52,26 @@ function fakeSession(){
 		cancelAnimationFrame: jest.fn(),
 	};
 }
+
+test('画完了:自己建的显卡资源删净,上下文连同图层交进回收池;池子不收的照旧过几秒丢掉', async ()=>{
+	const go = async (take)=>{
+		const s = fakeSession(), layer = {}, inits = [];
+		const { win, b, G } = boot({ session: s, Binding: class { createProjectionLayer(i){ inits.push(i); return layer; } getViewSubImage(){ return null; } } });
+		await b.promise; await b.painter.ready;
+		win.__horosaGlPool = { owns: ()=>false, take: jest.fn(()=>take) };
+		const count = (re)=>G.calls.filter(([k])=>re.test(k)).length, made = count(/^create(Program|Shader|Buffer|Texture|VertexArray|Framebuffer)$/);
+		jest.useFakeTimers(); b.painter.stop(); jest.advanceTimersByTime(60000); jest.useRealTimers();
+		return { given: win.__horosaGlPool.take.mock.calls, layer, inits, s, made, gone: count(/^delete(Program|Shader|Buffer|Texture|VertexArray|Framebuffer)$/), shaders: G.calls.filter(([k])=>k === 'createShader').map((c)=>c.slice(1)), left: Object.keys(G.g).filter((k)=>/^create/.test(k)), lost: count(/^getExtension$/) };
+	};
+	const ok = await go(true);
+	expect(ok.inits).toEqual([{ colorFormat: 0x8058, depthFormat: 0, scaleFactor: 1 }]);
+	expect(ok.given.length).toBe(1);
+	expect(ok.given[0][0].layer === ok.layer && ok.given[0][0].session === ok.s).toBe(true);
+	expect([ok.given[0][0].init, ok.given[0][0].attrs]).toEqual([ok.inits[0], { xrCompatible: true, antialias: false, alpha: false, depth: false }]);
+	expect(ok.made).toBeGreaterThan(5); expect([ok.gone, ok.lost, ok.left]).toEqual([ok.made, 0, []]);
+	expect((await go(false)).lost).toBe(1);
+	expect(ok.shaders.length).toBeGreaterThan(3); ok.shaders.forEach((a)=>expect(['VERTEX_SHADER', 'FRAGMENT_SHADER']).toContain(a[0]));      // 记账的那一层要把参数传下去
+});
 
 test('从应用图标打开:解析到脚本当场就申请,功能清单同会话管家', async ()=>{
 	const s = fakeSession();
@@ -102,6 +122,7 @@ test('加载画面:按头的位姿画两只眼、牌上有字;交接后等新图
 	await p.ready;
 	expect(p.error).toBeUndefined();
 	expect(p.frames).toBe(2);
+	expect(p.stopped).toBe(false); expect(p.gap).toBeGreaterThanOrEqual(0);
 	expect(G.calls.filter((c)=>c[0] === 'drawArrays').length).toBe(2 * 2 * 3);
 	expect(ctx2d.texts).toEqual(expect.arrayContaining(['星阙 3D', '正在载入…']));
 	expect(ctx2d.texts.join('')).toContain('30 MB');
@@ -111,6 +132,30 @@ test('加载画面:按头的位姿画两只眼、牌上有字;交接后等新图
 	s.renderState.baseLayer = {};         // 新引擎换上了
 	tick(64);
 	expect(s.rafs).toHaveLength(0);
+	expect(p.stopped).toBe(true); expect(p.frames).toBe(3);
+});
+
+test('还没起好就交出去了:不再把自己的图层挂上去(会把新引擎的顶掉)', async ()=>{
+	const s = fakeSession(), { b, G } = boot({ standalone: false }), Layer = jest.fn();
+	let open; G.g.makeXRCompatible = ()=>new Promise((r)=>{ open = r; });
+	const p = b.createPainter(s, { setTimer: ()=>{}, Layer, Binding: null });
+	p.release(); open(); await p.ready;
+	expect(Layer).not.toHaveBeenCalled(); expect(s.renderState).toEqual({}); expect(s.rafs).toHaveLength(0); expect(p.stopped).toBe(true);
+});
+
+test('加载画面的底:平常不透;开成透视又选了看见房间的,加载时也看得见房间', async ()=>{
+	const shade = async (blend, look)=>{
+		const s = Object.assign(fakeSession(), { environmentBlendMode: blend });
+		const { b, G } = boot({ standalone: false, stored: look });
+		b.createPainter(s, { setTimer: ()=>{}, Layer: function Layer(){ return { getViewport: ()=>({ x: 0, y: 0, width: 1, height: 1 }), framebuffer: {} }; }, Binding: null });
+		await new Promise((r)=>setTimeout(r, 0));
+		for(let i = 0; i < 2; i += 1){ s.rafs.splice(0).forEach((f)=>f(16 * i, { getViewerPose: ()=>null })); }
+		return G.calls.filter((c)=>c[0] === 'clearColor').pop().slice(1);
+	};
+	expect(await shade('opaque', 'clear')).toEqual([0.012, 0.012, 0.02, 1]);
+	expect(await shade('alpha-blend', 'off')).toEqual([0.012, 0.012, 0.02, 1]);
+	expect(await shade('alpha-blend', 'clear')).toEqual([0, 0, 0, 0]);
+	expect((await shade('alpha-blend', 'dim'))[3]).toBe(0.62);
 });
 
 describe('会话没了、页面却还摆在人面前(头显浏览器把旧页面接给了新一次打开)', ()=>{
@@ -319,4 +364,62 @@ test('一解析到就把计算引擎线程起好;应用接手前它报的消息�
 	made[0].onmessage({ data: { type: 'ready' } });
 	made[0].onerror({ message: 'x' });
 	expect(e).toMatchObject({ worker: made[0], messages: [{ type: 'ready' }], error: { message: 'x' }, taken: false });
+});
+
+describe('引擎让路、主包等加载画面', ()=>{
+	const SESSION = '{"profileId":"now","module":"planetarium"}', TZ = Intl.DateTimeFormat().resolvedOptions().timeZone, HOME = JSON.stringify({ tz: TZ, place: { gpsLat: 39.9, gpsLon: 116.4 } }), jd = Date.now() / 86400000 + 2440587.5;
+	const NEXT = { engine: 'e1', session: SESSION, home: HOME, live: true, from: jd - 2, to: jd + 30, sky: null };
+	class W{ constructor(){ W.n += 1; } }
+	const open = ({ next = NEXT, keep = {}, engine = 'e1', standalone = true, session = fakeSession(), ask = null, able = true } = {})=>{
+		W.n = 0;
+		const kv = { 'horosa.quest.session.v1': SESSION, 'horosa.quest.home.v1': HOME, 'horosa.quest.nextOpen.v1': JSON.stringify(next), ...keep }, added = [];
+		const el = ()=>({ getContext: (k)=>(k === '2d' ? new Proxy({}, { get: (t, p)=>(p === 'measureText' ? ()=>({ width: 1 }) : ()=>{}), set: ()=>true }) : gl().g) });
+		const requestSession = jest.fn(ask || (()=>Promise.resolve(session)));
+		const win = {
+			__horosaBuild: { engine }, Worker: W, URL, location: { search: '' }, sessionStorage: { getItem: ()=>null, setItem(){} }, matchMedia: (q)=>({ matches: standalone && /standalone/.test(q) }),
+			localStorage: { getItem: (k)=>(k in kv ? kv[k] : null), setItem(k, v){ kv[k] = v; } }, navigator: { xr: { requestSession, isSessionSupported: ()=>Promise.resolve(able) } }, addEventListener(){}, removeEventListener(){},
+			document: { baseURI: 'https://x.test/', visibilityState: 'visible', addEventListener(){}, removeEventListener(){}, createElement: el, body: { appendChild: (x)=>added.push(x.src) } },
+		};
+		// eslint-disable-next-line no-new-func
+		new Function('window', 'XRWebGLLayer', 'XRWebGLBinding', SRC)(win, function Layer(){ return { getViewport: ()=>({ x: 0, y: 0, width: 9, height: 9 }), framebuffer: {} }; }, undefined);
+		return { b: win.HorosaXrBoot, added, session };
+	};
+	afterEach(()=>jest.useRealTimers());
+
+	test('从图标打开、下次要看的那片天头显里存着:引擎先不起', ()=>{
+		expect(open().b).toMatchObject({ hold: true, engine: null }); expect(W.n).toBe(0);
+		expect(open({ next: { ...NEXT, live: false, from: 0, to: 0, home: null } }).b.hold).toBe(true);      // 看的是某一刻:日子不会过去
+	});
+	test('没记过、换了引擎、换了盘或页、搬了家、日子过了、记坏了、平面窗口里打开:照旧马上起', ()=>{
+		[{ next: null }, { engine: 'e2' }, { engine: '' }, { keep: { 'horosa.quest.session.v1': '{"profileId":"a","module":"planetarium"}' } }, { keep: { 'horosa.quest.home.v1': '{"tz":"y"}' } },
+			{ next: { ...NEXT, to: jd - 1 } }, { next: { ...NEXT, from: jd + 1 } }, { keep: { 'horosa.quest.nextOpen.v1': '{坏' } }, { standalone: false }].forEach((o)=>{
+			const { b } = open(o); expect([o, b.hold, W.n]).toEqual([o, false, 1]); expect(b.engine).toBeTruthy();
+		});
+	});
+	test('「此刻」的盘:头显换了时区、认不出城市、记的是别处的天,都不作数', ()=>{
+		const held = (home, sky = null)=>open({ next: { ...NEXT, home, sky }, keep: { 'horosa.quest.home.v1': home } }).b.hold, place = { gpsLat: 39.9, gpsLon: 116.4 };
+		expect(held(HOME, { lat: 39.9, lon: 116.4 })).toBe(true);
+		expect(held(HOME, { lat: 51.5, lon: -0.1 })).toBe(false);
+		expect(held(JSON.stringify({ tz: 'Mars/Olympus', place }))).toBe(false);
+		expect(held(null)).toBe(false);      // 系统时区认不出城市:从没写过
+	});
+	test('主包等加载画面第一帧画出来;平面窗口里马上执行', async ()=>{
+		const { b, added, session } = open();
+		b.run('./umi.js');
+		await b.promise; await new Promise((r)=>setTimeout(r, 0));
+		expect(added).toEqual([]);
+		const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], view = { projectionMatrix: I, transform: { inverse: { matrix: I } } };
+		session.rafs.splice(0).forEach((f)=>f(16, { getViewerPose: ()=>({ views: [view], transform: { matrix: I } }) }));
+		await Promise.resolve(); await Promise.resolve();
+		expect(added).toEqual(['./umi.js']);
+		await new Promise((r)=>setTimeout(r, 650)); expect(added).toHaveLength(1);
+		const flat = open({ standalone: false }); flat.b.run('./umi.js'); expect(flat.added).toEqual(['./umi.js']);
+	});
+	test('会话迟迟批不下来:六百毫秒就不等了;没批,当场执行', async ()=>{
+		jest.useFakeTimers();
+		const { b, added } = open({ ask: ()=>new Promise(()=>{}) });
+		b.run('./umi.js'); jest.advanceTimersByTime(590); expect(added).toEqual([]); jest.advanceTimersByTime(20); expect(added).toEqual(['./umi.js']);
+		jest.useRealTimers();
+		const no = open({ able: false, ask: ()=>Promise.reject(Object.assign(new Error('no'), { name: 'NotSupportedError' })) }); no.b.run('./umi.js'); expect(await no.b.promise).toBe(null); await Promise.resolve(); expect(no.added).toEqual(['./umi.js']);
+	});
 });

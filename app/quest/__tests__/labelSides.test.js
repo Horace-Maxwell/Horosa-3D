@@ -50,14 +50,10 @@ test('负数 / 非数字的 gap 当 0;不是 sprite 的对象不碰', ()=>{
 	expect(junk.center.set).not.toHaveBeenCalled();
 });
 
-test('沉浸帧循环每帧调一次、退出还原时放回;主限法天球的点名与方向浮标带着 labelSide', ()=>{
-	const xr = fs.readFileSync(path.join(__dirname, '../xr/threeXR.js'), 'utf8');
-	expect(xr).toMatch(/place\(\);\n\t\tconst inside = state\.view === VIEW_INSIDE;\n\t\tapplyLabelSides\(scene, inside, sidedLabels\);/);
-	expect(xr).toMatch(/scene\.matrixAutoUpdate = saved\.matrixAutoUpdate;\n\t\tapplyLabelSides\(scene, false, sidedLabels\);/);
+test('主限法天球的点名与方向浮标带着 labelSide', ()=>{
 	const frames = fs.readFileSync(path.join(__dirname, '../../components/astro3d/pdSphere/frames.js'), 'utf8');
 	expect(frames).toMatch(/vpLabel\.userData\.labelSide = \{ side: 'above'/);
 	expect(frames).toMatch(/label\.userData\.labelSide = \{ side: 'above'/);
-	expect(frames).toMatch(/s2\.userData\.labelSide = \{ side: 'below', gap: \(R \* 0\.03\) \/ \(s2\.scale\.y \|\| 1\) \+ 0\.15 \}/);
 });
 
 test('场景没有 traverse(不是 three 的场景对象)时什么也不做、不抛(帧循环里抛错会让整个沉浸卡死)', ()=>{

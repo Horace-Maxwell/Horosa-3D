@@ -178,14 +178,20 @@ test('读手柄键跳过手:手的 4 号(左手系统菜单)/ 5 号(拇指左划
 });
 
 describe('点一下 = 播放 / 暂停', ()=>{
-	const items = (active)=>[0, 1, 60, 3600].map((v)=>({ id: `play:${v}`, label: `${v}`, active: v === active }));
+	const items = (active)=>[0, 1, 60, 600, 3600].map((v)=>({ id: `play:${v}`, label: `${v}`, active: v === active }));
 	test('在播 → 停,并记下从哪一档停的', ()=>{
 		expect(playToggle(items(3600), 0)).toEqual({ id: 'play:0', speed: 0, from: 3600 });
 	});
-	test('停着 → 回到上次那一档;没播过 → 60 倍', ()=>{
+	test('停着 → 回到上次那一档;没播过 → 600 倍(看得出在走,又不晕)', ()=>{
 		expect(playToggle(items(0), 3600)).toEqual({ id: 'play:3600', speed: 3600 });
-		expect(playToggle(items(0), 0)).toEqual({ id: 'play:60', speed: 60 });
-		expect(playToggle(items(0), 12345)).toEqual({ id: 'play:60', speed: 60 });
+		expect(playToggle(items(0), 0)).toEqual({ id: 'play:600', speed: 600 });
+		expect(playToggle(items(0), 12345)).toEqual({ id: 'play:600', speed: 600 });
+	});
+	test('真的快慢不在这一排里:也算在播;停下以后按那个快慢接着', ()=>{
+		expect(playToggle(items(null), 0, 360)).toEqual({ id: 'play:0', speed: 0, from: 360 });
+		expect(playToggle(items(null), 0, -1000)).toEqual({ id: 'play:0', speed: 0, from: 1000 });
+		expect(playToggle(items(0), 360, 0)).toEqual({ id: 'play:360', speed: 360 });
+		expect(playToggle(items(0), 0, 0)).toEqual({ id: 'play:600', speed: 600 });
 	});
 	test('不能播的模块:null', ()=>{
 		expect(playToggle([], 0)).toBe(null);

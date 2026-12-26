@@ -114,18 +114,40 @@ export function pumpWindowFrames(win = (typeof window !== 'undefined' ? window :
 	const origC = win.cancelAnimationFrame;
 	const pending = new Map();   // 我们的编号 → { cb, native }
 	let seq = 0;
+	let held = false;            // 系统菜单盖着:排着的留着,收掉以后再跑
+	// 被盖住过的那一串补间(回调里再登记回调)按「没盖住的时间」走:它们拿 performance.now() 减起播时刻算进度,
+	// 不扣掉盖住的那段,收掉菜单会一步跳到结尾。只在跑它们自己的回调时扣,别处看到的时钟不变
+	let heldAt = 0;
+	let late = 0;                // 正在跑的这一串该扣多少毫秒
+	const clock = win.performance && typeof win.performance.now === 'function' ? win.performance : null;
+	const late0 = (fn, by, t)=>{
+		const was = late;
+		late = by;
+		if(!by || !clock){ try{ fn(t); }finally{ late = was; } return; }
+		const own = Object.getOwnPropertyDescriptor(clock, 'now');
+		const real = clock.now;
+		try{ Object.defineProperty(clock, 'now', { configurable: true, writable: true, value: ()=>real.call(clock) - by }); }catch(e){ /* 改不了:照真的时钟走 */ }
+		try{ fn(t - by); }finally{
+			late = was;
+			try{ if(own){ Object.defineProperty(clock, 'now', own); }else{ delete clock.now; } }catch(e){ /* 没改成 */ }
+		}
+	};
 	const run = (id, t)=>{
 		const job = pending.get(id);
 		if(!job){
 			return;
 		}
+		if(held){
+			job.native = null;
+			return;
+		}
 		pending.delete(id);
-		job.cb(t);
+		late0(job.cb, job.late, t);
 	};
 	const raf = (cb)=>{
 		seq += 1;
 		const id = -seq;   // 负号:与窗口自己的编号分开
-		const job = { cb, native: null };
+		const job = { cb, native: null, late };
 		pending.set(id, job);
 		job.native = origR.call(win, (t)=>run(id, t));
 		return id;
@@ -141,9 +163,20 @@ export function pumpWindowFrames(win = (typeof window !== 'undefined' ? window :
 	};
 	win.requestAnimationFrame = raf;
 	win.cancelAnimationFrame = caf;
+	const hold = (on)=>{
+		if(held === !!on){ return; }
+		held = !!on;
+		if(held){ heldAt = clock ? clock.now() : 0; return; }
+		const gone = clock ? clock.now() - heldAt : 0;
+		pending.forEach((job, id)=>{
+			job.late += gone;
+			if(job.native == null){ job.native = origR.call(win, (t)=>run(id, t)); }
+		});
+	};
 	return {
+		hold,
 		tick(t){
-			if(!pending.size){
+			if(held || !pending.size){
 				return;
 			}
 			const ids = [...pending.keys()];   // 这一拍只跑此刻排着的;回调里再登记的留到下一拍
@@ -155,6 +188,7 @@ export function pumpWindowFrames(win = (typeof window !== 'undefined' ? window :
 		},
 		// 还原:还排着的照样会由窗口那边的登记跑掉
 		restore(){
+			hold(false);
 			if(win.requestAnimationFrame === raf){ win.requestAnimationFrame = origR; }
 			if(win.cancelAnimationFrame === caf){ win.cancelAnimationFrame = origC; }
 		},

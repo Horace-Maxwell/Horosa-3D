@@ -10,16 +10,16 @@ const SUBSCRIBE_RE = /\bwatchChartScript\s*\(/;
 
 // 画字的库文件 → [宿主文件, 宿主订阅里必须做的重画动作]
 const LIBS = {
-	'xr/xrPanel.js': [
-		['xr/threeXR.js', /ctl\.dirty\.panel = true/],
-		['xr/babylonXR.js', /ctl\.dirty\.panel = true/],
-	],	// 全息名牌 / 信息卡:宿主订阅后让查看状态机按新写法重拼(名牌、卡片随之重画)
-	'xr/holo.js': [
-		['xr/threeXR.js', /ins\.relabel\(\)/],
-		['xr/babylonXR.js', /ins\.relabel\(\)/],
-	],
-	// 太阳系模型的行星名与说明
-	'xr/orrery.js': [['xr/babylonXR.js', /orrery\.repaint\(\)/]],
+	'xr/xrPanel.js': [['xr/threeXR.js', /ctl\.dirty\.panel = true/]],
+	// 全息名牌 / 信息卡:宿主订阅后让查看状态机按新写法重拼(名牌、卡片随之重画)
+	'xr/holo.js': [['xr/threeXR.js', /ins\.relabel\(\)/]],
+	// 天上的名牌、浑天仪的字、主限天球的「正在播」:会话订阅后叫各自的 repaintLabels(它们自己逐帧比语言,这里再催一次)
+	'xr/sky/SkyLabels.js': [['xr/threeXR.js', /target\.repaintLabels\(\)/]],
+	'xr/skyball/letters.js': [['xr/threeXR.js', /target\.repaintLabels\(\)/]],
+	'xr/skyball/clockPlate.js': [['xr/threeXR.js', /target\.repaintLabels\(\)/]],      // 浑天仪的时刻牌:随 repaintLabels 一起重写
+	// 平面盘:总控自己订阅,换了写法就把画好的作废、正看着的重画一张(过场里的字只有符号)
+	...Object.fromEntries(['actors', 'board', 'domPaint', 'guolaoBoard', 'wheelIndia'].map((f)=>[`xr/flat/${f}.js`, [['xr/flat/stage.js', /watchChartScript\(reword\)/]]])),
+	'xr/pdRig.js': [['xr/threeXR.js', /target\.repaintLabels\(\)/]],
 };
 
 function walk(dir, out){

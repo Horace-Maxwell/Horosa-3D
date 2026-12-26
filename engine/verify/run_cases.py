@@ -5,11 +5,27 @@
 原生运行时 sys.path 须含 engine/py、astropy、flatlib-ctrad2,且当前目录为 astropy。
 """
 import json
+import os
 import sys
 import time
 
 
+def real_numpy():
+    """原生一侧要用真 numpy(桌面版跑的就是它):engine/py 里那个替身排在它前头,先绕开替身把真的装上。"""
+    keep = sys.path[:]
+    sys.path[:] = [p for p in keep if not os.path.isfile(os.path.join(p or '.', 'horosa_engine.py'))]
+    try:
+        import numpy
+    finally:
+        sys.path[:] = keep
+    if not hasattr(numpy, '__version__'):
+        raise RuntimeError('原生解释器里没有真 numpy,对拍就成了替身对替身')
+    return numpy
+
+
 def main(cases_path, out_path, label):
+    if label == 'native':
+        real_numpy()
     t0 = time.perf_counter()
     import horosa_engine
     import_ms = (time.perf_counter() - t0) * 1000

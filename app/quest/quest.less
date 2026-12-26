@@ -161,6 +161,20 @@ html.quest-root body {
 	min-height: 0;
 	overflow: hidden;
 }
+// 一页一格。看得见的那格不占版面(与没有这一层时一样);藏着的一格照样有大小(换成 display:none 尺寸成了 0,回来又得重排),只是看不见、点不着
+.quest-slot {
+	display: contents;
+	&.is-parked {
+		display: block;
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		visibility: hidden;
+		pointer-events: none;
+	}
+}
 .quest-pane {
 	width: 100%;
 	overflow: hidden;
@@ -433,6 +447,7 @@ html.quest-root body {
 	display: grid;
 	grid-template-columns: auto 1fr auto;
 	align-items: baseline;
+	align-content: center;      // 字在行高正中,不贴着上沿
 	gap: var(--horosa-space-5);
 	width: 100%;
 	min-height: 56px;
@@ -579,11 +594,136 @@ html.quest-root body {
 	visibility: hidden;
 }
 
-// 天文馆的开发者读数(FPS / 网格 / 接口耗时…)与「性能日志」是桌面版调试用的,头显版不显示;
-// 左下角的 JD / 恒星时 / 黄赤交角是天文读数,保留
-.quest-pane-planetarium .planetarium-scene-readout-tr,
-.quest-pane-planetarium .planetarium-section-perf {
-	display: none;
+// ── 天文馆页 ──
+// 桌面版的控件按鼠标定尺寸(22–42 像素),头显里逐类放到 48 以上;底栏放大后一行排不下,一律两行(上:面板与视角,下:时间)
+html.quest-root .sky-page {
+	--sky-dock: 113px;
+
+	.sky-dock { grid-template-columns: 1fr auto; grid-template-rows: 56px 56px; padding: 0 var(--horosa-space-5); }
+	.sky-dock-side.is-right { grid-row: 1; grid-column: 2; }
+	.sky-time { grid-row: 2; grid-column: ~"1 / -1"; justify-self: center; }
+	.sky-tab, .sky-step, .sky-pace { height: 48px; font-size: var(--horosa-fs-body-lg); }
+	.sky-step { padding: 0 var(--horosa-space-5); }
+	.sky-play { width: 50px; height: 50px; }
+	.sky-icon { width: 48px; height: 48px; }
+	.sky-speed .xq-slider { width: 240px; }
+
+	.sky-link { display: inline-flex; align-items: center; min-height: 48px; min-width: 48px; border-bottom: 0; &:hover { text-decoration: underline; text-underline-offset: 0.25em; } }
+	.sky-head { padding-top: var(--horosa-space-4); }
+	.sky-head .sky-clock.horosa-unified-field.horosa-unified-field { min-height: 48px; align-items: center; input { height: 48px; } }
+	.sky-where { gap: 0 16px; margin-top: 0; align-items: center; }
+	.sky-read { margin-top: 0; }
+	// 「此刻的天空 / 回命盘…」放到钟面右边:另起一行的话,左侧面板一开就盖住它
+	.sky-when { display: grid; grid-template-columns: auto 1fr; column-gap: 28px; }
+	.sky-where, .sky-read { grid-column: ~"1 / -1"; }
+	.sky-home { grid-row: 1; grid-column: 2; align-items: center; margin-top: 0; }
+	.sky-head:has(.sky-find ul) { z-index: 5; }      // 资料卡开着时,查到的清单要盖在它上面
+	.sky-find { width: 400px; input { height: 48px; border-radius: 24px; } }
+	.sky-find ul { top: 54px; max-height: ~"calc(100 * var(--horosa-lvh, 1vh) - 264px)"; overflow-y: auto; }
+	.sky-find li { min-height: 48px; align-items: center; em { white-space: nowrap; } }
+
+	.sky-panel { width: 400px; &.is-bodies { width: 420px; } }
+	.sky-card { top: 84px; width: 380px; max-height: ~"calc(100% - var(--sky-dock) - 84px - 14px)"; header { padding-right: 48px; > .sky-icon { top: -12px; right: -12px; } } }
+	.sky-panel-head { padding: 6px 8px 6px 20px; }
+	.sky-card-kind { align-items: center; margin-top: 0 !important; }
+	.sky-act { min-height: 48px; border-radius: 24px; }
+	.sky-fold { min-height: 48px; }
+	.sky-list button, .sky-events button { min-height: 48px; }
+	.sky-list button { align-items: center; }
+	.sky-day button { min-height: 60px; }
+	.sky-presets { gap: 0 8px; button { min-width: 48px; min-height: 48px; padding: 0 6px; } }
+	.sky-check { align-items: center; min-height: 48px; padding: 0; .ant-checkbox { top: 0; } }
+	.sky-options > div { min-height: 52px; }
+
+	// 滑块:整条 48 高都能点、能拖
+	.xq-slider.ant-slider { height: 48px; padding: 22px 0; .ant-slider-handle { width: 24px; height: 24px; margin-top: -10px; } }
+	// 开关本身不放大,四周让出一圈也算点中
+	.ant-switch::before { content: ''; position: absolute; inset: -18px -14px; }
+	.xq-segmented { .ant-radio-button-wrapper, .ant-segmented-item-label { min-height: 48px; line-height: 46px; } }
+	.ant-select .ant-select-selector { min-height: 48px; align-items: center; }
+}
+@media (max-width: 1180px) {
+	html.quest-root .sky-page .sky-find { width: 292px; }      // 让左上角的字少折一行,不然左侧面板盖住它的末行
+}
+// 弹到页面外面去的几块:快慢表、朝向、调时刻、两份菜单
+html.quest-root {
+	.sky-speeds {
+		grid-template-columns: max-content 104px 104px;
+		max-height: ~"calc(100 * var(--horosa-lvh, 1vh) - 150px)";
+		overflow-y: auto;
+		> span { line-height: 48px; font-size: var(--horosa-fs-body-lg); }
+		button { height: 48px; margin: 1px 4px; font-size: var(--horosa-fs-body-lg); }
+	}
+	.sky-compass button { min-width: 56px; height: 48px; }
+	.sky-clockset {
+		width: 400px;
+		.sky-clockset-cell button, .sky-clockset-cell input { height: 48px; }
+		.sky-link { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: 48px; }
+		.ant-select.ant-select .ant-select-selector { min-height: 48px; align-items: center; }
+		// 只排公元 1200–2999 年,不必选公元前
+		.xq-segmented { display: none; }
+	}
+}
+
+// ── 3D 星盘、主限天球两页 ──
+// 同样按头显里指得准来放大:能点的都不矮于 48
+html.quest-root .quest-pane-chart3d, html.quest-root .quest-pane-pdsphere {
+	.ant-btn.xq-button { min-height: 48px; padding-left: var(--horosa-space-4); padding-right: var(--horosa-space-4); font-size: var(--horosa-fs-body-lg); }
+	.ant-select:not(.ant-pagination-options-size-changer) .ant-select-selector { min-height: 48px; align-items: center; }
+	.ant-select .ant-select-selection-search-input { height: 46px; }
+	.xq-segmented { .xq-segmented-thumb { min-height: 48px; } .ant-radio-button-wrapper { height: 48px; line-height: 48px; padding: 0 var(--horosa-space-4); } }
+	.ant-tabs-tab { min-height: 48px; }
+	.xq-side-section-toggle { min-height: 48px; }
+	.horosa-unified-field { min-height: 48px; }
+	.xq-slider.ant-slider { height: 48px; padding: 22px 0; margin-top: 0; margin-bottom: 0; .ant-slider-handle { width: 24px; height: 24px; margin-top: -10px; } }
+	.ant-switch::before { content: ''; position: absolute; inset: -18px -14px; }
+	.ant-checkbox-wrapper { min-height: 48px; align-items: center; }
+}
+html.quest-root .quest-pane-chart3d {
+	.skyball-zoom button { min-width: 48px; height: 48px; }
+	.skyball-acts { row-gap: 6px; }
+	// 钟点那一排:拨一步的两个键与「此刻 / 确定」
+// 桌面版把这一排钉死在 32 高、又层层加权,只能同样写重
+	.horosa-time-adjust-inline.horosa-time-adjust-inline .xq-datetime-adjust-only.xq-datetime-adjust-only {
+		.ant-btn.ant-btn { height: 48px !important; min-height: 48px !important; }
+		.ant-select.ant-select.ant-select .ant-select-selector { height: 48px !important; min-height: 48px !important; }
+		.ant-select.ant-select.ant-select .ant-select-selection-item, .ant-select.ant-select.ant-select .ant-select-selection-search-input { height: 46px !important; line-height: 46px !important; }
+		> .ant-col > .ant-row > .ant-col:nth-child(1), > .ant-col > .ant-row > .ant-col:nth-child(3) { flex-basis: 48px !important; }
+	}
+	.skyball-detail button { min-height: 48px; }
+}
+html.quest-root .quest-pane-pdsphere {
+	.pdm-trigger { min-height: 48px; }
+	.pds-bar { padding-top: 6px; padding-bottom: 6px; }
+	.pds-legend-head { min-height: 48px; }
+	.pds-help-btn { position: relative; &::before { content: ''; position: absolute; inset: -11px; } }
+}
+// 主限天球的两个小窗挂在 body 下。英文比中文长:「显示」的宽度跟着字走,不压住旁边的勾选框;方法小表的组名与「全选」之间留开
+html.quest-root .pds-display { width: max-content; min-width: 268px; }
+html.quest-root .pds-display-grid { grid-template-columns: repeat(2, auto); }
+html.quest-root .horosa-pd-ext-link:first-child { margin-left: 12px; }
+html.quest-root .ant-select-dropdown .ant-select-item { min-height: 48px; align-items: center; }
+.quest-menu.ant-dropdown .ant-dropdown-menu-item {
+	min-height: 52px;
+	font-size: var(--horosa-fs-body-lg);
+}
+.quest-menu-row {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--horosa-space-6);
+}
+.quest-menu-name {
+	max-width: 260px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.quest-menu-meta {
+	color: var(--horosa-text-soft);
+	font-size: var(--horosa-fs-body);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 // 主按钮两种长相照桌面版(layouts/app/22b-tail-fixes.less):抽屉里的确认钮 = 实底金;页面上的行动钮 = 金淡底 + 金边 + 金字。

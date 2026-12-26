@@ -1,0 +1,21 @@
+[
+	{"kind": "season", "jd": 2461396.3682242576, "season": "december"},
+	{"kind": "meteors", "jd": 2461397.428654579, "code": "URS", "ra": 217, "dec": 76, "speed": 33, "zhr": 10, "from": 2461392.428654579, "to": 2461401.428654579, "moon": 0.9787713252086432},
+	{"kind": "moonPhase", "phase": "full", "jd": 2461398.561278457},
+	{"kind": "moonDistance", "jd": 2461398.8595603225, "side": "perigee", "km": 356647.6554737267},
+	{"kind": "approach", "jd": 2461402.1848511794, "body": "Moon", "other": "Jupiter", "angle": 1.3805597236319802, "elongation": 129.24178936772768},
+	{"kind": "conjunction", "jd": 2461407.2135592643, "body": "Mercury", "side": "superior"},
+	{"kind": "elongation", "jd": 2461409.24861555, "body": "Venus", "side": "west", "angle": 46.9502014321162},
+	{"kind": "moonDistance", "jd": 2461412.850671315, "side": "apogee", "km": 406603.12638389453},
+	{"kind": "station", "jd": 2461416.041172141, "body": "Mars", "turn": "retrograde"},
+	{"kind": "elongation", "jd": 2461439.76024957, "body": "Mercury", "side": "east", "angle": 18.31536107924613},
+	{"kind": "station", "jd": 2461445.0204659645, "body": "Uranus", "turn": "direct"},
+	{"kind": "opposition", "jd": 2461447.5200120155, "body": "Jupiter", "mag": -2.556145311434552, "dist": 4.3611428400186805},
+	{"kind": "conjunction", "jd": 2461455.1937762443, "body": "Mercury", "side": "inferior"},
+	{"kind": "lunarEclipse", "jd": 2461457.4551606416, "begin": 2461457.3835956953, "end": null, "total": [null, null], "type": "penumbral", "magnitude": 0.9025962215491399, "altitude": -0.33825817196546926},
+	{"kind": "conjunction", "jd": 2461489.46715557, "body": "Neptune"},
+	{"kind": "approach", "jd": 2461533.2807436604, "body": "Venus", "other": "Saturn", "angle": 0.6050249591256085, "elongation": 25.6627172135758},
+	{"kind": "lunarEclipse", "jd": 2461959.263710296, "begin": 2461959.21456198, "end": 2461959.3128497023, "total": [null, null], "type": "partial", "magnitude": 0.38925951535431225, "altitude": 20.048891916455062},
+	{"kind": "solarEclipse", "jd": 2462653.823743358, "begin": 2462653.7611018373, "end": 2462653.8774748645, "total": [null, null], "type": "partial", "magnitude": 0.6772365739702612, "obscuration": 0.5844425127092363, "altitude": 41.61022764578601},
+	{"kind": "solarEclipse", "jd": 2464572.5233389493, "begin": 2464572.475317994, "end": 2464572.5766474726, "total": [2464572.522806802, 2464572.523873413], "type": "total", "magnitude": 1.0061998405615493, "obscuration": 1.0534653844302635, "altitude": 31.56722477505652}
+]

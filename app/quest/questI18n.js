@@ -1,24 +1,27 @@
 // 头显版的界面语言:英文(缺省)/ 中文,随头显本机存着;任何地方都能切(平面画面顶栏、沉浸面板「语言」一行)。
 //   L(中文, English)        就地给两种写法,按当前语言取一个(界面上的字一律这样写,不另建键表)
 //   getLang / setLang / onLangChange
-//   trTerm(text)            数据里的中文术语 → 英文(星体、星座、宿、坐标名、详情行标签……);当前是中文时原样返回。
-//                           认不全的部分保留原文(宁可夹一个汉字,也不臆造译名)
+//   trTerm(text, 强制, 分区) 数据里的中文术语 → 英文(星体、星座、宿、坐标名、详情行标签……);当前是中文时原样返回。
+//                           先用这里的术语表,拼不出的再查桌面版页面的英文对照(uiEnglish);还没有就保留原文,不臆造译名
+//   uiText(中文, 分区)      桌面版页面自己的字(资料卡、图层名……)在头显面板里用时取当前语言的写法
 import './questStorageKeys';
 import { safeLocalStorageSet } from '../utils/safeStorage';
+import { toEn } from './uiEnglish';
 
 export const LANG_KEY = 'horosa.quest.lang.v1';
 export const LANGS = [
 	{ id: 'en', label: 'English' },
 	{ id: 'zh', label: '中文' },
 ];
-const DEFAULT_LANG = 'en';
+// 没选过语言的跟着头显走(VRC.Quest.Functional.13):中文头显用中文,别的都用英文。site/xr-boot.js 与 assemble_site.py 里各有同样一句
+const systemLang = ()=>(typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '') ? 'zh' : 'en');
 
 function readLang(){
 	try{
 		const v = typeof localStorage !== 'undefined' ? localStorage.getItem(LANG_KEY) : null;
-		return LANGS.some((l)=>l.id === v) ? v : DEFAULT_LANG;
+		return LANGS.some((l)=>l.id === v) ? v : systemLang();
 	}catch(e){
-		return DEFAULT_LANG;
+		return systemLang();
 	}
 }
 
@@ -106,7 +109,7 @@ const TERMS = {
 	// 三维场景里的圈名 / 方位 / 点名(画在画布上的标签)
 	'天赤道': 'Celestial equator', '春分点': 'Vernal equinox', '秋分点': 'Autumnal equinox', '黄道经圈': 'Ecliptic meridian',
 	'黄道': 'Ecliptic', '赤道网格': 'Equatorial grid', '赤道': 'Equator', '银河': 'Milky Way',
-	'东点': 'East point', '西点': 'West point', '南点': 'South point', '北点': 'North point',
+	'黄道圈': 'Ecliptic', '东点': 'East point', '西点': 'West point', '南点': 'South point', '北点': 'North point',
 	'卯酉圈': 'Prime vertical', '地平圈': 'Horizon', '子午圈': 'Meridian', '地平线': 'Horizon', '地平': 'Horizon',
 	'半弧位置圈': 'Semi-arc position circle', '位置圈': 'Position circle', '赤经圈': 'Hour circle', '时圈': 'Hour circle',
 	'迫星相位点': 'Promissor aspect point', '迫星': 'Promissor', '应星': 'Significator',
@@ -162,12 +165,21 @@ function mansionBeast(s){
 	return m ? `${MANSION_ROOT[m[1]]} ${MANSION_LUMINARY[m[2]]} ${MANSION_BEAST[m[3]]}` : null;
 }
 
-export function trTerm(text, force = false){
+// 桌面版页面自己的字(同一份对照,也是平面页上看到的那个写法)
+export function uiText(zh, scope = 'planetarium'){
+	return lang === 'zh' ? `${zh === undefined || zh === null ? '' : zh}` : toEn(zh, scope);
+}
+
+export function trTerm(text, force = false, scope = ''){
 	const s = text === undefined || text === null ? '' : `${text}`;
 	if((lang === 'zh' && !force) || !CJK.test(s)){
 		return s;
 	}
-	const beast = mansionBeast(s.trim());
+	const t = s.trim();
+	if(Object.prototype.hasOwnProperty.call(TERMS, t)){
+		return TERMS[t].trim();
+	}
+	const beast = mansionBeast(t);
 	if(beast){
 		return beast;
 	}
@@ -177,13 +189,20 @@ export function trTerm(text, force = false){
 			return SENTENCES[i][1](m);
 		}
 	}
+	// 换上去的词两头记个号:两个词紧挨着(「方位」「高度」)是硬拼出来的,桌面版有整句的译法就用整句的
 	let out = houses(s);
 	TERM_KEYS.forEach((k)=>{
 		if(out.indexOf(k) >= 0){
-			out = out.split(k).join(TERMS[k]);
+			out = out.split(k).join(`\u0001${TERMS[k]}\u0002`);
 		}
 	});
-	out = out
+	if(CJK.test(out) || /\S\u0002\u0001\S/.test(out)){
+		const e = toEn(s, scope);
+		if(!CJK.test(e)){
+			return e;
+		}
+	}
+	out = out.replace(/(\S)\u0002\u0001(?=\S)/g, '$1 ').replace(/[\u0001\u0002]/g, '')
 		.replace(/（/g, '(').replace(/）/g, ')').replace(/，/g, ', ').replace(/：/g, ': ')
 		.replace(/\s*·\s*/g, ' · ')
 		.replace(/([^\s(])\(/g, '$1 (')

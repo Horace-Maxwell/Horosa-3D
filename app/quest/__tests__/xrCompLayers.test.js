@@ -1,9 +1,8 @@
 // 合成层(quad 层):写字的板交给头显合成器直接采样。头显实测的几条规矩在这里钉住:
 // 图层表 [板..., 投影层];新建的板要等交上去的下一帧才挖洞 / 传贴图;宽高按半宽半高交;出错整体退回;退出时不碰会话的图层表。
-import { createCompLayers, sortFarFirst, compLayersSupported, quadPoseFromMatrix, babylonToRef, mul4, quatFromBasis, QUAD_EXTENT, LAYERS_FEATURE } from '../xr/compLayers';
+import { createCompLayers, sortFarFirst, compLayersSupported, quadPoseFromMatrix, quatFromBasis, QUAD_EXTENT, LAYERS_FEATURE } from '../xr/compLayers';
 import { KEEP_SESSION_INIT } from '../xr/sessionKeeper';
 
-const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const close = (a, b, eps = 1e-6)=>expect(Math.abs(a - b)).toBeLessThan(eps);
 
 class FakeQuad {
@@ -132,32 +131,6 @@ describe('板的位姿', ()=>{
 	});
 });
 
-describe('Babylon → 参考空间', ()=>{
-	it('翻 Z、除以人放大的倍数;父节点先逆回去', ()=>{
-		const world = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 4, 6, 1];
-		const r = babylonToRef(world, null, 2);
-		expect([r[12], r[13], r[14]]).toEqual([1, 2, -3]);
-		close(r[0], 0.5);
-		close(r[10], 0.5);
-		const parentInv = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -2, 0, 0, 1];
-		const r2 = babylonToRef(world, parentInv, 1);
-		expect([r2[12], r2[13], r2[14]]).toEqual([0, 4, -6]);
-	});
-	it('左手系里正对人的板(本地 +Z 指离人),换过去本地 +Z 朝人(quad 层的正面),X 不变', ()=>{
-		// Babylon:人在原点朝 +Z 看,板在前方 1 米;face() 让本地 +Z 指离人 = 不转
-		const world = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.5, 1, 1];
-		const r = babylonToRef(world, null, 1);
-		expect([r[12], r[13], r[14]]).toEqual([0, 1.5, -1]);   // 右手系里人朝 −Z 看,板在 z = −1
-		expect([r[8], r[9], r[10]].map((v)=>v + 0)).toEqual([0, 0, 1]);   // 本地 +Z 指回人
-		expect([r[0], r[1], r[2]].map((v)=>v + 0)).toEqual([1, 0, 0]);
-	});
-	it('mul4 是列主序乘法', ()=>{
-		const t = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1];
-		expect(mul4(t, I)[12]).toBe(5);
-		expect(mul4(t, t)[12]).toBe(10);
-	});
-});
-
 describe('createCompLayers', ()=>{
 	it('新板:这一帧建层、交上图层表 [板, 投影层],但还不 live(浏览器下一帧才换上)', ()=>{
 		const { session, gl, comp, proj } = setup();
@@ -221,7 +194,7 @@ describe('createCompLayers', ()=>{
 		b.show(pose(1));
 		comp.frame({});
 		session.nextFrame();
-		const [qa, qb] = FakeBinding.quads;
+		const [qa] = FakeBinding.quads;
 		const ta = qa.transform;
 		a.show(pose(0));
 		comp.frame({});

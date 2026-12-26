@@ -28,10 +28,17 @@ describe('场景名牌换英文', ()=>{
 		expect(sceneEnglish('参宿四')).toBe('Betelgeuse');
 		expect(sceneEnglish('织女一')).toBe('Vega');
 	});
+	test('桌面版页面有英文的专名照它的写法;紧挨着的两个词不硬拼', ()=>{
+		expect(sceneEnglish('天市垣')).toBe('Heavenly Market');
+		expect(sceneEnglish('天顶')).toBe('Zenith');
+		expect(sceneEnglish('天顶方向')).toBe('Zenith');
+		expect(sceneEnglish('方位高度')).toBe('Azimuth & Altitude');
+		expect(sceneEnglish('太阳高度')).toBe('Sun Altitude');
+	});
 	test('换不干净的原样:专名 / 人名不拆', ()=>{
 		expect(sceneEnglish('南门二')).not.toBe('S门二');
 		expect(sceneEnglish('张三')).toBe('张三');
-		expect(sceneEnglish('天市垣')).toBe('天市垣');
+		expect(sceneEnglish('某某亭')).toBe('某某亭');
 		expect(sceneEnglish('Sun')).toBe('Sun');
 		expect(sceneEnglish('12')).toBe('12');
 	});
@@ -82,4 +89,16 @@ test('宿主登记的整串对照优先(主限法播放卡)', ()=>{
 
 test('六个极点名都有英文', ()=>{
 	['北天极', '南天极', '北黄极', '南黄极', '北银极', '南银极'].forEach((t)=>expect(sceneEnglish(t)).toMatch(/^(North|South) (celestial|ecliptic|galactic) pole$/));
+});
+
+// 桌面版的名牌会先整句译好再画;头显版要拿到原文,才换得上短写
+test('主限天球的名牌画之前不先译:英文短写照用', ()=>{
+	jest.isolateModules(()=>{
+		const { PD_LABEL_INK } = require('../../components/astro3d/pdSphere/sceneConst');
+		expect(PD_LABEL_INK).toHaveProperty('scope');
+		const pane = require('fs').readFileSync(require('path').join(process.cwd(), 'src/quest/panes/PdSpherePane.js'), 'utf8');
+		expect(pane).toMatch(/^PD_LABEL_INK\.scope = '';$/m);
+	});
+	const sprite = require('fs').readFileSync(require('path').join(process.cwd(), 'src/components/astro3d/labelSprite.js'), 'utf8');
+	expect(sprite).toContain('opt.scope && !opt.fontFamily ? toDisplayScript(raw, opt.scope) : raw');
 });

@@ -1,9 +1,15 @@
-// 行星走过的路:一段段顺逆怎么切、月份与转向的名牌怎么写、画进天文馆的图层里、时刻挪远了重画、收起就清干净。
-import path from 'path';
+// 行星走过的路:一段段顺逆怎么切、月份与转向的名牌怎么写、画在天上、时刻挪远了重画、收起就清干净。
 import { setLang } from '../questI18n';
-import { createSkyPath, dayText, markText, pathRuns, placeNames, sepDeg, PATH_BODIES, PATH_GROUP } from '../xr/skyPath';
+import { fromSpherical } from '../../components/planetarium/sky/vec';
+import { createSkyPath, dayText, markText, pathRuns, placeNames, sepDeg, PATH_BODIES, PATH_TAGS } from '../xr/skyPath';
+import { smallSky } from './helpers/smallSky';
 
-const B = require(path.resolve(__dirname, '../../../node_modules/babylonjs/babylon.max.js'));   // eslint-disable-line global-require
+// 测试环境把 three 换成了万能空壳;这里要真的
+jest.mock('three', ()=>{
+	const file = jest.requireActual('path').join(process.cwd(), 'node_modules/three/build/three.cjs'), m = { exports: {} };
+	new Function('module', 'exports', jest.requireActual('fs').readFileSync(file, 'utf8'))(m, m.exports);      // 转换器把 .cjs 当成图片,只能自己读
+	return m.exports;
+});
 
 afterEach(()=>setLang('zh'));
 
@@ -21,34 +27,19 @@ function track(body, jd){
 	};
 }
 function setup(){
-	const engine = new B.NullEngine();
-	const scene = new B.Scene(engine);
-	const now = { jd: 2461440 };
-	const renderer = {
-		scene, groups: [], projectableLines: [], projectableMeshes: [], bodyMeshes: {},
-		makeGroup(name){ const g = new B.TransformNode(name, scene); this.groups.push(g); return g; },
-		registerProjectableLine(mesh, sources, radius){ this.projectableLines.push({ mesh, sources, radius }); },
-		registerProjectableMesh(mesh, source, radius){ this.projectableMeshes.push({ mesh, source, radius }); },
-		createTextPlane(text){ const m = new B.Mesh(`label-${text()}`, scene); m.labelGlyphHeight = 5; return m; },
-	};
-	const inst = { renderer };
-	const sky = {
-		bodyRadius: 820, frame: ()=>({ jd: now.jd }),
-		project: (src, f, r)=>{
-			const a = src.ra * Math.PI / 180;
-			const d = src.decl * Math.PI / 180;
-			return { x: r * Math.cos(d) * Math.cos(a), y: r * Math.sin(d), z: r * Math.cos(d) * Math.sin(a) };
-		},
-	};
+	const sky = smallSky();
+	const base = sky.scn;
+	const now = { get jd(){ return sky.scn.jd; }, set jd(v){ sky.scn = { ...sky.scn, jd: v }; } };
+	now.jd = 2461440;
 	const asked = [];
 	const waiting = [];
 	const ask = (p)=>{ asked.push(p); return new Promise((ok, bad)=>waiting.push({ ok: ()=>ok(track(p.body, p.jd)), bad })); };
 	const changes = { n: 0 };
-	const sp = createSkyPath(B, inst, sky, { zone: ()=>'+08:00', ask, onChange: ()=>{ changes.n += 1; } });
-	const frame = ()=>scene.onBeforeRenderObservable.notifyObservers(scene);
+	const sp = createSkyPath(sky, { zone: ()=>'+08:00', ask, onChange: ()=>{ changes.n += 1; } });
+	const frame = (dt = 0.02)=>sp.tick(dt);
 	const settle = ()=>new Promise((r)=>setTimeout(r, 0));
-	const groups = ()=>scene.transformNodes.filter((n)=>n.name === PATH_GROUP && !n.isDisposed());
-	return { scene, renderer, inst, sp, frame, settle, asked, waiting, now, groups, changes, engine };
+	const lines = ()=>sky.mine()[0];
+	return { sky, sp, frame, settle, asked, waiting, now, changes, lines, base };
 }
 
 test('一格格的位置切成同向的几段:相邻两段共用转向那一点,线不断', ()=>{
@@ -88,38 +79,85 @@ test('名牌错开:转向的日期都写,互不压着;圈里写不下的月份�
 	expect(placeNames(Array.from({ length: 9 }, ()=>({ kind: 'direct', ra: 10, decl: 0 }))).every(Boolean)).toBe(true);
 });
 
-test('画:三段线(逆行另一种颜色)、每个标记一个点,放得下的写名牌,都登记给天文馆', async ()=>{
+test('画:线与点各一次画完,逆行另一种颜色,每个标记一个点,放得下的写名牌;路穿过行星此刻的位置', async ()=>{
 	const s = setup();
 	expect(s.sp.toggle('Mars')).toBe('Mars');
 	s.frame();
 	expect(s.asked).toEqual([{ body: 'Mars', jd: 2461440, zone: '+08:00' }]);
 	s.frame();
 	expect(s.asked.length).toBe(1);     // 等着的时候不重复问
+	expect(s.sky.mine().length).toBe(0);
 	s.waiting[0].ok();
 	await s.settle();
 	s.frame();
 	expect(s.sp.drawn).toBe(true);
-	expect(s.renderer.projectableLines.length).toBe(3);
-	expect(s.renderer.projectableMeshes.filter((it)=>/dot/.test(it.mesh.name)).length).toBe(3);
-	const [a, b] = s.renderer.projectableLines.map((l)=>l.mesh.color);
-	expect(a.equals(b)).toBe(false);
-	expect(s.renderer.projectableMeshes.every((it)=>it.source.epoch === 'J2000')).toBe(true);
+	expect(s.sky.drawing().length).toBe(2);
+	const g = s.lines().geometry;
+	const inks = new Set();
+	for(let i = 0; i < g.instanceCount; i += 1){ if(g.attributes.a_look.getX(i) > 1.1){ inks.add(Array.from(g.attributes.a_ink.array.slice(i * 4, i * 4 + 3)).join()); } }
+	expect(inks.size).toBe(2);
+	// 每一格位置都在线上:头一段的头 = 第一格,方向是 J2000 单位向量
+	const rows = track('Mars', 2461440).rows;
+	fromSpherical(rows[0][1], rows[0][2]).forEach((x, k)=>expect(g.attributes.a_a.array[k]).toBeCloseTo(x, 6));
+	expect(s.sky.mine()[1].geometry.instanceCount).toBe(3);
 	expect(s.sp.next(2461440)).toBe('4月1日 转顺行');
-	// 路穿过行星此刻的位置
-	const star = new B.Mesh('body-Mars', s.scene);
-	const at = s.renderer.projectableLines[1].sources[6];
-	star.position = new B.Vector3(820 * Math.cos(at.decl * Math.PI / 180) * Math.cos(at.ra * Math.PI / 180), 820 * Math.sin(at.decl * Math.PI / 180), 820 * Math.cos(at.decl * Math.PI / 180) * Math.sin(at.ra * Math.PI / 180));
-	star.computeWorldMatrix(true);
-	s.renderer.bodyMeshes.Mars = star;
+	const at = rows[20];
+	s.sky.scn = { ...s.sky.scn, bodies: { ...s.sky.scn.bodies, Mars: { ...s.sky.scn.bodies.Mars, seen: s.sky.seenOfJ2000(fromSpherical(at[1], at[2])) } } };
 	expect(s.sp.check()).toMatchObject({ body: 'Mars', drawn: true, marks: 3, names: 3 });
 	expect(s.sp.check().gap).toBeLessThan(0.01);
-	s.engine.dispose();
+	s.sky.blocked = false;
+	s.sp.repaint();
+	expect(s.sky.tagged[PATH_TAGS].map((x)=>x.text).sort()).toEqual(['1月10日 转逆行', '2月', '4月1日 转顺行']);
+});
+
+test('不每帧重传:天在转、播放着,只有流光的钟在走', async ()=>{
+	const s = setup();
+	s.sp.toggle('Mars');
+	s.frame(); s.waiting[0].ok(); await s.settle(); s.frame();
+	const { a_a, a_ink } = s.lines().geometry.attributes;
+	const flow = s.lines().material.uniforms.u_flow.value;
+	const was = [a_a.version, a_ink.version];
+	const at = flow.x;
+	for(let k = 0; k < 50; k += 1){ s.now.jd += 0.01; s.frame(); }
+	expect([a_a.version, a_ink.version]).toEqual(was);
+	expect(flow.x).not.toBe(at);
+});
+
+test('走进星空时路跟着淡出去,回来再淡入', async ()=>{
+	const s = setup();
+	s.sp.toggle('Mars');
+	s.frame(); s.waiting[0].ok(); await s.settle(); s.frame();
+	const fade = ()=>s.lines().material.uniforms.u_fade.value;
+	expect(fade()).toBe(1);
+	s.sky.deep = { active: true, amount: 0.05, now: 0 }; s.frame();
+	expect(fade()).toBeCloseTo(0.6, 6);
+	s.sky.deep.amount = 1; s.frame();
+	expect(s.sky.drawing().length).toBe(0);
+	s.sky.deep = { active: true, amount: 0, now: 50000 }; s.frame();      // 只拨了年代:行星不在那儿
+	expect(s.sky.drawing().length).toBe(0);
+	s.sky.deep.active = false; s.frame();
+	expect(fade()).toBe(1);
+	expect(s.sky.drawing().length).toBe(2);
+});
+
+test('名字叫地面挡住就先不写;地面变透明、转到地平线上再写', async ()=>{
+	const s = setup();
+	s.sp.toggle('Mars');
+	s.frame(); s.waiting[0].ok(); await s.settle(); s.frame();
+	s.sky.hidden = ()=>true;
+	for(let k = 0; k < 40; k += 1){ s.frame(); }
+	expect(s.sky.tagged[PATH_TAGS]).toBeUndefined();
+	expect(s.sp.check()).toMatchObject({ names: 3, shown: 0 });
+	s.sky.hidden = ()=>false;
+	for(let k = 0; k < 40; k += 1){ s.frame(); }
+	expect(s.sky.tagged[PATH_TAGS].length).toBe(3);
 });
 
 test('时刻挪出中间一半:以新时刻重算重画,只留一份', async ()=>{
 	const s = setup();
 	s.sp.toggle('Mars');
 	s.frame(); s.waiting[0].ok(); await s.settle(); s.frame();
+	const n = s.lines().geometry.instanceCount;
 	s.now.jd += 19;
 	s.frame();
 	expect(s.asked.length).toBe(1);
@@ -128,30 +166,12 @@ test('时刻挪出中间一半:以新时刻重算重画,只留一份', async ()=
 	expect(s.asked.length).toBe(2);
 	expect(s.sp.drawn).toBe(true);        // 新的没到之前旧的照样在
 	s.waiting[1].ok(); await s.settle(); s.frame();
-	expect(s.groups().length).toBe(1);
-	expect(s.renderer.projectableLines.length).toBe(3);
-	expect(s.renderer.groups.length).toBe(1);
-	s.engine.dispose();
+	expect(s.sky.mine().length).toBe(2);
+	expect(s.lines().geometry.instanceCount).toBe(n);
 });
 
-test('天文馆清掉了所有图层(换盘、换地方):下一帧补画', async ()=>{
+test('再点一次收起:线、点、名牌都不留;换一颗只留新的;晚到的旧回话不算', async ()=>{
 	const s = setup();
-	s.sp.toggle('Mars');
-	s.frame(); s.waiting[0].ok(); await s.settle(); s.frame();
-	s.renderer.groups.forEach((g)=>g.dispose(false, true));
-	s.renderer.groups = [];
-	s.renderer.projectableLines = [];
-	s.renderer.projectableMeshes = [];
-	s.frame();
-	expect(s.groups().length).toBe(1);
-	expect(s.renderer.projectableLines.length).toBe(3);
-	expect(s.asked.length).toBe(1);
-	s.engine.dispose();
-});
-
-test('再点一次收起:线、点、名牌、登记、材质都不留;换一颗只留新的;晚到的旧回话不算', async ()=>{
-	const s = setup();
-	const mats = s.scene.materials.length;
 	s.sp.toggle('Mars');
 	s.frame();
 	s.sp.toggle('Jupiter');
@@ -163,11 +183,10 @@ test('再点一次收起:线、点、名牌、登记、材质都不留;换一颗
 	s.waiting[1].ok(); await s.settle(); s.frame();
 	expect(s.sp.check().body).toBe('Jupiter');
 	expect(s.sp.toggle('Jupiter')).toBe(null);
-	expect(s.groups().length).toBe(0);
-	expect([s.renderer.groups.length, s.renderer.projectableLines.length, s.renderer.projectableMeshes.length]).toEqual([0, 0, 0]);
-	expect(s.scene.materials.length).toBe(mats);
-	expect(s.scene.meshes.length).toBe(0);
-	s.engine.dispose();
+	expect(s.sky.drawing().length).toBe(0);
+	expect(s.sky.tagged).toEqual({});
+	s.sp.dispose();
+	expect(s.sky.mine().length).toBe(0);
 });
 
 test('没算出来:说一声,不每帧重问;再点两次重来。不在单子上的不画', async ()=>{
@@ -184,5 +203,4 @@ test('没算出来:说一声,不每帧重问;再点两次重来。不在单子�
 	s.sp.dispose();
 	s.frame();
 	expect(s.asked.length).toBe(2);
-	s.engine.dispose();
 });

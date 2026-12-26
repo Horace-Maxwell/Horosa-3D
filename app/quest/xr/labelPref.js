@@ -1,5 +1,5 @@
 // 沉浸里天文馆名牌(星名、行星名、黄道 / 赤道、宿区间、刻度字……)的最小视角(面板「视角」页里选):四档,存在头显本机。
-// 头显里不能像平面画面那样拉近看字:比这个视角小的名牌放大到这么大(见 babylonXR 的 legibleLabels)。
+// 头显里不能像平面画面那样拉近看字:比这个视角小的名牌放大到这么大(天文馆见 sky/SkyLabels.js,球的模块见 legible3.js)。
 // 1 度 ≈ 头显屏幕中央 25 个像素;中文字 1.5 度(约 37 像素)隔着整个天穹也认得清。
 import '../questStorageKeys';
 import { safeLocalStorageSet } from '../../utils/safeStorage';

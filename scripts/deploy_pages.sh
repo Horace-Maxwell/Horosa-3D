@@ -11,6 +11,8 @@ SITE="$QUEST/build/site"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 rsync -a "$SITE/" "$TMP/"
+# 只发「钉住的公开提交 + 已提交的补丁与头显版源码」完整构建出来、之后没动过的那一份;核对的就是抄出来要发的这一份
+python3 "$HERE/check_deployable.py" "$TMP" --source "$QUEST/build/site.source" >&2 || exit 2
 touch "$TMP/.nojekyll"   # 不经 Jekyll:原样发布全部文件
 VER=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("version",""))' "$QUEST/config/quest_release.json")
 git -C "$TMP" init -q -b gh-pages

@@ -62,6 +62,10 @@ export function createQualityGovernor({ session, setFoveation, onStruggle = null
 	let trial = null;       // 正在一档档往下试:{ level(原来那档), fps(降之前) }
 	let raised = false;     // 这一档是刚升上来的
 	let under = 0;          // 清晰度没得降之后,连着几次不到底线
+	let fails = 0;          // 这一次沉浸里,一路降到底也没好转了几回
+	// 上一个模块「降了没用」是它自己的事(比如慢在算相位):换了画面重新试
+	memory.blockedUntil = 0;
+	memory.blockMs = BLOCK_MS;
 
 	// 刷新率:支持的里取不低于 72 的最低一档;设不了就按会话现在的算
 	const rates = session && session.supportedFrameRates ? Array.from(session.supportedFrameRates).filter((r)=>r >= TARGET_FPS).sort((a, b)=>a - b) : [];
@@ -101,14 +105,23 @@ export function createQualityGovernor({ session, setFoveation, onStruggle = null
 				// 一路降到底也没好转:慢在处理器,放回去,过一阵再说
 				memory.blockedUntil = t + memory.blockMs;
 				memory.blockMs = Math.min(BLOCK_MS_MAX, memory.blockMs * 2);
+				fails += 1;
 				setLevel(was.level, t);
 				return;
 			}
 			memory.blockMs = BLOCK_MS;
+			fails = 0;
 		}
-		under = fps < FLOOR_FPS * 0.97 && (memory.level === LEVELS.length - 1 || t < memory.blockedUntil) ? under + 1 : 0;
+		const lowest = memory.level === LEVELS.length - 1;
+		under = fps < FLOOR_FPS * 0.97 && (lowest || t < memory.blockedUntil) ? under + 1 : 0;
 		if(under >= FLOOR_WINDOWS){
 			under = 0;
+			if(onStruggle && !lowest && fails < 2){
+				// 头一回「降了没用」也许是正在建场景:换画法之前,再从头降一遍看看
+				trial = { level: memory.level, fps };
+				setLevel(memory.level + 1, t);
+				return;
+			}
 			if(onStruggle){ try{ onStruggle(); }catch(e){ /* 省不了就照旧 */ } }
 		}
 		if(low){

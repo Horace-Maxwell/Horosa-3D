@@ -5,7 +5,8 @@
 # 头显版只叠上自己的入口(app/quest → src/quest、app/.umirc.quest.js)。主仓里因此零头显专属文件。
 #
 # 取哪份主仓源码(按优先级):
-#   HOROSA_WORKTREE=<目录>   直接拿一个主仓检出(含未提交改动)同步过来 —— 联调共享代码时用
+#   HOROSA_WORKTREE=<目录>   直接拿一份主仓文件(含未提交改动)同步过来 —— 主仓还没发布时跟着做用。
+#                            别直接指主仓检出(别人正在改),先抄一份快照(带 .taken 记号),指那一份
 #   HOROSA_REF=<提交>         主仓里的某个提交
 #   仓库根的 HOROSA_REF 文件    缺省:钉住的提交(发版只用这个,保证可复现)
 # 主仓 = 星阙的公开仓(发出去的头显版必须能从公开源码完整构建)。位置:HOROSA_REPO,缺省为本仓同级的 Horosa-Public;
@@ -21,7 +22,7 @@ if [ -z "${HOROSA_REPO:-}" ] && [ ! -e "$REPO/.git" ]; then
   REPO="$QUEST/build/horosa-repo"
   [ -e "$REPO/.git" ] || { echo "  克隆星阙公开仓到 $REPO" >&2; git clone -q --filter=blob:none "$HOROSA_URL" "$REPO" >&2; }
 fi
-SRC="$QUEST/build/horosa-src"
+SRC=${HOROSA_SRC_DIR:-$QUEST/build/horosa-src}
 HOST_PATCH="$QUEST/app/host/horosa-hooks.patch"
 UI_REL=Horosa-Web/astrostudyui
 # 前端 / 计算引擎之外:Java 服务层源码(头显版移植了它的口径,读源码测试逐键对照)与许可 / 第三方声明(关于页引用、站点随附全文)
@@ -33,16 +34,25 @@ NODE_MODULES=${HOROSA_NODE_MODULES:-$REPO/$UI_REL/node_modules}
 
 if [ -n "${HOROSA_WORKTREE:-}" ]; then
   WT=$(cd "$HOROSA_WORKTREE" && pwd)
-  mkdir -p "$SRC"
-  for p in "${PARTS[@]}"; do
-    if [ -f "$WT/$p" ]; then cp "$WT/$p" "$SRC/$p"; continue; fi
-    mkdir -p "$SRC/$p"
-    # 只排除构建缓存 / 产物(注意别写成 .umi* —— 会连 .umirc.js 一起排掉)
-    rsync -a --delete --exclude node_modules --exclude '/src/.umi' --exclude '/src/.umi-*' --exclude '/dist' --exclude '/dist-*' \
-      --exclude __pycache__ --exclude target --exclude /src/quest --exclude /.umirc.quest.js "$WT/$p/" "$SRC/$p/"
-  done
-  echo "worktree:$WT" > "$SRC/.horosa-ref"
-  echo "  源码取自主仓检出 $WT(含未提交改动)" >&2
+  # 同一份快照、同一份补丁就沿用展开的树(直接在里头改、改完 make_host_patch.sh 的那一段不会被盖掉)
+  KEY="worktree:$WT taken:$(shasum -a 256 "$WT/.taken" 2>/dev/null | cut -c1-16) strip:$(shasum -a 256 "$QUEST/engine/release_filter.py" | cut -c1-16) host:$(shasum -a 256 "$HOST_PATCH" 2>/dev/null | cut -c1-16)"
+  if [ -f "$WT/.taken" ] && [ "$(cat "$SRC/.horosa-ref" 2>/dev/null)" = "$KEY" ]; then
+    echo "  源码沿用快照 $WT(已展开)" >&2
+  else
+    mkdir -p "$SRC"
+    for p in "${PARTS[@]}"; do
+      if [ -f "$WT/$p" ]; then cp "$WT/$p" "$SRC/$p"; continue; fi
+      mkdir -p "$SRC/$p"
+      # 只排除构建缓存 / 产物(注意别写成 .umi* —— 会连 .umirc.js 一起排掉)
+      rsync -a --delete --exclude node_modules --exclude '/src/.umi' --exclude '/src/.umi-*' --exclude '/dist' --exclude '/dist-*' \
+        --exclude __pycache__ --exclude target --exclude /src/quest --exclude /.umirc.quest.js "$WT/$p/" "$SRC/$p/"
+    done
+    # 主仓检出里标着「不随发布走」的源码不许进头显版(公开提交里本来就没有):就地剔掉。先写个占位记号(剔的时候要认),剔完才算展开好
+    echo "未完成" > "$SRC/.horosa-ref"
+    python3 "$QUEST/engine/release_filter.py" --strip "$SRC" >&2
+    echo "$KEY" > "$SRC/.horosa-ref"
+    echo "  源码取自 $WT(含未提交改动)" >&2
+  fi
 else
   REF=${HOROSA_REF:-$(tr -d '[:space:]' < "$QUEST/HOROSA_REF")}
   SHA=$(git -C "$REPO" rev-parse --verify -q "$REF^{commit}") || { git -C "$REPO" fetch -q origin >&2 || true; SHA=$(git -C "$REPO" rev-parse --verify "$REF^{commit}"); } || { echo "主仓里没有提交 $REF" >&2; exit 2; }

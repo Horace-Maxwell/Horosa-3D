@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import {
 	chartParams, chartEngineArgs, finishChart, chart3dParams, planetariumParams, predictParams, raiseEngineErr,
+	indiaParams, indiaEngineArgs, finishIndia, electionParams, finishElection, ELECTION_KEYS, INDIA_OPTIONS_REV,
 	javaInt, javaBool, javaDouble,
 	PD_WIRE_REV, RUNTIME_VERSION, GUOLAO_LIFE_REV, SU28_MODE_ZHENG_SIDEREAL,
 } from '../engine/javaWire';
@@ -17,6 +18,7 @@ const CHART = 'astrostudycn/src/main/java/spacex/astrostudycn/controller/ChartCo
 const CHART3D = 'astrostudycn/src/main/java/spacex/astrostudycn/controller/Chart3DController.java';
 const PLANET = 'astrostudycn/src/main/java/spacex/astrostudycn/controller/PlanetariumController.java';
 const PREDICT = 'astrostudy/src/main/java/spacex/astrostudy/controller/PredictiveController.java';
+const INDIA = 'astrostudy/src/main/java/spacex/astrostudy/controller/IndiaChartController.java';
 const PDWIRE = 'basecomm/src/main/java/spacex/basecomm/constants/PdWire.java';
 const RTWIRE = 'basecomm/src/main/java/spacex/basecomm/constants/RuntimeWire.java';
 
@@ -54,15 +56,16 @@ function javaParamKeys(body, arrays){
 	return keys;
 }
 
+const HEAD = { date: '2000/01/01', time: '12:00:00', zone: '+08:00', lat: '39n54', lon: '116e24' };
 function fullBody(keys){
 	const body = {};
 	keys.forEach((k)=>{ body[k] = 1; });
-	Object.assign(body, { date: '2000/01/01', time: '12:00:00', zone: '+08:00', lat: '39n54', lon: '116e24' });
+	Object.assign(body, HEAD);
 	return body;
 }
 
 // 服务层自己加、不来自请求体的键
-const SERVER_ADDED = new Set(['_wireRev', '_runtimeVer', '_guolaoLifeRev', 'predictive', 'datetime']);
+const SERVER_ADDED = new Set(['_wireRev', '_runtimeVer', '_guolaoLifeRev', '_indiaOptionsRev', 'predictive', 'datetime']);
 
 function bothWays(port, javaKeys){
 	const out = port(fullBody(javaKeys));
@@ -101,6 +104,26 @@ function bothWays(port, javaKeys){
 			stringArray(src, 'TECHNIQUE_OPTION_KEYS'), stringArray(src, 'classicalKeys'), stringArray(readJava(PDWIRE), 'SETTING_KEYS'),
 		]);
 		expect(bothWays(predictParams, keys)).toEqual({ missing: [], extra: [] });
+	});
+	it('/india/board(= 桌面版 /india/chart)', ()=>{
+		const src = readJava(INDIA), body = methodBody(src, 'private Map<String, Object> getParams()');
+		expect(src).toContain(`"_indiaOptionsRev", "${INDIA_OPTIONS_REV}"`);
+		const keys = javaParamKeys(body);
+		expect(keys.size).toBeGreaterThan(45);
+		// 交点取法有两个名字,服务层只往下传一个;黄道写死恒星制
+		expect(bothWays(indiaParams, keys)).toEqual({ missing: ['indiaNodeType'], extra: ['zodiacal'] });
+		// 一个都不给时服务层填什么:读源码里的缺省
+		const bare = indiaParams(HEAD), def = (k)=>new RegExp(`getValueAs(?:Int|Bool)\\("${k}", (\\w+)\\)`).exec(body)[1];
+		['tradition', 'strongRecption', 'virtualPointReceiveAsp', 'simpleAsp', 'predictive', 'includePrimaryDirection', 'southchart', 'chartnum'].forEach((k)=>expect([k, `${bare[k]}`]).toEqual([k, def(k)]));
+		expect(body).toContain(`String indiaAyanamsa = "${bare.ayanamsa}"`);
+		expect(body).toContain(`String nodeType = "${bare.nodeType}"`);
+		expect(body).toContain(`params.put("zodiacal", ${bare.zodiacal})`);
+		expect(Object.keys(bare).sort()).toEqual(['_indiaOptionsRev', '_wireRev', 'ayanamsa', 'chartnum', 'date', 'hsys', 'includePrimaryDirection', 'indiaAyanamsa', 'indiaHsys', 'lat', 'lon', 'nodeType', 'predictive', 'siderealMode', 'simpleAsp', 'southchart', 'strongRecption', 'time', 'tradition', 'virtualPointReceiveAsp', 'zodiacal', 'zone']);
+	});
+	it('/qizhengelection/pan:没有服务层,键表照计算服务的源码', ()=>{
+		const py = fs.readFileSync(path.resolve(SRV, '../astropy/websrv/webqizhengelectionsrv.py'), 'utf8');
+		const pan = py.slice(py.indexOf('def pan(self)'), py.indexOf('def eclipses(self)'));
+		expect(Array.from(new Set((pan.match(/data\.get\("(\w+)"/g) || []).map((s)=>s.slice(10, -1)))).sort()).toEqual([...ELECTION_KEYS, 'ping'].sort());
 	});
 });
 
@@ -169,6 +192,27 @@ describe('各接口口径', ()=>{
 		expect(p.asporb).toBe(1);
 		expect(p.datetime).toBeNull();
 		expect(p.predictive).toBe(false);
+	});
+	it('印度盘:宫制岁差交点各名字的先后、问事几项跟着起卦走、经纬度小数不进计算服务', ()=>{
+		expect(indiaParams({ ...base, hsys: 3 })).toMatchObject({ hsys: 3, indiaHsys: 3 });
+		expect(indiaParams({ ...base, hsys: 3, indiaHsys: 0 })).toMatchObject({ hsys: 0, indiaHsys: 0 });
+		expect(indiaParams({ ...base, siderealMode: 'raman', ayanamsa: 'true_citra' })).toMatchObject({ indiaAyanamsa: 'true_citra', ayanamsa: 'true_citra', siderealMode: 'true_citra' });
+		expect(indiaParams({ ...base, indiaNodeType: 'true' }).nodeType).toBe('true');
+		expect(indiaParams({ ...base, zodiacal: 0 }).zodiacal).toBe(1);
+		expect(indiaParams({ ...base, ad: -1 })).toMatchObject({ date: '-0500/03/01', ad: -1 });
+		expect(indiaParams({ ...base, prashnaNumber: 7 }).prashnaNumber).toBeUndefined();
+		expect(indiaParams({ ...base, prashnaNumber: '7', prashnaTime: '2026/01/01 00:00:00' })).toMatchObject({ prashnaNumber: 7, prashnaTime: '2026/01/01 00:00:00' });
+		expect(()=>indiaParams({ ...base, lat: undefined })).toThrow(expect.objectContaining({ ResultCode: 100004, Result: 'miss.lat' }));
+		const geo = { ...base, gpsLat: 39.9, gpsLon: 116.4 }, p = indiaParams(geo), args = indiaEngineArgs(p);
+		expect([p.gpsLat, args.gpsLat, args.gpsLon]).toEqual([39.9, undefined, undefined]);
+		expect(finishIndia({ params: {} }, p, geo).params).toEqual({ gpsLat: 39.9, gpsLon: 116.4 });
+	});
+	it('七政动盘:只收认得的键;缺必填当场报;剥掉计算服务自带的外壳', ()=>{
+		const ask = { date: '2026/12/23', zone: '+08:00', gpsLat: 31.2, gpsLon: 121.5, extraBodies: [], ping: 1, name: 'x' };
+		expect(electionParams(ask)).toEqual({ date: '2026/12/23', zone: '+08:00', gpsLat: 31.2, gpsLon: 121.5, extraBodies: [] });
+		expect(()=>electionParams({ ...ask, gpsLon: null })).toThrow(expect.objectContaining({ Result: 'miss.gpsLon' }));
+		expect(finishElection({ ResultCode: 0, Result: { planets: [] } })).toEqual({ planets: [] });
+		expect(()=>finishElection({ ResultCode: -1, Result: 'qizheng election calculation failed' })).toThrow(expect.objectContaining({ ResultCode: 200001, Result: 'qizheng election calculation failed' }));
 	});
 	it('计算服务报 err → 错误码 200001', ()=>{
 		expect(()=>raiseEngineErr({ err: 'param error' })).toThrow(expect.objectContaining({ ResultCode: 200001, Result: 'param error' }));

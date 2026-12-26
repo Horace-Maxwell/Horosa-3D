@@ -1,4 +1,4 @@
-// 手势的声光反馈(两种引擎共用的计算;画法各引擎自己做)。空手没有震动,按下去得看得见、听得见才知道「捏到了」:
+// 手势的声光反馈(这里只管计算与声音,画法见 three/handFx)。空手没有震动,按下去得看得见、听得见才知道「捏到了」:
 //   · 音效:WebAudio 当场合成几声短音,不带音频文件、不联网;面板「显示」页可关(存在头显本机)
 //   · 捏合闪光:捏下去那一刻,拇指与食指尖之间亮一下、往外扩着淡掉
 //   · 指尖星尘:食指尖挥得快时拖出一串金色小光点,很快淡掉
@@ -31,7 +31,9 @@ export const TONES = {
 	pause: [{ f: 784, t: 0.07, g: 0.04 }, { f: 523.3, t: 0.1, g: 0.04, at: 0.06 }],
 	grab: [{ f: 523.3, f2: 1568, t: 0.22, g: 0.05 }, { f: 2093, t: 0.18, g: 0.02, at: 0.16 }],   // 摘下一颗星:往上一滑
 	drop: [{ f: 1568, f2: 523.3, t: 0.3, g: 0.04 }],                                              // 放回天上:往下一滑
-	tick: [{ f: 1975.5, t: 0.025, g: 0.03 }],                                                     // 拖太阳每过一个整点 / 拖月亮每过一天
+	morph: [{ f: 196, f2: 784, t: 1.1, g: 0.03 }, { f: 294, f2: 1174.7, t: 1.1, g: 0.02, at: 0.12 }],                       // 天空化成盘:慢慢往上滑
+	back: [{ f: 784, f2: 196, t: 1.0, g: 0.03 }, { f: 1174.7, f2: 294, t: 1.0, g: 0.018, at: 0.08 }],
+	tick: [{ f: 1975.5, t: 0.025, g: 0.03 }],                                                     // 按在菜单的一颗按钮上(事情当场就办);拖太阳每过一个整点 / 拖月亮每过一天
 };
 
 // 描星宿:每连对一段升一个音(五声音阶 C D E G A,一轮五段升八度);连完奏一个和弦
@@ -104,6 +106,11 @@ export function createSounds({ enabled = ()=>true, makeContext = null } = {}){
 	};
 	return {
 		context: ensure,      // 环境声(ambience)用同一个
+		// 头显摘下、回到主页:逐帧回调停了,正响着的环境声会一直响下去 —— 整个停住,回来再接着
+		hush(on){
+			if(!ctx || typeof ctx.suspend !== 'function' || typeof ctx.resume !== 'function'){ return; }
+			try{ const p = on ? ctx.suspend() : ctx.resume(); if(p && p.catch){ p.catch(()=>{}); } }catch(e){ /* 已关 */ }
+		},
 		// 进沉浸那一下(点按钮的用户手势里)先建好:之后在头显里响就不会被自动播放策略拦
 		prime(){
 			const c = ensure();
@@ -262,7 +269,7 @@ export const DUST_MAX_RATE = 70;
 export const DUST_LIFE = 0.55;
 export const dustRate = (speed)=>(!(speed > DUST_MIN_SPEED) ? 0 : Math.min(DUST_MAX_RATE, (speed - DUST_MIN_SPEED) * 110));
 
-// 一只手的光点池(three 用;Babylon 用自带的粒子系统,只借 dustRate)。
+// 一只手的光点池。
 // step(dt, tip) → 有没有活着的点;tip = 食指尖位置(没追踪到 = null)。pos / life 直接交给顶点缓冲
 export function createDust(cap = 36, rand = Math.random){
 	const pos = new Float32Array(cap * 3);

@@ -1,15 +1,82 @@
 # 头显版对星阙公开源码的补丁:构建时由 scripts/horosa_src.sh 打到展开的源码树上(星阙仓本身不改)。
-# 内容:天文馆 / 3D 星盘 / 主限法天球给别的宿主用的拾取与详情出口,天文馆名牌纹理随字加宽、纹理倍数可由宿主调高,换盘 / 改时刻后恒星补投影不定行星外推基线,天象缓存共用一份星表不逐颗抄,及其测试。
+# 天文馆:页面可以把引擎与操作交给宿主(bridge 属性)、画法可由宿主换(SkyEngine.painter)、星历走本机计算,刚加速时已经到手的长段不再重取;沉浸着时页面不为看不见的画面一份接一份地问宫头;读屏与英文用的类名。
+# 3D 星盘:选地点时出生时刻以手上的字段为准(新盘还没算好时不拿上一盘的),并说明时区是不是亲手写的。
+# 3D 星盘 / 主限法天球:拾取与详情出口,逐行播放可暂停、可调快慢;天球开着时换南半球星座的读法会重取,时间轴上的「今」不裁头;行运参数构造里头显用不到的一处网络依赖。及其测试。
 # 底稿 = 仓库根 HOROSA_REF 钉住的公开提交;挪了 HOROSA_REF 打不上时,在新底稿上重做这份补丁(git apply 会指出哪一处)。
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/AstroChartMain3D.js b/Horosa-Web/astrostudyui/src/components/astro3d/AstroChartMain3D.js
+index 2899734..c722827 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/AstroChartMain3D.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/AstroChartMain3D.js
+@@ -10,7 +10,7 @@ import AstroAspect from '../astro/AstroAspect';
+ import AstroPlanet from '../astro/AstroPlanet';
+ import AstroLots from '../astro/AstroLots';
+ import DateTime from '../comp/DateTime';
+-import SpaceTimePanel from '../comp/SpaceTimePanel';
++import SpaceTimePanel, { buildDateTimeFromFields } from '../comp/SpaceTimePanel';
+ import { convertLatToStr, convertLonToStr} from '../astro/AstroHelper';
+ import { resolveGeoZone } from '../../utils/timezone';
+ import { geoNameRawPatch } from '../../utils/geoName';
+@@ -320,10 +320,14 @@ class AstroChartMain3D extends Component{
+ 			const f = this.props.fields || {};
+ 			const curZone = (chartObj && chartObj.params) ? chartObj.params.zone : (f.zone ? f.zone.value : null);
+ 			const birth = (chartObj && chartObj.params) ? chartObj.params.birth : null;
+-			if(birth){
+-				const dt = new DateTime();
+-				if(curZone){ dt.setZone(curZone); }
+-				if(birth.length > 11){ dt.parse(birth, 'YYYY-MM-DD HH:mm:ss'); }else{ dt.parse(birth, 'YYYY-MM-DD'); }
++			// 新盘还没算好、没算出来时 value 是上一盘的:手上这一盘的时刻在 fields 里,不能拿上一盘的盖掉
++			const own = f.date && f.date.value && f.date.value.format && f.time && f.time.value ? buildDateTimeFromFields(f) : null;
++			if(own || birth){
++				const dt = own || new DateTime();
++				if(!own){
++					if(curZone){ dt.setZone(curZone); }
++					if(birth.length > 11){ dt.parse(birth, 'YYYY-MM-DD HH:mm:ss'); }else{ dt.parse(birth, 'YYYY-MM-DD'); }
++				}
+ 				const z = resolveGeoZone(rec, dt.format ? dt.format('YYYY-MM-DD') : null);
+ 				if(z && dt.setZone){ dt.setZone(z); }
+ 				payload.tm = dt;
+@@ -333,6 +337,7 @@ class AstroChartMain3D extends Component{
+ 				const z = resolveGeoZone(rec, null);
+ 				if(z){ payload.zone = z; }
+ 			}
++			payload.zoneByHand = !!rec.zone;   // 时区是亲手写的,还是上面按坐标推的:宿主要按城市所在的国家再认一遍
+ 			Object.assign(payload, geoNameRawPatch(rec));
+ 			this.props.onChange(payload);
+ 		}
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js b/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
-index 5a58e76..339e1de 100644
+index 287f610..1634e3e 100644
 --- a/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/AstroPDSphere.js
-@@ -538,6 +538,34 @@ class AstroPDSphere extends Component{
+@@ -21,14 +21,14 @@ import { fetchPd3D } from '../../services/astroPd3d';
+ import { normalizePdType, pdExtraSettingsKey } from '../../utils/primaryDirectionSync';
+ import { pointerLocalRatio } from '../../utils/zoomDomain';
+ import {
+-	rowAgeYears, rowDateMs, nearestRowIndexByAge,
++	rowAgeYears, rowDateMs, isConverseRow, nearestRowIndexByAge,
+ 	bodySpeedMapOf,
+ } from './pdSphereMath';
+ import { TL_ZOOM_MIN, TL_ZOOM_MAX, clampZoom, fitPxPerYear } from './pdTimelineMath';
+ import { TL_PAD_X as PAD_X, TL_TRACK_H, TL_NOW, buildTimelineModel, timelineModelCache } from './pdTimelineModel';
+ import PdTimelineEventMemo, { PdTimelineEvent } from './PdTimelineEvent';
+ import { pdTimelineMemoEnabled } from '../../utils/perfFlags';
+-import { pdPointFullName, rowSummary, rowStory, skyTimeText, sameDirectionIndex, nextRowIndex } from './pdSphereText';
++import { pdPointFullName, pdPointShortName, arcDegreeText, rowSummary, rowStory, skyTimeText, sameDirectionIndex, nextRowIndex } from './pdSphereText';
+ import { watchChartScript } from '../../utils/chartDrawGuard';
+ import { repaintTextSprites, ensureAstroFont } from './labelSprite';
+ import { natalSourceKey, pickKeyedDerived } from '../../utils/derivedChartSource';
+@@ -56,6 +56,7 @@ function computeReqKey(req){
+ 			lat: req.lat,
+ 			lon: req.lon,
+ 			hsys: req.hsys,
++			southchart: req.southchart,   // 南半球星座换了读法,界的位置跟着换
+ 			zodiacal: req.zodiacal,
+ 			siderealAyanamsa: req.siderealAyanamsa,
+ 			pdMethod: req.pdMethod,
+@@ -495,6 +496,34 @@ class AstroPDSphere extends Component{
  		writePdSphereStamp((this.props.value && this.props.value.params) || {}, `${rowSummary(row)}（${catTxt}口径）`);
  	}
  
-+	// 实体点的详情(别的宿主,如头显里的信息卡,同一出处):
++	// 实体点的详情(别的宿主要写点位说明时也从这里取):
 +	// { title(短名), point(点位原始数据), rows: [[标签, 值], …](黄经纬 / 赤经纬),
 +	//   directions: [{ idx, text(与工具条同一句话摘要), converse, arc, prom, sig, date }](这个点参与的应期行) }
 +	pointDetail(pid){
@@ -40,18 +107,38 @@ index 5a58e76..339e1de 100644
  	// —— 行选择与播放 ——
  	selectAndPlay(idx){
  		const row = this.shownRows()[idx];
+@@ -666,9 +695,9 @@ class AstroPDSphere extends Component{
+ 				{/* 今日游标 */}
+ 				{Number.isFinite(todayAge) && todayAge >= 0 && todayAge <= axisYears ? (
+ 					<g>
+-						<line x1={xOf(todayAge)} y1={laneDirectTop - 12} x2={xOf(todayAge)} y2={laneConverseTop + laneH + 6}
++						<line x1={xOf(todayAge)} y1={Math.max(13, laneDirectTop - 12)} x2={xOf(todayAge)} y2={laneConverseTop + laneH + 6}
+ 							stroke="#ff6b6b" strokeWidth="1.4" strokeDasharray="4 3" />
+-						<text x={xOf(todayAge)} y={laneDirectTop - TL_NOW.rise} textAnchor="middle" fontSize={TL_NOW.size} fontWeight="700" fill="#ff6b6b">今</text>
++						<text x={xOf(todayAge)} y={Math.max(10, laneDirectTop - TL_NOW.rise)} textAnchor="middle" fontSize={TL_NOW.size} fontWeight="700" fill="#ff6b6b">今</text>
+ 					</g>
+ 				) : null}
+ 				{/* 拖拽游标 */}
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/__tests__/hostPickHooks.test.js b/Horosa-Web/astrostudyui/src/components/astro3d/__tests__/hostPickHooks.test.js
 new file mode 100644
-index 0000000..1e711d3
+index 0000000..46c4059
 --- /dev/null
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/__tests__/hostPickHooks.test.js
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,214 @@
 +// 3D 星盘 / 主限法天球给别的宿主(手柄射线一类)用的拾取与详情出口:
 +//   星盘:planetOfNode / planetDetail(提示卡与它同一出处,行与旧卡逐字一致);
 +//   天球:setHoverPoint(悬停提亮)/ pickPointByRay(按夹角取最近实体点)/ pointDetail(点位坐标 + 参与的应期行)。
++import React from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { fetchPd3D } from '../../../services/astroPd3d';
 +import { interactionMethods } from '../astro3dMain/interaction';
 +import { setupViewMethods } from '../pdSphere/setupView';
++import { playbackMethods } from '../pdSphere/playback';
++import { playDurationMs } from '../pdSphereMath';
 +import AstroPDSphere from '../AstroPDSphere';
++
++global.React = React;
++jest.mock('../../../services/astroPd3d', ()=>({ fetchPd3D: jest.fn(()=>new Promise(()=>{})) }));
 +
 +const at = (x, y, z)=>({ visible: true, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1] } });
 +
@@ -126,6 +213,83 @@ index 0000000..1e711d3
 +		expect(e.scaled.pop()[1]).toBe(1);
 +		expect(e._hoverPid).toBe(null);
 +	});
++
++	test('相位点也认,同样近时本体优先', ()=>{
++		const e = mkEngine();
++		e.pointMeshMap.set('N_Sun_90', { dot: at(0, 0.01, -10), isVirtual: true, kind: 'aspect' });
++		e.pointMeshMap.set('N_Venus_90', { dot: at(5, 0, -10), isVirtual: true, kind: 'aspect' });
++		expect(e.pickPointByRay({ x: 0, y: 0, z: 0 }, { x: 0, y: 0.001, z: -1 })).toBe('N_Sun_0');
++		expect(e.pickPointByRay({ x: 0, y: 0, z: 0 }, { x: 0.5, y: 0, z: -1 })).toBe('N_Venus_90');
++	});
++
++	test('同一组里的点:父组的矩阵一次拾取只刷一遍,位置照父组的摆放算', ()=>{
++		let calls = 0;
++		const group = { matrixWorld: { elements: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] },
++			updateWorldMatrix(up, down){ calls += 1; expect([up, down]).toEqual([true, false]);
++				this.matrixWorld.elements = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 1, 0, 1]; } };   // 放大两倍、抬高 1
++		const dot = (x, y, z)=>({ visible: true, position: { x, y, z }, parent: group });
++		const e = mkEngine();
++		e.pointMeshMap = new Map([['N_Sun_0', { dot: dot(0, 0, -5) }], ['N_Moon_0', { dot: dot(5, 0, 0) }], ['N_Mars_0', { dot: dot(0, 5, 0) }]]);
++		expect(e.pickPointByRay({ x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: -1 })).toBe('N_Sun_0');
++		expect(e.pickPointByRay({ x: 0, y: 1, z: 0 }, { x: 1, y: 0, z: 0 })).toBe('N_Moon_0');
++		expect(calls).toBe(2);
++	});
++});
++
++describe('主限法天球:播放快慢可以由宿主改', ()=>{
++	const DUR = playDurationMs(30);
++	let raf = null;
++	let now = 0;
++	let spy = null;
++	beforeEach(()=>{
++		now = 1000;
++		raf = window.requestAnimationFrame;
++		window.requestAnimationFrame = jest.fn((fn)=>{ window.__step = fn; return 1; });
++		spy = jest.spyOn(performance, 'now').mockImplementation(()=>now);
++	});
++	afterEach(()=>{ window.requestAnimationFrame = raf; delete window.__step; spy.mockRestore(); });
++	const tick = (ms)=>{ now += ms; const f = window.__step; window.__step = null; if(f){ f(); } };
++	const mk = ()=>{
++		const row = { prom: 'N_Mars_0', sig: 'N_Sun_0', arc: 30, cat: 'Z' };
++		const e = {
++			...playbackMethods, dirGroup: { rotation: { y: 0 } }, _playToken: 0, turned: [],
++			selectRow(){ this._selection = { idx: 0, row, pathSegs: 96, pulseTargets: [] }; return { row, conv: false }; },
++			_applyDirRotation(y){ this.dirGroup.rotation.y = y; this.turned.push(y); },
++			_trailInit(){}, _trailAppend(){}, _trailFade(){}, _setBeaconEmphasis(){}, _pulseSelection(){}, _emitTrueMotionInfo(){}, wake(){},
++		};
++		return e;
++	};
++
++	test('不设 = 照原来的时长走完', ()=>{
++		const e = mk();
++		const done = jest.fn();
++		e._playRowCore(0, done);
++		tick(DUR / 2);
++		expect(done).not.toHaveBeenCalled();
++		const half = e.dirGroup.rotation.y;
++		expect(half).not.toBe(0);
++		tick(DUR / 2);
++		expect(done).toHaveBeenCalledTimes(1);
++		expect(e.dirGroup.rotation.y / half).toBeCloseTo(2);   // 缓动是对称的:半程正好走到一半
++	});
++
++	test('0 = 停在此刻(还算在播),改回来从原处接着走;倍数播着也能改', ()=>{
++		const e = mk();
++		const done = jest.fn();
++		e._playRowCore(0, done);
++		tick(DUR * 0.25);
++		const held = e.dirGroup.rotation.y;
++		e.playRate = 0;
++		tick(DUR * 3);
++		tick(DUR * 3);
++		expect(e.dirGroup.rotation.y).toBe(held);
++		expect(e._tweenActive).toBe(true);
++		e.playRate = 2;
++		tick(DUR * 0.25);
++		expect(done).not.toHaveBeenCalled();
++		tick(DUR * 0.125);
++		expect(done).toHaveBeenCalledTimes(1);
++	});
 +});
 +
 +describe('主限法天球:点位详情', ()=>{
@@ -150,11 +314,36 @@ index 0000000..1e711d3
 +		expect(AstroPDSphere.prototype.pointDetail.call(self, '')).toBe(null);
 +	});
 +});
++
++describe('主限法天球:天球开着时换南半球星座的读法', ()=>{
++	test('界的位置跟着换,要重取;别的没变就不重取', ()=>{
++		const req = { date: '1960/05/06', time: '07:08:00', zone: '+10:00', lat: '33s52', lon: '151e12', pdTerms: 1, southchart: false };
++		const self = Object.assign(Object.create(AstroPDSphere.prototype), { props: { value: {}, buildRequest: ()=>({ ...req }) }, state: { pdDraft: null, axisYears: null }, lastReqKey: '', reqSeq: 0, setState(){} });
++		self.fetchData(); self.fetchData();
++		expect(fetchPd3D).toHaveBeenCalledTimes(1);
++		req.southchart = true;
++		self.fetchData(); self.fetchData();
++		expect(fetchPd3D).toHaveBeenCalledTimes(2);
++		expect(fetchPd3D.mock.calls[1][0].southchart).toBe(true);
++	});
++});
++
++describe('主限法天球:平面时间轴', ()=>{
++	test.each([[400, '点'], [6000, '章']])('今天那条线上头的「今」不被裁掉,线从字下面起(宽 %d,%s)', (plotW)=>{
++		const birth = new Date(Date.now() - 30 * 365.2425 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
++		const self = Object.assign(Object.create(AstroPDSphere.prototype), { props: { value: { params: { birth } }, pdYears: 100 }, state: { rows: [], plotW, tlZoom: null, axisYears: null, dragAge: null, selIdx: -1, hoverIdx: -1 }, shownRows: ()=>[] });
++		const box = document.createElement('div');
++		box.innerHTML = renderToStaticMarkup(self.renderTimeline());
++		const word = [...box.querySelectorAll('text')].find((t)=>t.textContent === '今'), line = word.previousSibling, y = Number(word.getAttribute('y'));
++		expect(y).toBeGreaterThanOrEqual(10);      // 11 号字,基线再高就出了画面上沿
++		expect(Number(line.getAttribute('y1'))).toBeGreaterThan(y);
++	});
++});
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js b/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js
-index 5f52279..c88d21f 100644
+index d38a855..e046b28 100644
 --- a/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/astro3dMain/interaction.js
-@@ -48,19 +48,21 @@ export const interactionMethods = {
+@@ -61,20 +61,21 @@ export const interactionMethods = {
  		}
  	},
  
@@ -163,7 +352,7 @@ index 5f52279..c88d21f 100644
 -		// raycast 可能命中程序化星体的子件(光晕 sprite/glyph 名牌,Group 结构)——沿 parent 链
 -		// 上溯取 planet;拾到纯装饰件或无黄经数据(signlon 缺失)的对象时静默跳过,不出提示卡。
 -		let node = obj.object;
-+	// 命中的网格 → 它代表的星体(沿 parent 链上溯;程序化星体的子件 = 光晕 / 名牌);纯装饰件或无黄经数据返回 null
++	// 命中的网格 → 它代表的星体(沿 parent 链上溯;程序化星体的子件 = 光晕 / 名牌);纯装饰件或无黄经数据(signlon 缺失)返回 null
 +	planetOfNode(node){
  		let planet = null;
  		while(node && (planet === undefined || planet === null)){
@@ -174,6 +363,7 @@ index 5f52279..c88d21f 100644
 -			return false;   // 纯装饰件/无数据 → 让调用方继续找下一个命中
 +			return null;
  		}
+-		this._hitId = planet.id;
 +		return planet;
 +	},
 +
@@ -182,11 +372,23 @@ index 5f52279..c88d21f 100644
  		let degparts = AstroHelper.splitDegree(planet.signlon);
  		let ntxt = AstroText.AstroMsgCN[planet.id];
  		if(ntxt === undefined || ntxt === null){
-@@ -79,18 +81,50 @@ export const interactionMethods = {
+@@ -93,18 +94,48 @@ export const interactionMethods = {
  			? `${signTxt}座 ${degparts[0]}º${degparts[1]}'`
  			: `${degparts[0]}º${degparts[1]}'`;
  		const fmtDeg = (v)=>`${Math.round(v*1000)/1000}º`;
-+		// WS-2:多中心盘天体无地平量(非地心中心物理上无地平)——undefined 字段整行跳过
+-		const row = (label, value)=>`<li><span>${label}</span><span>${value}</span></li>`;
+-		// WS-2:多中心盘天体无地平量(非地心中心物理上无地平)——undefined 字段整行跳过;
+-		// 地心盘字段齐全,degRow 输出与旧 row 逐字一致(零行为变化)
+-		const degRow = (label, v)=>((v === undefined || v === null || Number.isNaN(v)) ? '' : row(label, fmtDeg(v)));
+-		let rows = degRow('黄经', planet.lon)
+-			+ degRow('黄纬', planet.lat)
+-			+ degRow('赤经', planet.ra)
+-			+ degRow('赤纬', planet.decl)
+-			+ degRow('真地平纬度', planet.altitudeTrue)
+-			+ degRow('视地平纬度', planet.altitudeAppa)
+-			+ ((planet.azimuth === undefined || planet.azimuth === null) ? '' : row('地平经度', getAzimuthStr(planet.azimuth)))
+-			+ ((planet.distAU === undefined || planet.distAU === null) ? '' : row('距离', `${Math.round(planet.distAU * 1000) / 1000} AU`));
++		// WS-2:多中心盘天体无地平量(非地心中心物理上无地平)——undefined 字段整行跳过;地心盘字段齐全
 +		const rows = [];
 +		const degRow = (label, v)=>{ if(!(v === undefined || v === null || Number.isNaN(v))){ rows.push([label, fmtDeg(v)]); } };
 +		degRow('黄经', planet.lon);
@@ -200,7 +402,7 @@ index 5f52279..c88d21f 100644
 +		return { title: ntxt, degLine, rows };
 +	},
 +
-+	// 用一条世界射线拾取(手柄类指针;与点选同一份可拾取列表、同一套「首个有效命中」规则):{ planet, point, object } 或 null
++	// 用一条世界射线拾取(别的宿主用;与点选同一份可拾取列表、同一套「首个有效命中」规则):{ planet, point, object } 或 null
 +	pickByRay(origin, direction){
 +		if(this.disposed || !origin || !direction){
 +			return null;
@@ -220,41 +422,103 @@ index 5f52279..c88d21f 100644
 +	showPlanetHint(obj){
 +		let vec = obj.point;
 +		// raycast 可能命中程序化星体的子件(光晕 sprite/glyph 名牌,Group 结构)——沿 parent 链
-+		// 上溯取 planet;拾到纯装饰件或无黄经数据(signlon 缺失)的对象时静默跳过,不出提示卡。
++		// 上溯取 planet;拾到纯装饰件或无黄经数据的对象时静默跳过,不出提示卡。
 +		const planet = this.planetOfNode(obj.object);
 +		if(!planet){
 +			return false;   // 纯装饰件/无数据 → 让调用方继续找下一个命中
 +		}
-+		const d = this.planetDetail(planet);
-+		const ntxt = d.title;
-+		const degLine = d.degLine;
- 		const row = (label, value)=>`<li><span>${label}</span><span>${value}</span></li>`;
--		// WS-2:多中心盘天体无地平量(非地心中心物理上无地平)——undefined 字段整行跳过;
--		// 地心盘字段齐全,degRow 输出与旧 row 逐字一致(零行为变化)
--		const degRow = (label, v)=>((v === undefined || v === null || Number.isNaN(v)) ? '' : row(label, fmtDeg(v)));
--		let rows = degRow('黄经', planet.lon)
--			+ degRow('黄纬', planet.lat)
--			+ degRow('赤经', planet.ra)
--			+ degRow('赤纬', planet.decl)
--			+ degRow('真地平纬度', planet.altitudeTrue)
--			+ degRow('视地平纬度', planet.altitudeAppa)
--			+ ((planet.azimuth === undefined || planet.azimuth === null) ? '' : row('地平经度', getAzimuthStr(planet.azimuth)))
--			+ ((planet.distAU === undefined || planet.distAU === null) ? '' : row('距离', `${Math.round(planet.distAU * 1000) / 1000} AU`));
-+		let rows = d.rows.map((r)=>row(r[0], r[1])).join('');
++		this._hitId = planet.id;
++		const { title: ntxt, degLine, rows: list } = this.planetDetail(planet);
++		const rows = list.map(([label, value])=>`<li><span>${label}</span><span>${value}</span></li>`).join('');
  		let dom = `<div class="${styles.astro3dtapTitle}">${ntxt}</div>`
  			+ `<div class="${styles.astro3dtapDeg}">${degLine}</div>`
  			+ `<ul>${rows}</ul>`;
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/pdHouseCusps.js b/Horosa-Web/astrostudyui/src/components/astro3d/pdHouseCusps.js
+index affa8e1..a56b8f6 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/pdHouseCusps.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/pdHouseCusps.js
+@@ -136,15 +136,16 @@ export function houseCusps(system, ramc, phi, eps){
+ 		return { cusps: opp(c), full: true };
+ 	}
+ 	if(system === 'regiomontanus'){
+-		// 位置圈,极高=φ;赤经等分 H=RAMC+30k;H=RAMC+90 恒得 ASC。
++		// 位置圈过地平南北点与赤道等分点:极高 tan ρ = tan φ · sin(离中天多少度),逐宫不同;H=RAMC+90 时 ρ=φ,恒得 ASC。
+ 		const p = phi * D2R;
++		const pole = (off)=>Math.atan(Math.tan(p) * Math.sin(off * D2R));
+ 		const c = new Array(12).fill(null);
+ 		c[9] = mc; c[3] = ic;
+-		c[10] = circleOfPositionLon(ramc + 30, p, eps);
+-		c[11] = circleOfPositionLon(ramc + 60, p, eps);
++		c[10] = circleOfPositionLon(ramc + 30, pole(30), eps);
++		c[11] = circleOfPositionLon(ramc + 60, pole(60), eps);
+ 		c[0] = circleOfPositionLon(ramc + 90, p, eps);   // ≡ ASC
+-		c[1] = circleOfPositionLon(ramc + 120, p, eps);
+-		c[2] = circleOfPositionLon(ramc + 150, p, eps);
++		c[1] = circleOfPositionLon(ramc + 120, pole(120), eps);
++		c[2] = circleOfPositionLon(ramc + 150, pole(150), eps);
+ 		return { cusps: opp(c), full: true };
+ 	}
+ 	if(system === 'topocentric'){
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/playback.js b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/playback.js
+index afe0263..d012357 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/playback.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/playback.js
+@@ -21,6 +21,7 @@ export const playbackMethods = {
+ 	// 连播衔接:非本命姿态起播时先 300ms 缓动回 0 再进入正式播放——
+ 	// selectRow 起手会硬置 rotation=0(路径弧/marker 按 rotation=0 烘焙,不可从中途姿态直转),
+ 	// 旧行为=瞬间跳回本命再播(跳变);现=柔和回 0 → _playRowCore。
++	// playRate(别的宿主可设,缺省 1):播放快慢的倍数,播着也能改;0 = 停在此刻,改回来接着走。
+ 	playRow(idx, onDone){
+ 		const curY = this.dirGroup ? this.dirGroup.rotation.y : 0;
+ 		if(Math.abs(curY) > 1e-6){
+@@ -61,7 +62,8 @@ export const playbackMethods = {
+ 		this._trailInit(sel.conv); // 接回渐隐尾迹(死代码复活:头注早已宣称,基建全在,只差三处接线)
+ 		this._setBeaconEmphasis(true); // 播放期周日方向浮标提亮
+ 
+-		const t0 = performance.now();
++		let last = performance.now();
++		let played = 0;   // 已播的毫秒(按 playRate 累加)
+ 		this._tweenActive = true;
+ 		const step = ()=>{
+ 			if(this.disposed){
+@@ -71,7 +73,15 @@ export const playbackMethods = {
+ 			if(token !== this._playToken){
+ 				return;   // 新播放/新数据已接管(不碰 _tweenActive,由接管方主导)
+ 			}
+-			const t = Math.min(1, (performance.now() - t0) / dur);
++			const now = performance.now();
++			const rate = this.playRate === undefined ? 1 : Math.max(0, Number(this.playRate) || 0);
++			played += (now - last) * rate;
++			last = now;
++			if(rate === 0){
++				window.requestAnimationFrame(step);
++				return;
++			}
++			const t = Math.min(1, played / dur);
+ 			const eased = easeInOutCubic(t);
+ 			this._applyDirRotation(target * eased);
+ 			// 走过的路实线渐现(setDrawRange 与转角同步 —— 轨迹随转动陆续出现,不提前铺)
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
-index a4cd428..9b75627 100644
+index 8a17cce..ded8252 100644
 --- a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
-@@ -12,6 +12,13 @@ import { unitOf, zenithOf, eastPointOf, northPointOf, horizonSelfCheck } from '.
+@@ -12,6 +12,23 @@ import { unitOf, zenithOf, eastPointOf, northPointOf, horizonSelfCheck } from '.
  import { PD_COLOR, PD_LEVELS } from './sceneConst';
  import { pdStarBaseIds } from './pointNames';
  
-+// 点的世界坐标(先按父链刷新世界矩阵,取平移分量;拿不到返回 null)
-+function pointWorldPosition(obj){
-+	if(typeof obj.updateWorldMatrix === 'function'){ obj.updateWorldMatrix(true, false); }
++// 点的世界坐标(拿不到返回 null)。点都挂在同一个组里:组的世界矩阵一轮只刷新一次(memo.group 记着刚刷新过的那个)
++function pointWorldPosition(obj, memo){
++	const g = obj.parent;
++	const q = obj.position;
++	if(g && q && g.matrixWorld && typeof g.updateWorldMatrix === 'function'){
++		if(memo.group !== g){ g.updateWorldMatrix(true, false); memo.group = g; }
++		const m = g.matrixWorld.elements;
++		return {
++			x: m[0] * q.x + m[4] * q.y + m[8] * q.z + m[12],
++			y: m[1] * q.x + m[5] * q.y + m[9] * q.z + m[13],
++			z: m[2] * q.x + m[6] * q.y + m[10] * q.z + m[14],
++		};
++	}
 +	const e = obj.matrixWorld && obj.matrixWorld.elements;
 +	return e && e.length >= 15 ? { x: e[12], y: e[13], z: e[14] } : null;
 +}
@@ -262,7 +526,7 @@ index a4cd428..9b75627 100644
  export const setupViewMethods = {
  	// —— 生命周期 ——
  	init(){
-@@ -167,15 +174,9 @@ export const setupViewMethods = {
+@@ -185,16 +202,10 @@ export const setupViewMethods = {
  		this._onPickMove = (ev)=>{
  			let pid = null;
  			try{ pid = pick(ev); }catch(_){ pid = null; }
@@ -274,48 +538,55 @@ index a4cd428..9b75627 100644
 -			const cur = pid && this.pointMeshMap.get(pid);
 -			if(cur && cur.dot){ this._scaleDot(cur, (cur.selK || 1) * 1.35); }
 -			el.style.cursor = pid ? 'pointer' : '';
+-			if(typeof this.onHoverPoint === 'function'){ this.onHoverPoint(pid); }
 -			this.wake(1);
 +			if(this.setHoverPoint(pid)){
 +				el.style.cursor = pid ? 'pointer' : '';
++				if(typeof this.onHoverPoint === 'function'){ this.onHoverPoint(pid); }
 +			}
  		};
  		this._onPickClick = (ev)=>{
  			// 球心档拖拽松手抑制一次(环视≠点星选行)
-@@ -188,6 +189,41 @@ export const setupViewMethods = {
+@@ -207,6 +218,46 @@ export const setupViewMethods = {
  		el.addEventListener('click', this._onPickClick);
  	},
  
-+	// 悬停提亮哪个实体点(null = 都不亮;别的宿主,如手柄射线,也走这里)。有变化返回 true
++	// 悬停提亮哪个点(null = 都不亮;别的宿主也走这里)。有变化返回 true
 +	setHoverPoint(pid){
-+		if(!this.pointMeshMap || pid === this._hoverPid){ return false; }
++		const next = pid || null;
++		if(!this.pointMeshMap || next === this._hoverPid){ return false; }
 +		// 还原/施加均走 _scaleDot(sprite 纵横比安全);selK=选中态基档,悬停在其上再乘 1.35
 +		const prev = this._hoverPid && this.pointMeshMap.get(this._hoverPid);
 +		if(prev && prev.dot){ this._scaleDot(prev, prev.selK || 1); }
-+		this._hoverPid = pid || null;
-+		const cur = pid && this.pointMeshMap.get(pid);
++		this._hoverPid = next;
++		const cur = next && this.pointMeshMap.get(next);
 +		if(cur && cur.dot){ this._scaleDot(cur, (cur.selK || 1) * 1.35); }
 +		this.wake(1);
 +		return true;
 +	},
 +
-+	// 用一条世界射线拾取实体点(手柄类指针):与射线夹角最小、且不超过 maxDeg 度的那个(虚点、藏着的不算);返回 pid 或 null。
-+	// 屏幕距离拾取按像素容差,射线这里按角度容差 —— 头显里点很小,同样不靠网格求交。origin / direction 只要有 x y z
++	// 用一条世界射线拾取点(指针不在画布上的宿主用):与射线夹角最小、且不超过 maxDeg 度的那个(藏着的、映点 / 界不算;
++	// 相位点要多让一截角度,同样近时本体优先 —— 与屏幕拾取同一口径);返回 pid 或 null。
++	// 屏幕距离拾取按像素容差,射线这里按角度容差 —— 点很小,同样不靠网格求交。origin / direction 只要有 x y z
 +	pickPointByRay(origin, direction, maxDeg = 2.5){
 +		if(!this.pointMeshMap || !origin || !direction){ return null; }
 +		const dl = Math.hypot(direction.x, direction.y, direction.z);
 +		if(!(dl > 0)){ return null; }
 +		const dx = direction.x / dl, dy = direction.y / dl, dz = direction.z / dl;
++		const aspectCost = maxDeg * 5 / 14;
++		const memo = { group: null };
 +		let best = null;
-+		let bestCos = Math.cos(maxDeg * Math.PI / 180);
++		let bestDeg = maxDeg;
 +		this.pointMeshMap.forEach((entry, pid)=>{
-+			if(entry.isVirtual || !entry.dot || entry.dot.visible === false){ return; }
-+			const p = pointWorldPosition(entry.dot);
++			if(!entry.dot || entry.dot.visible === false || (entry.isVirtual && entry.kind !== 'aspect')){ return; }
++			const p = pointWorldPosition(entry.dot, memo);
 +			if(!p){ return; }
 +			const vx = p.x - origin.x, vy = p.y - origin.y, vz = p.z - origin.z;
 +			const len = Math.hypot(vx, vy, vz);
 +			if(!(len > 0)){ return; }
-+			const c = (vx * dx + vy * dy + vz * dz) / len;
-+			if(c > bestCos){ bestCos = c; best = pid; }
++			const c = Math.max(-1, Math.min(1, (vx * dx + vy * dy + vz * dz) / len));
++			const deg = Math.acos(c) * 180 / Math.PI + (entry.isVirtual ? aspectCost : 0);
++			if(deg < bestDeg){ bestDeg = deg; best = pid; }
 +		});
 +		return best;
 +	},
@@ -323,605 +594,433 @@ index a4cd428..9b75627 100644
  	resize(width, height){
  		if(this.disposed || !this.renderer){
  			return;
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumHostHooks.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumHostHooks.test.js
-new file mode 100644
-index 0000000..e055902
---- /dev/null
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumHostHooks.test.js
-@@ -0,0 +1,129 @@
-+// 天文馆给别的宿主(手柄射线一类)用的出口:选中详情 / 天区读数行 / 选中项此刻的位置 / 只换显示状态不碰相机。
-+class V3 {
-+	constructor(x, y, z){ this.x = x; this.y = y; this.z = z; }
-+	clone(){ return new V3(this.x, this.y, this.z); }
-+	length(){ return Math.hypot(this.x, this.y, this.z); }
-+}
-+const BABYLON_STUB = {
-+	Color3: function(r, g, b){ this.r = r; this.g = g; this.b = b; },
-+	Color4: function(r, g, b, a){ this.r = r; this.g = g; this.b = b; this.a = a; },
-+	Vector3: V3,
-+};
-+BABYLON_STUB.Color3.White = ()=>new BABYLON_STUB.Color3(1, 1, 1);
-+BABYLON_STUB.Vector3.Zero = ()=>new V3(0, 0, 0);
-+BABYLON_STUB.Vector3.TransformCoordinates = (p, m)=>new V3(p.x + m.dx, p.y, p.z);
-+global.React = require('react');
-+global.window = global.window || {};
-+global.window.BABYLON = BABYLON_STUB;
-+global.BABYLON = BABYLON_STUB;
-+
-+// eslint-disable-next-line import/first
-+const { viewControlMethods } = require('../babylon/viewControls');
-+// eslint-disable-next-line import/first
-+const { rendererInteractionMethods } = require('../babylon/rendererInteraction');
-+// eslint-disable-next-line import/first
-+const { rendererViewMethods } = require('../babylon/rendererView');
-+// eslint-disable-next-line import/first
-+const { rendererProjectionMethods } = require('../babylon/rendererProjection');
-+
-+describe('天区读数行', ()=>{
-+	test('三行:赤经赤纬 / 黄经黄纬 / 方位高度;没有读数为空', ()=>{
-+		const rows = viewControlMethods.skyReadoutRows({ ra: 90, decl: 10, eclLon: 91, eclLat: -1, azimuth: 180, altitudeAppa: 30 });
-+		expect(rows.map((r)=>r[0])).toEqual(['赤经 / 赤纬', '黄经 / 黄纬', '方位 / 高度']);
-+		rows.forEach((r)=>expect(r[1]).toMatch(/ \/ /));
-+		expect(viewControlMethods.skyReadoutRows(null)).toEqual([]);
-+	});
-+});
-+
-+describe('选中详情', ()=>{
-+	const mk = (extra = {})=>({
-+		...viewControlMethods,
-+		state: {
-+			data: {
-+				bodies: [{ id: 'Sun', name: 'Sun', layer: 'body', ra: 120, decl: 20, lon: 121, magnitude: -26.7 }],
-+				sky: {},
-+				events: { riseSet: { Sun: { rise: { time: '05:01' }, transit: { time: '12:02' }, set: { time: '19:03' } } } },
-+			},
-+			time: { jdn: 2460500.5 },
-+		},
-+		getEffectiveFields: ()=>({ lat: { value: '39n54' }, lon: { value: '116e23' } }),
-+		refractionActiveState: ()=>false,
-+		jdToClock: ()=>'00:00',
-+		...extra,
-+	});
-+
-+	test('按最新数据刷新、加时角 / 恒星时 / 真视高度 / 升中天落', ()=>{
-+		const self = mk();
-+		const d = self.selectionDetail({ id: 'Sun', name: 'Sun', layer: 'body', ra: 1, decl: 1 });
-+		expect(d.item.ra).toBe(120);
-+		expect(d.title).toBeTruthy();
-+		const labels = d.rows.map((r)=>r[0]);
-+		['时角', '本地恒星时', '真/视高度', '升起时刻', '过中天时刻', '落下时刻'].forEach((k)=>expect(labels).toContain(k));
-+		expect(d.rows.find((r)=>r[0] === '升起时刻')[1]).toBe('05:01');
-+	});
-+
-+	test('详情卡渲染与它同一份行', ()=>{
-+		const self = mk({ state: { ...mk().state, selected: { id: 'Sun', name: 'Sun', layer: 'body', ra: 1, decl: 1 } } });
-+		const d = self.selectionDetail(self.state.selected);
-+		const el = self.renderSelected();
-+		const keys = el.props.children[2].map((x)=>x.key);
-+		expect(keys).toEqual(d.rows.map((r)=>r[0]));
-+	});
-+});
-+
-+describe('选中项此刻的位置', ()=>{
-+	test('有网格的取网格位置;暗星按星表序号取粒子位置;认不出为 null', ()=>{
-+		const self = {
-+			...rendererInteractionMethods,
-+			bodyMeshes: { Sun: { getAbsolutePosition: ()=>new V3(1, 2, 3), isDisposed: ()=>false } },
-+			starCatalog: [{ hipId: 7, name: 'A' }, { hipId: 9, name: 'B' }],
-+			starPcs: { particles: [{ position: new V3(0, 0, 1) }, { position: new V3(5, 6, 7) }] },
-+			starMesh: { getWorldMatrix: ()=>({ dx: 100 }) },
-+		};
-+		expect(self.skyPositionOf({ id: 'Sun' })).toEqual(new V3(1, 2, 3));
-+		expect(self.skyPositionOf({ hipId: 9, name: 'whatever' })).toEqual(new V3(105, 6, 7));
-+		expect(self.skyPositionOf({ name: 'B' })).toEqual(new V3(105, 6, 7));
-+		expect(self.skyPositionOf({ hipId: 99 })).toBe(null);
-+		expect(self.skyPositionOf(null)).toBe(null);
-+	});
-+});
-+
-+describe('只换显示状态,不碰相机', ()=>{
-+	test('换到外观:地面元素关、天空重画、显隐重算;相机不动;同一档不重复做', ()=>{
-+		const calls = [];
-+		const cam = { name: 'ground' };
-+		const self = {
-+			...rendererViewMethods,
-+			scene: { activeCamera: cam },
-+			camera: cam,
-+			viewMode: 'ground',
-+			lastData: { x: 1 },
-+			setGroundElementsEnabled: (v)=>calls.push(['ground', v]),
-+			updateSky: ()=>calls.push(['sky']),
-+			applyLabelVisibility: ()=>calls.push(['labels']),
-+			applyModeBoundVisibility: ()=>calls.push(['bound']),
-+		};
-+		expect(self.setSceneMode('orbit')).toBe(true);
-+		expect(self.viewMode).toBe('orbit');
-+		expect(calls).toEqual([['ground', false], ['sky'], ['labels'], ['bound']]);
-+		expect(self.scene.activeCamera).toBe(cam);
-+		expect(self.camera).toBe(cam);
-+		expect(self.setSceneMode('orbit')).toBe(false);
-+		expect(self.setSceneMode('ground')).toBe(true);
-+		expect(calls[4]).toEqual(['ground', true]);
-+	});
-+	test('名牌往上挪:站在地上看总在星的正上方、离星一样远(贴着天顶也不叠);从外面看仍取世界的上方', ()=>{
-+		const { labelRise } = rendererProjectionMethods;
-+		const d = Math.PI / 180;
-+		const at = (alt, az)=>({ position: new V3(Math.cos(alt * d) * Math.sin(az * d) * 820, Math.sin(alt * d) * 820, Math.cos(alt * d) * Math.cos(az * d) * 820) });
-+		[[0, 90], [45, 200], [82, 170], [-30, 10]].forEach(([alt, az])=>{
-+			const t = at(alt, az);
-+			const o = labelRise.call({ viewMode: 'ground' }, t, 38);
-+			expect(o.length()).toBeCloseTo(38, 6);
-+			expect(o.x * t.position.x + o.y * t.position.y + o.z * t.position.z).toBeCloseTo(0, 6);   // 与视线垂直:看过去离开的角度不随高度缩短
-+			expect(o.y).toBeGreaterThan(0);
-+		});
-+		expect(labelRise.call({ viewMode: 'ground' }, at(90, 0), 38).length()).toBeCloseTo(38, 6);
-+		expect(labelRise.call({ viewMode: 'orbit' }, at(82, 170), 38)).toEqual(new V3(0, 38, 0));
-+	});
-+});
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js
-new file mode 100644
-index 0000000..59e1942
---- /dev/null
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumLabelGrow.test.js
-@@ -0,0 +1,101 @@
-+// 天文馆名牌:字比默认整幅(256 逻辑像素)宽时,整幅与牌面按同一比例加宽 —— 字不被纹理边裁掉、字高与像素密度不变;
-+// 装得下的名牌(现有中文名)尺寸与原先逐一相同。
-+describe('天文馆名牌随字加宽', ()=>{
-+	let PlanetariumRenderer;
-+	let measureW;
-+	const planes = [];
-+	const ctxs = [];   // 每张画布的 2D 上下文(看画字用的字号)
-+	beforeAll(()=>{
-+		jest.resetModules();
-+		const ctx = ()=>ctxs[ctxs.push({
-+			measureText: (t)=>({ width: measureW(t), actualBoundingBoxLeft: 0, actualBoundingBoxRight: measureW(t), actualBoundingBoxAscent: 40, actualBoundingBoxDescent: 10 }),
-+			clearRect(){}, fillRect(){}, strokeText(){}, fillText(){},
-+		}) - 1];
-+		const known = {
-+			VertexBuffer: { PositionKind: 'position' },
-+			Texture: { TRILINEAR_SAMPLINGMODE: 3 },
-+			StandardMaterial: function StandardMaterial(){},
-+			DynamicTexture: function DynamicTexture(name, canvasOrSize){
-+				this.size = canvasOrSize && canvasOrSize.width !== undefined ? { w: canvasOrSize.width, h: canvasOrSize.height } : null;
-+				this.getContext = ctx;
-+				this.updateSamplingMode = ()=>{};
-+				this.update = ()=>{};
-+				this.dispose = ()=>{};
-+				this.onDisposeObservable = { add(){} };
-+			},
-+			MeshBuilder: {
-+				CreatePlane(name, opt){
-+					const w = opt.width / 2;
-+					const h = opt.height / 2;
-+					let pos = [-w, -h, 0, w, -h, 0, w, h, 0, -w, h, 0];
-+					const p = {
-+						opt,
-+						getVerticesData: ()=>pos,
-+						setVerticesData: (k, v)=>{ pos = v; },
-+						refreshBoundingInfo(){},
-+						width: ()=>Math.max(...pos.filter((_, i)=>i % 3 === 0)) - Math.min(...pos.filter((_, i)=>i % 3 === 0)),
-+					};
-+					planes.push(p);
-+					return p;
-+				},
-+			},
-+		};
-+		window.BABYLON = new Proxy(known, {
-+			get(target, key){
-+				if(!(key in target)){ target[key] = function Stub(){}; }
-+				return target[key];
-+			},
-+		});
-+		jest.spyOn(document, 'createElement').mockImplementation((tag)=>(tag === 'canvas' ? { width: 0, height: 0, getContext: ctx } : null));
-+		// eslint-disable-next-line global-require
-+		PlanetariumRenderer = require('../babylon/PlanetariumRenderer').PlanetariumRenderer;
-+	});
-+	afterAll(()=>{
-+		delete window.BABYLON;
-+		delete window.HOROSA_LABEL_SUPERSAMPLE;
-+		document.createElement.mockRestore();
-+		jest.resetModules();
-+	});
-+	const make = (text, supersample)=>{
-+		const r = Object.create(PlanetariumRenderer.prototype);
-+		if(supersample !== undefined){ window.HOROSA_LABEL_SUPERSAMPLE = supersample; }else{ delete window.HOROSA_LABEL_SUPERSAMPLE; }
-+		r.scene = {};
-+		r._labelUploads = { push: ()=>false, drop(){} };
-+		return r.createTextPlane(text, 48, '#fff', 'rgba(0,0,0,0)');
-+	};
-+
-+	test('装得下:牌面宽 = 原先的 58 × 字号比例', ()=>{
-+		measureW = (t)=>t.length * 60;   // 每字 60 逻辑像素 × 超采样
-+		make('天赤道');
-+		const p = planes[planes.length - 1];
-+		expect(p.opt.width).toBeCloseTo(58, 6);
-+		expect(p.width()).toBeLessThanOrEqual(58 + 1e-9);
-+	});
-+	test('装不下:整幅与牌面同比加宽,字的墨迹全在纹理里', ()=>{
-+		const dpr = window.devicePixelRatio || 1;
-+		const factor = Math.min(4, Math.max(2, Math.ceil(dpr * 2)));
-+		measureW = (t)=>t.length * 30 * factor;   // 「Celestial equator」17 字 ≈ 510 逻辑像素,远超 256
-+		make('Celestial equator');
-+		const p = planes[planes.length - 1];
-+		const inkLogical = 17 * 30;
-+		// 牌面宽(世界单位) / 58 = 整幅宽(逻辑像素) / 256:字所占的牌面宽 ≥ 墨迹宽对应的那一段
-+		expect(p.width()).toBeGreaterThan(58 * (inkLogical / 256) - 1e-6);
-+	});
-+	test('宿主要求的纹理倍数(HOROSA_LABEL_SUPERSAMPLE)比按 dpr 算的高就照它画,封顶 4;不给照旧', ()=>{
-+		measureW = (t)=>t.length * 60;
-+		const fontOf = ()=>ctxs.map((c)=>c.font).filter(Boolean).pop();
-+		const dpr = window.devicePixelRatio || 1;
-+		const base = Math.min(4, Math.max(2, Math.ceil(dpr * 2)));
-+		make('黄道');
-+		expect(fontOf()).toBe(`600 ${48 * base}px sans-serif`);
-+		make('黄道', 4);
-+		expect(fontOf()).toBe(`600 ${48 * 4}px sans-serif`);
-+		make('黄道', 9);
-+		expect(fontOf()).toBe(`600 ${48 * 4}px sans-serif`);
-+		make('黄道', 1);   // 比按 dpr 算的低:不降
-+		expect(fontOf()).toBe(`600 ${48 * base}px sans-serif`);
-+		// 字在世界里的大小不随纹理倍数变
-+		const p = planes[planes.length - 1];
-+		expect(p.opt.height).toBeCloseTo(29, 6);
-+	});
-+});
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumReprojectBaseline.test.js b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumReprojectBaseline.test.js
-new file mode 100644
-index 0000000..4e3bce4
---- /dev/null
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/__tests__/planetariumReprojectBaseline.test.js
-@@ -0,0 +1,66 @@
-+// 天文馆开着时换盘 / 改时刻:整场回包落地时 updateData 先置空行星外推基线(_calibJd),星表条数没变就走恒星快路径,
-+// 在 updateData 里同步按「上次显示时刻」补投影一次(reprojectStarsToDisplayTime)。这次补投影不能把基线定成旧时刻,
-+// 否则随后按新显示时刻的投影把日月行星按「旧 → 新」整段再外推一遍(示例盘 2024-04-08 21:30 开着天文馆换上去:
-+// 太阳被推差几百度,夜里画成白昼,要点「回到命盘时间」才对)。
-+const OLD_JD = 2461386.125;   // 换盘前天文馆显示的时刻(打开时的「现在」)
-+const NEW_JD = 2460409.0625;  // 新命盘时刻
-+
-+let rendererStarMethods;
-+
-+beforeAll(()=>{
-+	jest.resetModules();
-+	window.BABYLON = new Proxy({}, { get(target, key){ if(!(key in target)){ target[key] = function Stub(){}; } return target[key]; } });
-+	({ rendererStarMethods } = require('../babylon/rendererStars'));
-+});
-+
-+afterAll(()=>{
-+	delete window.BABYLON;
-+	jest.resetModules();
-+});
-+
-+// 与 rendererProjection.updateProjectedTime 同口径的最小替身:记下显示时刻;基线待定时以本次时刻为基线;返回本次外推跨度
-+function makeRenderer(calibJd){
-+	const r = Object.assign({}, rendererStarMethods);
-+	r.scene = {};
-+	r.disposed = false;
-+	r._calibJd = calibJd;
-+	r._lastProjectedTime = { jdn: OLD_JD };
-+	r._lastProjectedFields = {};
-+	r.spans = [];
-+	r.updateProjectedTime = function updateProjectedTime(time, fields){
-+		this._lastProjectedTime = time;
-+		this._lastProjectedFields = fields;
-+		if(this._calibJd === undefined || this._calibJd === null){ this._calibJd = time.jdn; }
-+		this.spans.push(time.jdn - this._calibJd);
-+	};
-+	return r;
-+}
-+
-+describe('恒星补投影不定外推基线', ()=>{
-+	test('基线刚被整场复位:补投影后仍待定,随后按新时刻的投影外推跨度为 0', ()=>{
-+		const r = makeRenderer(null);
-+		r.reprojectStarsToDisplayTime();
-+		expect(r.spans).toEqual([0]);          // 补投影本身照常做了(恒星摆到上次显示时刻)
-+		expect(r._calibJd).toBeNull();         // 但基线没被定成旧时刻
-+		r.updateProjectedTime({ jdn: NEW_JD }, {});
-+		expect(r._calibJd).toBe(NEW_JD);
-+		expect(r.spans[1]).toBe(0);            // 新时刻的真值不再被外推
-+	});
-+
-+	test('基线已定(播放中 / 平时重建星云):补投影不动它', ()=>{
-+		const r = makeRenderer(OLD_JD - 0.01);
-+		r.reprojectStarsToDisplayTime();
-+		expect(r._calibJd).toBe(OLD_JD - 0.01);
-+	});
-+
-+	test('还没投影过(开场)/ 已释放:不投影、不碰基线', ()=>{
-+		const fresh = makeRenderer(null);
-+		fresh._lastProjectedTime = null;
-+		fresh.reprojectStarsToDisplayTime();
-+		expect(fresh.spans).toEqual([]);
-+		const gone = makeRenderer(null);
-+		gone.disposed = true;
-+		gone.reprojectStarsToDisplayTime();
-+		expect(gone.spans).toEqual([]);
-+	});
-+});
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/constants.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/constants.js
-index 30b16ce..20ece62 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/constants.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/constants.js
-@@ -88,6 +88,9 @@ export const BODY_VISUALS = {
- 	Pluto: { emissive: 0.56, haloScale: 1.5, haloAlpha: 0.06 },
- };
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js
+index 73ef490..dd1b963 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js
+@@ -34,7 +34,7 @@ export default function SkyBallDetail({ engine }){
+ 				{d.glyph || d.number ? <span className={`skyball-mark${d.glyph ? ' skyball-glyph' : ''}`} aria-hidden="true">{d.glyph || d.number}</span> : null}
+ 				<div className="skyball-names">
+ 					{d.pair ? <h3>{d.pair.map((p)=><button type="button" key={p.ref} onClick={()=>pick(p.ref)}>{p.glyph ? <span className="skyball-glyph">{p.glyph}</span> : null}<span>{p.name}</span></button>)}</h3> : <h3 className={d.said ? SCRIPT_KEEP_CLASS : undefined}>{d.title}</h3>}
+-					<p>{d.type}</p>
++					<p data-horosa-i18n="skykind astrochart3D">{d.type}</p>
+ 				</div>
+ 				{canTurn && kindOf(ref) !== 'c' ? <XQButton size="small" onClick={()=>engine.goTo(ref)}>转过去</XQButton> : null}
+ 				{d.names.length ? <p className={`skyball-alias ${SCRIPT_KEEP_CLASS}`}>{d.names.map((x)=><span key={x}>{x}</span>)}</p> : null}
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js
+index 6e0b70b..68ca36c 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js
+@@ -28,6 +28,7 @@ import { chart3dFirstSettleEnabled } from '../../../utils/perfFlags';
+ const PITCH = 22;
+ const smooth = (t)=>1 - ((1 - t) ** 3);
+ const MAJOR = [0, 60, 90, 120, 180];
++const FORTUNA_SIGNS = 24;      // 宫制代码:福点整宫制
  
-+// 宿主页面可以给另一套出厂图层 / 星等上限(载入本文件之前设好 window.HOROSA_PLANETARIUM_DEFAULTS = { layers, magLimit });不设 = 原样
-+const HOST_DEFAULTS = (typeof window !== 'undefined' && window.HOROSA_PLANETARIUM_DEFAULTS) || {};
+ export class SkyBallEngine{
+ 	constructor({ canvas, settings, catalog }){
+@@ -125,6 +126,7 @@ export class SkyBallEngine{
+ 		if(this.sky && this.sky.chartObj === chartObj){ this.moment(true); this.invalidate(); this.emit('tick'); return; }
+ 		const old = this.sky, first = !old;
+ 		this.sky = new ChartSky(chartObj);
++		if(this.houseCode === FORTUNA_SIGNS){ this.sky.system = null; }      // 福点恰好与上升同座时会被认成上升整宫,推动后福点先换座
+ 		this.origin = null; this.exact = null; this.year = null; this.mansions = null;
+ 		this.playing = false;
+ 		// 新盘与旧盘挨得近(拨钟点、步进):天从旧时刻转过去;离得远、换了地方:旧画面化开
+@@ -243,11 +245,20 @@ export class SkyBallEngine{
+ 		return wantedAspects(findAspects(list, own ? this.sky.aspectAngles : MAJOR, own ? null : this.set.orb), this.chartDisp);
+ 	}
+ 
++	get houseCode(){ const f = this.fields && this.fields.hsys, p = this.sky && this.sky.chartObj.params; return Number(f && f.value !== undefined && f.value !== null ? f.value : p && p.hsys); }
 +
- export const DEFAULT_LAYERS = {
- 	stars: false, // 默认关闭恒星层(用户偏好:开盘默认不显裸眼恒星,界面更简洁;可在左栏「天体与星官」一键开启)
- 	bodies: true,
-@@ -125,6 +128,7 @@ export const DEFAULT_LAYERS = {
- 	milkyWay: false,
- 	xingguan: false, // 完整星官(312)连线+名,默认关 → 零回归
- 	planetTrails: false, // 行星视运动轨迹,默认关 → 默认不带 includeTrails、零额外请求
-+	...(HOST_DEFAULTS.layers || {}),
- };
+ 	// 停下来以后,十二宫头按命盘的宫制重新要一遍准数
+ 	wantCusps(){
+ 		clearTimeout(this.houseTimer);
+ 		if(!this.set.layers.houses || this.centreKey !== 'geo'){ return; }
+-		if(this.exact && Math.abs(this.exact.jd - this.jd) < 1e-6){ return; }
++		const known = !!this.exact && Math.abs(this.exact.jd - this.jd) < 1e-6;
++		// 福点整宫照这一刻的福点分。先按推的摆,星历到了福点换了座就再摆一回
++		if(this.now && this.now.shift && this.houseCode === FORTUNA_SIGNS){
++			const lot = this.now.byId['Pars Fortuna'];
++			if(lot && !(known && this.exact.cusps[0] === lot.sign * 30)){ this.exact = { jd: this.jd, cusps: Array.from({ length: 12 }, (_, i)=>norm360((lot.sign + i) * 30)) }; this.moment(true); }
++			return;
++		}
++		if(known){ return; }
+ 		// 服务只按回归黄道回宫头:恒星黄道的盘减去这一刻的岁差再用。按整座分宫的不能这样减(座的边界不同),就地推的本来就准
+ 		const shift = this.now ? this.now.shift : 0;
+ 		if(shift && this.sky.bySign){ return; }
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/milky.js b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/milky.js
+index 6eb4926..6a906a0 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/milky.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/milky.js
+@@ -42,10 +42,11 @@ export function milkyTable(light){
+ 	return out;
+ }
  
- // 显示设置跨会话保留(用户实报同类:设置改了之后每次重开软件都要重设)。本页此前零落盘:
-@@ -132,7 +136,7 @@ export const DEFAULT_LAYERS = {
- // 图层是「整张表」而不是覆盖层:每个键都有确定的出厂值,坏键回该键出厂值、未知键丢弃。
- export const PLANETARIUM_PAGE_SETTINGS = definePageSettings('horosa.planetarium.settings.v1', {
- 	layers: { type: 'map', keys: Object.keys(DEFAULT_LAYERS).reduce((acc, k)=>{ acc[k] = { def: DEFAULT_LAYERS[k] }; return acc; }, {}) },
--	magLimit: { def: 4, type: 'number', min: STAR_MAG_LIMIT_MIN, max: STAR_MAG_LIMIT_MAX },
-+	magLimit: { def: HOST_DEFAULTS.magLimit || 4, type: 'number', min: STAR_MAG_LIMIT_MIN, max: STAR_MAG_LIMIT_MAX },
- 	viewMode: { def: 'ground', oneOf: ['ground', 'orbit'] },
- });
- 
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererGrids.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererGrids.js
-index 8bac4db..32b8d57 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererGrids.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererGrids.js
-@@ -336,7 +336,7 @@ export const rendererGridMethods = {
- 		label.parent = group;
- 		label.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
- 		label.metadata = { labelKind: 'pole', poleId: cfg.id, groundAnchor: marker };
--		this.registerFollowerMesh(label, `${cfg.id}-marker`, ()=>new BABYLON.Vector3(0, 34, 0));
-+		this.registerFollowerMesh(label, `${cfg.id}-marker`, (target)=>this.labelRise(target, 34));
- 		return marker;
- 	},
- 
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
-index 937642c..895d4bd 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererInteraction.js
-@@ -33,6 +33,34 @@ export const rendererInteractionMethods = {
- 		}
- 	},
- 
-+	// 选中项此刻在天空里的位置(世界坐标,新向量):天体 / 亮星 / 宿星有自己的网格,取它的位置;
-+	// 暗星在粒子云里,按星表序号取粒子当前位置(与点选同一套投影)。认不出返回 null。
-+	skyPositionOf(item){
-+		if(!item){
-+			return null;
-+		}
-+		const meshes = this.bodyMeshes || {};
-+		const mesh = meshes[item.id] || meshes[item.name] || meshes[item.displayName];
-+		if(mesh && typeof mesh.getAbsolutePosition === 'function' && !(mesh.isDisposed && mesh.isDisposed())){
-+			return mesh.getAbsolutePosition().clone();
-+		}
-+		if(!this.starCatalog || !this.starCatalog.length){
-+			return null;
-+		}
-+		const i = this.starCatalog.findIndex((st)=>st === item
-+			|| (item.hipId != null && st.hipId === item.hipId)
-+			|| (item.hipId == null && item.name && st.name === item.name));
-+		if(i < 0){
-+			return null;
-+		}
-+		const particles = this.starPcs && this.starPcs.particles ? this.starPcs.particles : null;
-+		if(particles && particles[i] && particles[i].position){
-+			const wm = this.starMesh ? this.starMesh.getWorldMatrix() : null;
-+			return wm ? BABYLON.Vector3.TransformCoordinates(particles[i].position, wm) : particles[i].position.clone();
-+		}
-+		return toSkyVector(this.starCatalog[i], STAR_RADIUS);
-+	},
-+
- 	pickNearestStar(givenRay = null){
- 		if(!this.camera || !this.scene || !this.starCatalog || !this.starCatalog.length || !this.onPick){
- 			return null;
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererProjection.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererProjection.js
-index 85145a3..7c62f60 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererProjection.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererProjection.js
-@@ -655,6 +655,22 @@ export const rendererProjectionMethods = {
- 		this.followMeshes.push({ mesh, targetId, offsetFactory });
- 	},
- 
-+	// 名牌从星体往上挪多少:站在地上看,「上」取视线里的正上方(朝天顶那一侧、与视线垂直),星快到头顶时名牌也不会叠在星上;
-+	// 从外面看整球时仍取世界的上方
-+	labelRise(target, distance){
-+		const p = target && target.position;
-+		const len = p ? p.length() : 0;
-+		if(this.viewMode === 'orbit' || !(len > 0)){
-+			return new BABYLON.Vector3(0, distance, 0);
-+		}
-+		const sin = p.y / len;
-+		const cos = Math.sqrt(Math.max(0, 1 - sin * sin));
-+		if(cos < 0.02){
-+			return new BABYLON.Vector3(0, 0, distance);   // 正头顶:没有「更上面」,固定往北
-+		}
-+		return new BABYLON.Vector3(-(p.x / len) * (sin / cos) * distance, cos * distance, -(p.z / len) * (sin / cos) * distance);
-+	},
-+
- 	updateFollowers(){
- 		this.followMeshes.forEach((item)=>{
- 			const target = this.bodyMeshes[item.targetId];
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
-index dcdb59e..2ad3ae9 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererStars.js
-@@ -54,7 +54,10 @@ export const rendererStarMethods = {
- 		// which is what made the labels look fuzzy. The plane size below is unchanged,
- 		// so the on-screen size of every label is identical to before — only sharper.
- 		const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
--		const factor = clamp(Math.ceil(dpr * 2), 2, 4);
-+		// 宿主可要求更高的纹理倍数(页面上的 HOROSA_LABEL_SUPERSAMPLE,建名牌前设好):头显浏览器报 dpr = 1,
-+		// 而沉浸时名牌会按视角放大好几倍,按 2 倍画的字被放大着看会糊。不设 = 照旧按 dpr
-+		const hostFactor = (typeof window !== 'undefined' && Number(window.HOROSA_LABEL_SUPERSAMPLE)) || 0;
-+		const factor = clamp(Math.max(Math.ceil(dpr * 2), hostFactor), 2, 4);
- 		const baseW = 256;
- 		const baseH = 128;
- 		// 牌面宽随字长按倍数加宽(英文「North Celestial Pole」比整幅还宽,原先两头被纹理边界裁掉);字的大小不变
-@@ -292,9 +295,17 @@ export const rendererStarMethods = {
- 		if(!this._lastProjectedTime || this.disposed || !this.scene){
- 			return;
- 		}
-+		// 外推基线刚被整场数据复位(updateData 置 _calibJd = null)时,这次按「上次显示时刻」补投影不能顺手把基线定下:
-+		// 整场回包里的日月行星是新时刻的真值,基线得由随后按新显示时刻的那次投影来定。否则换盘 / 改时刻后(星表条数不变,
-+		// 走快路径,在 updateData 里同步调到这里)基线被定成旧时刻,新时刻的投影把行星按「旧 → 新」整段再外推一遍,
-+		// 太阳差出几百度、昼夜跟着错(换盘时天文馆开着:示例 21:30 的夜空画成白天),要点「回到命盘时间」才对。
-+		const baselinePending = this._calibJd === null || this._calibJd === undefined;
+-/** 把照片收成表;交回 done(表)。取不到 = 不画银河,别的照常 */
+-export function loadMilky(done){
++/** 把照片收成表;交回 done(表)。取不到 = 不画银河,别的照常。skip() = 照片到了却没人看这张画布(人在头显里):不收,交回空,下回画时再来要 */
++export function loadMilky(done, skip = null){
+ 	const img = new Image();
+ 	img.onload = ()=>{
++		if(skip && skip()){ done(null); return; }
+ 		let table = null;
  		try{
- 			this.updateProjectedTime(this._lastProjectedTime, this._lastProjectedFields);
- 		}catch(e){ /* 投影失败不影响建云 */ }
-+		if(baselinePending){
-+			this._calibJd = null;
-+		}
- 	},
+ 			const c = document.createElement('canvas');
+diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/stars.js b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/stars.js
+index 2213c9e..64dee5b 100644
+--- a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/stars.js
++++ b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/stars.js
+@@ -10,6 +10,8 @@ import { loadMilky } from './milky';
+ import { MANSIONS } from '../../planetarium/sky/lines';
  
- 	// 只重建某一组(不走整场清场)时,把这组网格在拾取 / 重投影 / 跟随 / 天体表里的登记一并摘掉;
-@@ -448,11 +459,11 @@ export const rendererStarMethods = {
- 				const labelOffset = body.id === 'Sun' ? 38 : (body.id === 'Moon' ? 34 : 29);
- 				const labelColor = body.id === 'Sun' ? '#ffe5a8' : (body.id === 'Moon' ? '#e9f4ff' : '#f4f7ff');
- 				const label = this.createTextPlane(bodyName(body), labelSize, labelColor, 'rgba(0,0,0,0)');
--				label.position = mesh.position.add(new BABYLON.Vector3(0, labelOffset, 0));
-+				label.position = mesh.position.add(this.labelRise(mesh, labelOffset));
- 				label.parent = group;
- 				label.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
- 				label.metadata = { labelKind: 'body', bodyMesh: mesh };   // 天体沉到地面以下时名牌跟着藏(见 applyLabelVisibility)
--				this.registerFollowerMesh(label, body.id, ()=>new BABYLON.Vector3(0, labelOffset, 0));
-+				this.registerFollowerMesh(label, body.id, (target)=>this.labelRise(target, labelOffset));
- 			}
+ const dirOf = (s)=>fromSpherical(s.ra, s.decl);
++// 头显版:人在头显里时没人看得见这张画布,照片先不收(收一张要占住画面那条线几十毫秒),回到平面再来
++const unseen = ()=>{ const p = typeof window !== 'undefined' ? window.__horosaGlPool : null; return !!(p && typeof p.live === 'function' && p.live()); };
+ const BINS = 7, MAGS = 9;
+ const binOf = (bv)=>clamp(Math.round((bv + 0.3) / 2 * (BINS - 1)), 0, BINS - 1);
+ const BIN_COLORS = Array.from({ length: BINS }, (_, i)=>{ const c = temperatureRgb(starTemperature(i / (BINS - 1) * 2 - 0.3)); return c.map((x)=>Math.round((0.35 + 0.65 * x) * 255)); });
+@@ -32,9 +34,9 @@ export class StarField{
+ 
+ 	/** 银河的浓淡表:要画时才取,到了补画 */
+ 	wantMilky(done){
+-		if(this.milky || this.milkyAsked || typeof Image === 'undefined'){ return; }
++		if(this.milky || this.milkyAsked || typeof Image === 'undefined' || unseen()){ return; }
+ 		this.milkyAsked = true;
+-		loadMilky((t)=>{ this.milky = t; if(t){ done(); } });
++		loadMilky((t)=>{ this.milky = t; if(t){ done(); } else if(unseen()){ this.milkyAsked = false; } }, unseen);
+ 	}
+ 
+ 	/** 连线那几层会写到的名字:[字, 字号, 已是界面语言] */
+diff --git a/Horosa-Web/astrostudyui/src/components/comp/SpaceTimePanel.js b/Horosa-Web/astrostudyui/src/components/comp/SpaceTimePanel.js
+index 7404f2d..25a9184 100644
+--- a/Horosa-Web/astrostudyui/src/components/comp/SpaceTimePanel.js
++++ b/Horosa-Web/astrostudyui/src/components/comp/SpaceTimePanel.js
+@@ -87,7 +87,7 @@ class SpaceTimePanel extends Component{
+ 				{showLocation ? (
+ 					<div className="horosa-field-block">
+ 						{compact ? null : <div className="horosa-field-label">地点</div>}
+-						<GeoCoordModal onOk={this.props.onGeoChange} lat={gpsLat} lng={gpsLon}>
++						<GeoCoordModal onOk={this.props.onGeoChange} lat={gpsLat} lng={gpsLon} date={fieldValue(fields, 'date', undefined)}>
+ 							<button
+ 								type="button"
+ 								className={`horosa-unified-field horosa-place-field${compact ? ' horosa-place-field-compact' : ''}`}
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumPage.js b/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumPage.js
+index e354a76..92d9149 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumPage.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumPage.js
+@@ -12,7 +12,6 @@ import { watchChartScript } from '../../utils/chartDrawGuard';
+ import { useUiScriptMode, userNameClass } from '../../utils/uiEnglish';
+ import { useEscapeClose } from '../../utils/useEscapeClose';
+ import { SkyEngine } from './sky/SkyEngine';
+-import { supportsSky } from './sky/SkyRenderer';
+ import { SkySearch, resolveTarget } from './sky/search';
+ import { fetchSkyEvents, warmBlock } from './sky/ephemeris';
+ import { sharedCatalog, SKY_BASE } from './sky/catalog';
+@@ -60,7 +59,9 @@ const save = (k, v)=>PLANETARIUM_PAGE_SETTINGS.save({ [k]: v });
+ const dayText = (t)=>t.format('YYYY-MM-DD');
+ const PANELS = { bodies: '天体清单', tonight: '今夜', layers: '图层' };
+ 
+-export default function PlanetariumPage({ fields, active, dispatch }){
++// bridge(可选,ref):把本页嵌进别处的宿主用它拿到此刻的引擎、状态与同一套操作;给了 bridge.allow(儒略日, 带时区的时刻) 就先问它,答否则时刻不动;
++// bridge.sky 有值 = 画面由宿主接手、本页看不见,时刻隔一阵才报来一次:这时本页少重画,到了星历先记着、宫头只照报来的时刻问。不传 = 无影响
++export default function PlanetariumPage({ fields, active, dispatch, bridge }){
+ 	const canvas = useRef(null), labels = useRef(null), page = useRef(null), engine = useRef(null), finder = useRef(null);
+ 	const mode = useUiScriptMode();
+ 	const saved = useMemo(()=>loadPlanetariumSettings(), []);
+@@ -97,19 +98,19 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 
+ 	// ---------- 引擎 ----------
+ 	useEffect(()=>{
+-		if(!supportsSky()){ setBroken('webgl'); return undefined; }
+ 		let e = null, cancelled = false;
++		const arrive = ()=>{ state.current.late = !!(bridge && bridge.sky); if(!state.current.late){ setArrived((n)=>n + 1); } };
+ 		try{
+ 			e = new SkyEngine({
+ 				canvas: canvas.current, labels: labels.current,
+-				onTick: (jd, scene)=>{ if(!cancelled){ setSky({ jd, scene }); } },
++				onTick: (jd, scene)=>{ if(!cancelled){ setSky({ jd, scene }); if(state.current.late){ arrive(); } } },
+ 				onSelect: (sel, m)=>{ if(!cancelled){ setSelected(sel); if(m !== undefined){ setMeasure(m); } } },
+ 				onStatus: (s)=>{ if(!cancelled){ setStatus(s); } },
+-				onData: ()=>{ if(!cancelled){ setArrived((n)=>n + 1); } },
++				onData: ()=>{ if(!cancelled){ arrive(); } },
+ 				onView: (v)=>{ if(!cancelled){ setView(v); } },
+ 				onApproach: (t)=>{ if(!cancelled){ approach.current(t); } },
+ 			});
+-		}catch(err){ setBroken(`${(err && err.message) || err}`); return undefined; }
++		}catch(err){ const why = `${(err && err.message) || err}`; setBroken(why === 'planetarium.webgl2' ? 'webgl' : why); return undefined; }
+ 		const o = opening.current;
+ 		engine.current = e;
+ 		e.zoneDays = o.zone;
+@@ -135,8 +136,8 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 
+ 	// ---------- 时刻 ----------
+ 	const setSpeed = useCallback((n)=>{ setLevel(n); if(n){ lastLevel.current = n; } if(engine.current){ engine.current.setRate(speedAt(n)); } }, []);
+-	const goTo = useCallback((jd)=>{ setSpeed(0); if(engine.current){ engine.current.setTime(jd); } }, [setSpeed]);
+-	const setClock = useCallback((dt)=>{ const t = dt.clone(); t.calcJdn(); setBase(t); if(engine.current){ engine.current.zoneDays = zoneDays(t); } goTo(t.jdn); }, [goTo]);
++	const goTo = useCallback((jd, at)=>{ if(bridge && bridge.allow && !bridge.allow(jd, at || state.current.base)){ return; } setSpeed(0); if(engine.current){ engine.current.setTime(jd); } }, [setSpeed, bridge]);
++	const setClock = useCallback((dt)=>{ const t = dt.clone(); t.calcJdn(); if(bridge && bridge.allow && !bridge.allow(t.jdn, t)){ return false; } setBase(t); if(engine.current){ engine.current.zoneDays = zoneDays(t); } goTo(t.jdn, t); return true; }, [goTo, bridge]);
+ 	const step = (d)=>{ if(engine.current && engine.current.jd !== null){ goTo(engine.current.jd + d); } };
+ 	const chartTime = timeFromFields(home), homePlace = placeFromFields(home);
+ 	const homeSig = `${chartTime.jdn}|${homePlace.lat}|${homePlace.lon}|${homePlace.name}`, lastHome = useRef(homeSig), lastFields = useRef(fields);
+@@ -155,7 +156,7 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 		setAway(null); setPlace(p); setBase(t); setEvents(null);
+ 		const e = engine.current;
+ 		if(e){ e.zoneDays = zoneDays(t); e.select(null); e.setObserver({ lat: p.lat, lon: p.lon }); }
+-		goTo(t.jdn);
++		goTo(t.jdn, t);
+ 	}, [homeSig, home, goTo]);
+ 	const goNow = ()=>{ const t = new Date(); goTo(t.getTime() / 86400000 + 2440587.5); };
+ 	const now = sky.jd === null ? base : timeAt(sky.jd, base);
+@@ -169,7 +170,7 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 		if(!Number.isFinite(lat) || !Number.isFinite(lon)){ return; }
+ 		if(!away){ setAway({ place, zone: base.zone }); }
+ 		// 钟面时刻不动,换成新地点的时区(弹窗里手选过时区就用手选的)
+-		const t = now.clone(), z = rec.zone ? { offset: rec.zone } : dstAwareZoneAt(lat, lon, t.format('YYYY-MM-DD'));
++		const t = now.clone(), own = rec.zone || rec.autoZone, z = own ? { offset: own } : dstAwareZoneAt(lat, lon, t.format('YYYY-MM-DD'));
+ 		if(z && z.offset){ t.zone = z.offset; }
+ 		setPlace({ lat, lon, name: rec.name ? `${rec.name}` : '' });
+ 		setEvents(null);
+@@ -187,7 +188,7 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 
+ 	// ---------- 显示 ----------
+ 	const changeLayers = (next)=>{ setLayers(next); save('on', next); if(engine.current){ engine.current.setLayers(next); } };
+-	const changeLimit = (v)=>{ setStarLimit(v); if(engine.current){ engine.current.setBaseLimit(v); } clearTimeout(state.limitTimer); state.limitTimer = setTimeout(()=>save('starLimit', v), 250); };
++	const changeLimit = (v)=>{ setStarLimit(v); if(engine.current){ engine.current.setBaseLimit(v); } clearTimeout(state.current.limitTimer); state.current.limitTimer = setTimeout(()=>save('starLimit', v), 250); };
+ 	const changeMount = (m)=>{ setMount(m); save('mount', m); if(engine.current){ engine.current.setMount(m); } };
+ 	const changeDiscs = (v)=>{ setBigDiscs(v); save('bigDiscs', v); if(engine.current){ engine.current.big = v; engine.current.invalidate(); } };
+ 	const changeGlobe = (v)=>{ setGlobe(v); save('viewMode', v ? 'orbit' : 'ground'); if(engine.current){ engine.current.setGlobe(v); } };
+@@ -266,12 +267,12 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 		if(minute === null){ return undefined; }
+ 		const rate = speedAt(level);
+ 		if(Math.abs(rate) > 3700 / 86400){ setCusps(null); if(engine.current){ engine.current.setHouses(null); } return undefined; }
+-		if(Math.abs(rate) > 200 / 86400){ return undefined; }   // 播得快:由下面那一段一份接一份地问
++		if(Math.abs(rate) > 200 / 86400 && !(bridge && bridge.sky)){ return undefined; }   // 播得快:由下面那一段一份接一份地问
+ 		let cancelled = false;
+ 		const at = minute * 2 / 1440;
+ 		const t = setTimeout(()=>fetchHouses(state.current.now, state.current.place, hsys).then((h)=>{ if(!cancelled && engine.current){ setCusps(h ? { jd: at, list: h } : null); engine.current.setHouses(h); } }, ()=>{}), 120);
+ 		return ()=>{ cancelled = true; clearTimeout(t); };
+-	}, [minute, site, hsys, level]);
++	}, [minute, site, hsys, level, bridge]);
+ 
+ 	// 播得快时一两分钟一晃就过,等停稳再问就永远问不到:一份回来接着问下一份,时刻往前估一段来回的工夫
+ 	useEffect(()=>{
+@@ -281,6 +282,7 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 		const ask = ()=>{
+ 			const e = engine.current;
+ 			if(cancelled || !e || e.jd === null){ return; }
++			if(bridge && bridge.sky){ timer = setTimeout(ask, 1000); return; }   // 宿主接手着:由上面那一段照报来的时刻问
+ 			const from = performance.now(), at = e.jd + rate * lag;
+ 			fetchHouses(timeAt(at, state.current.base), state.current.place, hsys).then((h)=>{
+ 				if(cancelled || !engine.current){ return; }
+@@ -291,7 +293,7 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 		};
+ 		ask();
+ 		return ()=>{ cancelled = true; clearTimeout(timer); };
+-	}, [level, ready, site, hsys]);
++	}, [level, ready, site, hsys, bridge]);
+ 
+ 	// ---------- 键盘 ----------
+ 	const byKey = useRef(false);
+@@ -336,6 +338,8 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 			nameOf: (e)=>{ const t = resolveTarget(e, x); return t ? x.nameOf(t) : ''; }, events, frame: ()=>x.captureFrame(),
  		});
- 	},
-@@ -462,7 +473,8 @@ export const rendererStarMethods = {
- 			return;
- 		}
- 		const ground = this.viewMode === 'ground';
--		const showBody = ground ? true : this.camera.radius < 1040;
-+		// 外观视角:拉远到一定距离就不标天体名;相机不是绕球心转的那台(如由外部姿态驱动)时没有半径,照常标
-+		const showBody = ground || !(Number(this.camera.radius) >= 1040);
- 		// 地表视角且开着地面:天体本身被地面挡住,名牌却画在地面之上(名牌那一组在地面之后画)——
- 		// 平视看不太出来,低头就是一行字浮在石头上。天体在地平以下就把名牌一起藏起来
- 		const groundOn = ground && !!(this.layers && this.layers.ground);
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js
-index 7748a55..fa6cb75 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/rendererView.js
-@@ -224,6 +224,23 @@ export const rendererViewMethods = {
- 		requestAnimationFrame(tick);
- 	},
- 
-+	// 只换「从哪看」的显示状态(地面 / 大气 / 天空底色 / 随视角显隐的图层),不碰相机:
-+	// 相机由别的宿主管着的时候(如头显里由头显姿态驱动)用;平面画面切视角仍走 setViewMode
-+	setSceneMode(mode){
-+		const nextMode = mode === 'orbit' ? 'orbit' : 'ground';
-+		if(!this.scene || this.viewMode === nextMode){
-+			return false;
-+		}
-+		this.viewMode = nextMode;
-+		this.setGroundElementsEnabled(nextMode === 'ground');
-+		if(this.lastData){
-+			this.updateSky(this.lastData);
-+		}
-+		this.applyLabelVisibility();
-+		this.applyModeBoundVisibility();
-+		return true;
-+	},
-+
- 	setViewMode(mode, animate = true){
- 		const nextMode = mode === 'orbit' ? 'orbit' : 'ground';
- 		const nextCamera = nextMode === 'orbit' ? this.orbitCamera : this.groundCamera;
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/sceneParams.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/sceneParams.js
-index b4b525b..9d7fcb5 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/sceneParams.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/sceneParams.js
-@@ -133,7 +133,11 @@ function clonePlanetariumState(data){
- 		return null;
- 	}
- 	try{
--		return JSON.parse(JSON.stringify(data));
-+		// 星表(八千多颗,坐标固定在 J2000,画星与点选都只读它)不逐颗抄,各份共用
-+		const catalog = data.stars && data.stars.catalog;
-+		const copy = JSON.parse(JSON.stringify(catalog ? { ...data, stars: { ...data.stars, catalog: null } } : data));
-+		if(catalog){ copy.stars.catalog = catalog; }
-+		return copy;
- 	}catch(err){
- 		return data;
- 	}
-diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js
-index a4c602f..abc20ff 100644
---- a/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js
-+++ b/Horosa-Web/astrostudyui/src/components/planetarium/babylon/viewControls.js
-@@ -214,19 +214,43 @@ export const viewControlMethods = {
+ 	});
++	if(bridge){ bridge.current = { engine: engine.current, ready, status, broken, now, base, place, home, away, moment, sky, layers, starLimit, mount, bigDiscs, globe, level, selected, houses, hsys, goTo, goNow, setClock, step, setSpeed, changeLayers, changeLimit, changeMount, changeDiscs, changeGlobe, movePlace, backHome, pick, goEvent, toggleMeasure }; }
++	useEffect(()=>(bridge ? ()=>{ bridge.current = null; } : undefined), [bridge]);
+ 	if(broken){
  		return (
- 			<div className="planetarium-sky-readout">
- 				<h4>天区方向</h4>
--				<div><span>赤经 / 赤纬</span><strong>{formatRa(r.ra)} / {formatDeg(r.decl)}</strong></div>
--				<div><span>黄经 / 黄纬</span><strong>{formatDeg(r.eclLon)} / {formatDeg(r.eclLat)}</strong></div>
--				<div><span>方位 / 高度</span><strong>{formatAzimuth(r.azimuth)} / {formatDeg(r.altitudeAppa)}</strong></div>
-+				{this.skyReadoutRows(r).map((row)=>(
-+					<div key={row[0]}><span>{row[0]}</span><strong>{row[1]}</strong></div>
-+				))}
- 			</div>
- 		);
- 	},
+ 			<div className="sky-page is-broken"><div className="sky-stop">
+@@ -358,7 +362,7 @@ export default function PlanetariumPage({ fields, active, dispatch }){
+ 					<TimeFieldTrigger className="sky-clock" showIcon={false} value={now} zone={now.zone} timeText={<><b>{now.format('YYYY-MM-DD')}</b><i>{now.format('HH:mm:ss')}</i></>} popoverContent={<SkyTimePopover time={now} onChange={setClock} onNow={goNow} />} onQuickCommit={setClock} placement="bottomLeft" />
+ 					<div className="sky-where">
+ 						<SkySubject moment={moment} dispatch={dispatch} onCase={(rec)=>setMoment(rec ? skyMomentOfCase(rec, fields) : null)} />
+-						<GeoCoordModal onOk={movePlace} lat={place.lat} lng={place.lon}><button type="button" className="sky-link" title={`${latText}，${lonText}`}><span className={userNameClass(place.name) || undefined}>{placeName}</span></button></GeoCoordModal>
++						<GeoCoordModal onOk={movePlace} lat={place.lat} lng={place.lon} date={now}><button type="button" className="sky-link" title={`${latText}，${lonText}`}><span className={userNameClass(place.name) || undefined}>{placeName}</span></button></GeoCoordModal>
+ 						<span className="sky-coord">{`${place.lat < 0 ? 'S' : 'N'} ${dms(Math.abs(place.lat), { seconds: false })}`} {`${place.lon < 0 ? 'W' : 'E'} ${dms(Math.abs(place.lon), { seconds: false })}`}</span>
+ 						{now.zone ? <span className="sky-coord">{`UTC${now.zone}`}</span> : null}
+ 						<span>{skyState(sunAlt)}</span>
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumParts.js b/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumParts.js
+index 10a248b..1e46f8b 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumParts.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/PlanetariumParts.js
+@@ -80,7 +80,7 @@ export function ObjectCard({ info, day, track, jd, base, catalog, followed, meas
+ 			<header>
+ 				<h2 className={info.plain ? undefined : SCRIPT_KEEP_CLASS}>{info.plain ? info.title : (mode === 'hant' ? say(info.title) : info.title)}</h2>
+ 				<IconButton name="close" label="关闭资料" onClick={onClose} />
+-				<p className="sky-card-kind">
++				<p className="sky-card-kind" data-horosa-i18n="skykind planetarium">
+ 					{info.type ? <span>{info.type}</span> : null}
+ 					{con ? <button type="button" className="sky-link" onClick={()=>onPick({ kind: 'constellation', id: con.k })}><span className={SCRIPT_KEEP_CLASS}>{figureName(con, mode)}</span></button> : null}
+ 					{info.asterism ? <button type="button" className="sky-link" onClick={()=>onPick({ kind: 'asterism', id: info.asterism.i })}>{mode === 'en' ? <span className={SCRIPT_KEEP_CLASS}>{info.asterism.english}</span> : info.asterism.name}</button> : null}
+@@ -332,7 +332,7 @@ export function SkySearchBox({ search, catalog, nameOf, onPick, inputRef }){
+ 				onChange={(e)=>{ setText(e.target.value); setAt(0); setOpen(true); }} onFocus={()=>setOpen(true)} onKeyDown={key} autoComplete="off" spellCheck={false}
+ 			/>
+ 			{show ? (
+-				<ul id="sky-find-list" role="listbox" aria-label="找天体">
++				<ul id="sky-find-list" role="listbox" aria-label="找天体" data-horosa-i18n="skykind planetarium">
+ 					{hits.map((h, i)=>{
+ 						const d = describeEntry(h, catalog, mode, nameOf);
+ 						return (
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js b/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js
+index 83b31e8..2e46bc3 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js
+@@ -87,7 +87,7 @@ function Cell({ unit, label, digits, value, onStep, onWrite }){
+ export const SkyTimePopover = memo(function SkyTimePopover({ time, onChange, onNow }){
+ 	const live = useRef(time);
+ 	live.current = time;
+-	const send = (t)=>{ live.current = t; onChange(t); };                        // 按住连走时,下一格从刚走到的那一刻算起
++	const send = (t)=>{ const was = live.current; live.current = t; if(onChange(t) === false){ live.current = was; } };      // 按住连走时,下一格从刚走到的那一刻算起;页面没收下(答 false)就还在原处
+ 	const stepBy = (unit, n)=>send(stepMoment(live.current, unit, n));
+ 	const write = (unit, v)=>send(writeMoment(live.current, unit, v));
+ 	const era = (e)=>{ const t = live.current.clone(); t.ad = e.target.value === 'bc' ? -1 : 1; t.date = Math.min(t.date, t.getMonthDays(t.year * t.ad, t.month)); t.calcJdn(); send(t); };
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js
+index 058c598..c1ae7bd 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js
+@@ -28,14 +28,15 @@ function slerp(a, b, t){
+ }
  
-+	// 天区读数的行(画在读数卡上;别的宿主也可以拿去显示):[[标签, 值], …]
-+	skyReadoutRows(r){
-+		if(!r){ return []; }
-+		return [
-+			['赤经 / 赤纬', `${formatRa(r.ra)} / ${formatDeg(r.decl)}`],
-+			['黄经 / 黄纬', `${formatDeg(r.eclLon)} / ${formatDeg(r.eclLat)}`],
-+			['方位 / 高度', `${formatAzimuth(r.azimuth)} / ${formatDeg(r.altitudeAppa)}`],
-+		];
-+	},
+ export class SkyEngine{
+-	constructor({ canvas, labels, catalog, onTick, onSelect, onStatus, onView, onApproach }){
++	constructor({ canvas, labels, catalog, onTick, onSelect, onStatus, onData, onView, onApproach }){
+ 		this.canvas = canvas;
+ 		this.labels = labels;
+ 		this.ctx = labels.getContext('2d');
+-		this.on = { onTick, onSelect, onStatus, onView, onApproach };
++		this.on = { onTick, onSelect, onStatus, onData, onView, onApproach };
+ 		this.catalog = catalog || sharedCatalog();
+ 		this.unwatch = this.catalog.watch(()=>this.invalidate());
+-		this.renderer = new SkyRenderer(canvas, this.catalog, ()=>this.invalidate());
++		// 别的宿主可以换上自己的画法(同样的几个方法):SkyEngine.painter = (canvas, catalog, onReady)=>…
++		this.renderer = SkyEngine.painter ? SkyEngine.painter(canvas, this.catalog, ()=>this.invalidate()) : new SkyRenderer(canvas, this.catalog, ()=>this.invalidate());
+ 		this.overlay = new Overlay(this.catalog);
+ 		this.view = new SkyView();
+ 		this.store = new EphemerisStore();
+@@ -171,7 +172,7 @@ export class SkyEngine{
+ 	dataArrived(){
+ 		if(!this.alive){ return; }
+ 		this.status(this.store.failed && !this.store.find(this.jd) ? 'failed' : 'ready');   // 只是边上那几天没补到:眼前这一刻照常
+-		if(this.on.onData){ this.on.onData(); }
++		if(this.on.onData && !this.store.failed){ this.on.onData(); }
+ 		if(!this.store.steady || !this.rate || !this.scene){ this.last = 0; }              // 正播着就接着走:清掉上一帧的时刻,这一帧会白白停住
+ 		this.invalidate();
+ 	}
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js
+index 42c6523..22739b2 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js
+@@ -216,8 +216,14 @@ export class SkyCatalog{
+ 
+ 	// 照片中心落在天体圆面里(或离得很近)的那张
+ 	photoOf(o){
+-		let best = null, near = Math.max(o.maj, 6) / 60 * D2R * 0.6;
+-		this.photos.forEach((p)=>{ const a = Math.acos(clamp(dot(p.dir, o.dir), -1, 1)); if(a < near && a < p.radius){ near = a; best = p; } });
++		let best = null, near = Math.max(o.maj, 6) / 60 * D2R * 0.6, floor = Math.cos(near) - 1e-9;
++		// 头显版:一千六百多个天体各比五百多张,九成九差着老远。先比点积,过了这一关再算角度(反余弦贵)
++		for(let i = 0; i < this.photos.length; i += 1){
++			const p = this.photos[i], d = dot(p.dir, o.dir);
++			if(d < floor){ continue; }
++			const a = Math.acos(clamp(d, -1, 1));
++			if(a < near && a < p.radius){ near = a; best = p; floor = Math.cos(near) - 1e-9; }
++		}
+ 		return best;
+ 	}
+ }
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js
+index 0fd9d40..a2bff64 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js
+@@ -1,11 +1,13 @@
+ // 天文馆 · 星历:向本机计算服务一次要一段取样点,在点之间做三次插值(位置 + 速度),每一帧都落在真实星历上。
+ // 时刻一律是世界时儒略日。
+ import { buildKentangEndpoint } from '../../../integrations/kentang/serviceRoot';
++import { matchLocalComputeRoute } from '../../../utils/localCompute';
+ import { skyPlaySteadyEnabled } from '../../../utils/perfFlags';
+ 
+ export const BODY_ORDER = ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto', 'Ceres', 'Pallas', 'Juno', 'Vesta', 'Node'];
+ 
+ function decode64(text){
++	if(typeof Uint8Array.fromBase64 === 'function'){ return new Float64Array(Uint8Array.fromBase64(text).buffer); }      // 新浏览器自带,最长的一段快十倍
+ 	const bin = atob(text);
+ 	const bytes = new Uint8Array(bin.length);
+ 	for(let i = 0; i < bin.length; i += 1){ bytes[i] = bin.charCodeAt(i); }
+@@ -13,8 +15,9 @@ function decode64(text){
+ }
+ 
+ async function post(action, body, signal){
+-	const r = await fetch(buildKentangEndpoint('planetarium', action), { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify(body), signal });
+-	const d = await r.json();
++	// 有的宿主把计算登记在页内(见 utils/localCompute):给了就用它,不发网络请求
++	const local = matchLocalComputeRoute(`/planetarium/${action}`);
++	const d = local ? await local(body, { signal }) : await (await fetch(buildKentangEndpoint('planetarium', action), { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify(body), signal })).json();
+ 	if(!d || d.err){ throw new Error((d && d.err) || 'planetarium.failed'); }
+ 	return d;
+ }
+@@ -100,6 +103,8 @@ export const warmBlock = (jd)=>(recent.some((b)=>jd >= b.jd0 && jd <= b.end) ? P
+ 
+ const PAUSED_BACK = 1.5, PAUSED_AHEAD = 1.8;
+ 
++const RETRY_MS = 250;
 +
- 	renderSelected(){
- 		const selected = this.state.selected;
- 		if(!selected){
- 			if(this.state.skyReadout || this.state.measureMode){ return null; } // 已有读数/测量时不再显空提示
- 			return <div className="planetarium-empty">点击太阳、月亮、行星、二十八宿或北斗星点查看详情</div>;
- 		}
-+		const d = this.selectionDetail(selected);
-+		return (
-+			<div className="planetarium-detail">
-+				<h3>{d.title}</h3>
-+				{valuePresent(d.subtitle) ? <p>{d.subtitle}</p> : null}
-+				{d.rows.map((row)=>(
-+					<div key={row[0]}><span>{row[0]}</span><strong>{row[1]}</strong></div>
-+				))}
-+			</div>
-+		);
-+	},
+ export class EphemerisStore{
+ 	constructor(fetcher){
+ 		this.fetcher = fetcher || fetchEphemeris;
+@@ -129,17 +134,24 @@ export class EphemerisStore{
+ 
+ 	// 保证 jd 附近(播放方向上的一段;停着时前后各一两天)有数据;返回这次请求的 promise(不需要时为 null)
+ 	ensure(jd, rate = 0){
+-		const b = this.find(jd);
+-		const lead = rate ? this.leadOf(jd, rate) : 0;
+-		if(rate ? (b && (rate >= 0 ? b.end - jd : jd - b.jd0) > lead) : this.covers(jd)){ return null; }
++		const lead = rate ? this.leadOf(jd, rate) : 0, left = rate ? this.leftOf(jd, rate) : 0;
++		if(rate ? left > lead : this.covers(jd)){ return null; }
+ 		if(!rate && this.pending && this.pending.step <= 0.25 && jd - PAUSED_BACK >= this.pending.from && jd + PAUSED_AHEAD <= this.pending.to){ return this.pending.promise; }
+ 		// 正播着、手上那段快用完:从现在起再取一段接上;已经有一笔在路上而且盖得住就等它(开头那一小截只要还盖着就等它到,别作废)
+ 		const p = this.pending;
+ 		if(rate && p && jd >= p.from && jd <= p.to && (p.first ? p.rate === rate : (rate >= 0 ? p.to - jd : jd - p.from) > lead)){ return p.promise; }
+-		if(rate && this.steady && (b ? (rate >= 0 ? b.end - jd : jd - b.jd0) : 0) < Math.abs(rate) * 0.5){ return this.load({ ...firstPlan(jd, rate), rate }); }
++		// 刚没取成(计算引擎正歇着时当场就退回来):隔一小会儿再要,别每一帧都要一次
++		if(rate && !p && this.failed && Math.abs(Date.now() - this.failed.at) < RETRY_MS){ return null; }
++		if(rate && this.steady && left < Math.abs(rate) * 0.5){ return this.load({ ...firstPlan(jd, rate), rate }); }
+ 		return this.load(blockPlan(jd, rate, this.steady));
+ 	}
+ 
++	// 盖着 jd、往播放方向还剩几天。不只看点距最小的那段(刚加速时它短,会把已经到手的长段再取几遍):点距不比这一档该有的粗的,哪段长算哪段;只剩更粗的(从飞快直接慢下来)不算数,另取一段细的
++	leftOf(jd, rate){
++		const near = this.find(jd), { step } = blockPlan(jd, rate);
++		return this.blocks.reduce((m, b)=>((this.steady ? b.step <= step : b === near) && jd >= b.jd0 && jd <= b.end ? Math.max(m, rate < 0 ? jd - b.jd0 : b.end - jd) : m), 0);
++	}
 +
-+	// 选中天体的详情(详情卡与别的宿主同一出处):{ item(按当前时刻刷新过的), title, subtitle, rows: [[标签, 值], …] }
-+	selectionDetail(selected){
- 		// 选中体随播放/改日期/改经纬度实时刷新:this.state.selected 只是点击那一刻的快照,其轨道星历(赤经赤纬/黄经/距离/相位…)不会自更新。
- 		// 从最新 state.data.bodies(播放每次重取都合并)按 id 取实时体覆盖之;alt/az 等观测量下方每帧重投影、升落走 rsEvents,均已实时。星(stars)位置恒定→不覆盖。
- 		let item = selected;
-@@ -265,14 +289,6 @@ export const viewControlMethods = {
- 		const subtitle = item.kind === 'catalogStar' || item.layer === 'stars'
- 			? catalogIdText(item)
- 			: bodyEnglishName(item);
--		return (
--			<div className="planetarium-detail">
--				<h3>{bodyName(item)}</h3>
--				{valuePresent(subtitle) ? <p>{subtitle}</p> : null}
--				{rows.map((row)=>(
--					<div key={row[0]}><span>{row[0]}</span><strong>{row[1]}</strong></div>
--				))}
--			</div>
--		);
-+		return { item, title: bodyName(item), subtitle, rows };
- 	},
- };
+ 	// 手上那段(或在路上的那段)前面剩得不到这么多天就去取下一段。段长有上限:要求的不能多过一段真给得出来的,不然每一帧都嫌不够、每一帧都作废重取
+ 	leadOf(jd, rate){
+ 		const want = Math.abs(rate) * 6;
+@@ -166,7 +178,7 @@ export class EphemerisStore{
+ 		}, (err)=>{
+ 			if(stale()){ return null; }
+ 			this.pending = null;
+-			this.failed = { message: `${(err && err.message) || err}`, jd: plan.from };
++			this.failed = { message: `${(err && err.message) || err}`, jd: plan.from, at: Date.now() };
+ 			if(this.onChange){ this.onChange(); }
+ 			return null;
+ 		});
+diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js
+index 7e85d15..aecdef1 100644
+--- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js
++++ b/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js
+@@ -84,4 +84,6 @@ function blurInto(data, deg){
+ 	}
+ }
+ let kept = null;
++// 头显版:构建时算好存成文件(quest/panes/skyShapes.js),开机读进来就放在这儿;没读到再现算
++export function keepRidges(data){ if(!kept){ kept = data; } }
+ export function ridges(){ if(!kept){ kept = buildRidges(); } return kept; }
 diff --git a/Horosa-Web/astrostudyui/src/models/astro/chartFlow.js b/Horosa-Web/astrostudyui/src/models/astro/chartFlow.js
-index 1015487..c726fca 100644
+index 1a6ab4d..7088875 100644
 --- a/Horosa-Web/astrostudyui/src/models/astro/chartFlow.js
 +++ b/Horosa-Web/astrostudyui/src/models/astro/chartFlow.js
-@@ -10,6 +10,7 @@ import { stepPrefetchArmEnabled, stepPrefetchDepth } from '../../utils/perfFlags
+@@ -13,6 +13,7 @@ import { stepDateTime } from '../../utils/stepDateTime';
  import { shouldArmForTab, reportStepUnit, registerArmPlanBuilder } from '../../utils/stepPrefetchArm';
  import DateTime from '../../components/comp/DateTime';
  import { fieldsToParams } from './fields';
@@ -929,7 +1028,7 @@ index 1015487..c726fca 100644
  
  export function shouldIncludePrimaryDirection(state){
  	// primarydirsphere = WS-3 主限天球(3D):与表格/盘同吃 PD 数据(/chart 携带
-@@ -32,6 +33,11 @@ export function isValidChartResponse(rsp){
+@@ -35,6 +36,11 @@ export function isValidChartResponse(rsp){
  // (dva 的 model parser 不支持 JSX,所以 React 端必须放独立组件文件)。
  // fallback 用经典 Modal.error 防止任何加载/导入异常导致用户拿不到反馈。
  export function showChartServiceError(extraDetail){
@@ -941,3 +1040,141 @@ index 1015487..c726fca 100644
  	// 先探活再定弹窗:服务在线但本次计算失败(如参数异常/超出星历数据域)≠「服务未就绪」。
  	// 误报「未就绪」会把用户引向重启/防火墙排查,掩盖真实原因(全年份域工程实测坑)。
  	try {
+diff --git a/Horosa-Web/astrostudyui/src/services/astro.js b/Horosa-Web/astrostudyui/src/services/astro.js
+index 4ecbb87..4b6a6f2 100644
+--- a/Horosa-Web/astrostudyui/src/services/astro.js
++++ b/Horosa-Web/astrostudyui/src/services/astro.js
+@@ -1,4 +1,5 @@
+ import request from '../utils/request';
++import { peekRequest } from '../utils/requestDedupe';
+ import { ServerRoot } from '../utils/constants';
+ import { chartCloneLiteEnabled } from '../utils/perfFlags';
+ import { registerProcessCache } from '../utils/processCacheRegistry';
+@@ -67,6 +68,13 @@ function markChartCacheHit(){
+ 	}catch(e){ /* observation only */ }
+ }
+ 
++// 这一盘以前算过、还在缓存里就给,没有就是 undefined;不去算
++export async function cachedChart(values){
++	const key = buildChartKey(values);
++	const rsp = key && chartMem.has(key) ? clonePlain(chartMem.get(key)) : await peekRequest(`${ServerRoot}/chart`, JSON.stringify(values));
++	return rsp && rsp.Result && rsp.Result.params ? rsp : undefined;
++}
++
+ export function fetchChart(values, requestOptions){
+ 	const opts = requestOptions || {};
+ 	const disableCache = opts.cache === false;
+diff --git a/Horosa-Web/astrostudyui/src/utils/idbCacheStore.js b/Horosa-Web/astrostudyui/src/utils/idbCacheStore.js
+index d991b60..7a0146a 100644
+--- a/Horosa-Web/astrostudyui/src/utils/idbCacheStore.js
++++ b/Horosa-Web/astrostudyui/src/utils/idbCacheStore.js
+@@ -9,8 +9,8 @@
+ //   1) 所有 API 永不 throw、永不 reject——IndexedDB 不可用(私有模式/损坏/被禁)时自动降级
+ //      为纯内存(会话级),再失败=no-op;缓存 miss 只意味着多算一次,零正确性影响。
+ //   2) 写入合并节流(同 key 只落最后一次,空闲时段批量落盘),读路径由调用方自持内存镜像。
+-//   3) 字节预算按最近写入时间从最旧开始逐出;每条的大小与写入时间记在内存账本里(每次会话空闲时读一遍库建账),
+-//      写完只核对账本、不再把整库连内容读一遍。
++//   3) 字节预算按最近写入时间从最旧开始逐出;每条的写入时间记在内存账本里(每次会话空闲时走一遍键建账),
++//      写完只核对账本、不再把整库连内容读一遍(头显版:建账也不读内容,见 ROW_BYTES)。
+ 
+ import { idbBudgetLedgerEnabled } from './perfFlags';
+ 
+@@ -21,6 +21,8 @@ const STORE = 'kv';
+ // 32MB 仍九牛一毛;LRU 逐出保护不变,既有住户(nongli/节气等)只多不少。
+ const TOTAL_BUDGET_BYTES = 32 * 1024 * 1024;
+ let budgetBytes = TOTAL_BUDGET_BYTES;   // 只有测试会改小
++// 头显版:每条一律按这么大记账,等于最多留 320 条(一条约 80 KB)。要知道真实大小得把整个库(几十兆)连内容读回来,头显上慢又占内存
++const ROW_BYTES = Math.floor(TOTAL_BUDGET_BYTES / 320);
+ 
+ let dbPromise = null;
+ let idbBroken = false; // 一旦 open/事务连续失败,本会话降级纯内存,不再反复尝试
+@@ -139,7 +141,7 @@ function flushPendingToIdb(){
+ 				const text = factory();
+ 				if(typeof text !== 'string'){ return; }
+ 				store.put({ key, v: text, ts: now, bytes: text.length });
+-				written.push({ key, ts: now, bytes: text.length });
++				written.push({ key, ts: now, bytes: ROW_BYTES });
+ 			}catch(e){ /* 序列化失败静默,内存态仍可用 */ }
+ 		});
+ 		tx.oncomplete = ()=>{ if(idbBudgetLedgerEnabled()){ settleBudget(db, written); }else{ enforceBudget(db); } };
+@@ -177,7 +179,7 @@ export function idbScheduleWrite(key, valueFactory){
+ }
+ 
+ // ── 容量账本 ──
+-// ledger:键 → { ts, bytes };null = 还没建账。建账(空闲时把库读一遍)期间照常写入,期间动过的键另记在 duringScan 里,
++// ledger:键 → { ts, bytes };null = 还没建账。建账(空闲时把键走一遍)期间照常写入,期间动过的键另记在 duringScan 里,
+ // 读完以它们为准。别的窗口也会写同一个库、本窗口看不到:每写满 RESCAN_WRITES 批在空闲时重建一次账。
+ const RESCAN_WRITES = 400;
+ let ledger = null;
+@@ -227,7 +229,7 @@ function evictByLedger(db){
+ 	}catch(e){ ledger = null; }
+ }
+ 
+-// 建账:逐条读出大小与写入时间(每条一小段,不连着占主线程)
++// 建账:沿时间索引把键走一遍,只拿键与写入时间,不读内容(每条一小段,不连着占主线程)
+ function scanLedger(db){
+ 	if(scanning){ return; }
+ 	scanning = true;
+@@ -244,11 +246,11 @@ function scanLedger(db){
+ 	try{
+ 		const map = new Map();
+ 		const tx = db.transaction(STORE, 'readonly');
+-		const cur = tx.objectStore(STORE).openCursor();
++		const cur = tx.objectStore(STORE).index('ts').openKeyCursor();
+ 		cur.onsuccess = ()=>{
+ 			const c = cur.result;
+ 			if(!c){ done(map); return; }
+-			map.set(c.value.key, { ts: c.value.ts || 0, bytes: c.value.bytes || 0 });
++			map.set(c.primaryKey, { ts: c.key, bytes: ROW_BYTES });
+ 			c.continue();
+ 		};
+ 		cur.onerror = ()=>done(null);
+diff --git a/Horosa-Web/astrostudyui/src/utils/requestDedupe.js b/Horosa-Web/astrostudyui/src/utils/requestDedupe.js
+index 30f0794..7267bb6 100644
+--- a/Horosa-Web/astrostudyui/src/utils/requestDedupe.js
++++ b/Horosa-Web/astrostudyui/src/utils/requestDedupe.js
+@@ -69,7 +69,10 @@ const warm = new Map();       // L2:key -> { at, value }(访问提升式 LRU)
+ // 跨会话永不命中 —— 以 path+body 为键。TTL 24h(与 Java paramhash 同窗)+ 信封 rev
+ // 版本闸(算法层变更时 bump 防陈果);undefined/null 载荷与失败一律不入,与 L1/L2 同律。
+ const L3_REV_BASE = 'net-v2';   // v2:引擎出厂默认变更(行星落宫宫头前移 5° → 0°),请求体不带该键的旧结果不能再用
+-const L3_TTL_MS = 24 * 60 * 60 * 1000;
++// 头显版:站点把「引擎包 + 脚本」的摘要写在网页里(scripts/assemble_site.py 的 __horosaBuild),换了哪一样旧结果都认不出来;
++// 认得出是哪一版算的,就留得久些。没有这一条(开发服务器、测试)仍是一天
++const siteBuild = ()=>((typeof window !== 'undefined' && window.__horosaBuild) || {}).code || '';
++const L3_TTL_MS = (siteBuild() ? 30 : 1) * 24 * 60 * 60 * 1000;
+ // runtime 版本掺入信封 rev:壳在 URL 带 &rv=<runtimeVersion>(真在跑的 manifest 版本),
+ // runtime 更新后 rev 变 → 旧信封整体判 miss —— 封死「更新后 24h 内 L3 回放旧算法结果」的
+ // 陈果窗。dev 直跑无 rv 参 → rev 只有基础代次。
+@@ -83,7 +86,7 @@ export function makeL3Rev(base){
+ 		let rev = base;
+ 		try{
+ 			if(typeof window !== 'undefined' && window.location){
+-				const rv = new URLSearchParams(window.location.search || '').get('rv');
++				const rv = new URLSearchParams(window.location.search || '').get('rv') || siteBuild();
+ 				if(rv){
+ 					rev = `${base}|${rv}`;
+ 				}
+@@ -294,7 +297,7 @@ function startShared(flyKey, key, url, options, runner, noCache){
+ 		// 「点了没反应/过很久才恢复」。语义与下方「失败(reject)不缓存」同一条:
+ 		// 吞错型失败同样不缓存,undefined 原样透传给调用方既有守卫。L3 同律。
+ 		// 业务错误(信封顶层或 Result 里带 err)同样不缓存(判据单一出处 resultEnvelope.responseCacheable)。
+-		if(noCache || !responseCacheable(v)){
++		if(noCache || !responseCacheable(v) || v.Result === null){      // 本地计算通道还没开始排盘时给的空盘(Result 为 null)也不是结果
+ 			return v;
+ 		}
+ 		done.set(key, { at: Date.now(), value: v });
+@@ -353,6 +356,14 @@ function joinShared(entry, signal){
+ 	});
+ }
+ 
++// 只看缓存里有没有(三层都看),没有就是 undefined:不发请求、不进在途表,谁也不会搭上这一问
++export async function peekRequest(url, body){
++	const key = `${url}\x00${body}`, now = Date.now(), near = done.get(key), far = warm.get(key);
++	const hit = near && now - near.at <= TTL_MS ? near : (techniqueCacheEnabled() && far && now - far.at <= L2_TTL_MS ? far : null);
++	const value = hit ? hit.value : await l3Get(url, body);
++	return value === undefined ? undefined : cloneValue(value);
++}
++
+ // runner: (sharedSignal) => Promise<result>(真正的网络执行体,由 request() 传入)。
+ // sharedSignal = 这一程共享的内部取消信号(发起方带了 signal 才有):runner 必须用它代替发起方自己的 signal,
+ // 否则发起方一取消,搭车的同参请求全被连坐。

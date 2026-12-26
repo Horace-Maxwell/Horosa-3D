@@ -1,5 +1,6 @@
 // 描二十八宿(天文馆):一宿的星在天上亮起来,用手(或手柄射线)一颗颗连 —— 连对一段升一个音,连完整宿亮起、换下一宿。
-// 这里只管星宿的图形与「连到哪了」,与引擎无关;星宿数据就是天文馆画星官用的那份(chineseAsterisms.json,J2000 赤经赤纬 + 连线)。
+// 这里只管星宿的图形与「连到哪了」,与引擎无关;星宿数据就是天文馆画星官用的那份(chineseAsterisms.json,J2000 赤经赤纬 + 连线;
+// hip = 依巴谷编号,画的时候凭它对到星表里那一颗)。
 export const SU28_ORDER = '角亢氐房心尾箕斗牛女虚危室壁奎娄胃昴毕觜参井鬼柳星张翼轸'.split('');
 
 // 星官数据 → 二十八宿的图形(按角亢氐房…的次序);星的坐标不全的连线去掉,连线全没了的宿不要
@@ -17,7 +18,7 @@ export function mansionFigures(data){
 		if(!a){
 			return;
 		}
-		const stars = (a.stars || []).map((s)=>({ ra: Number(s.ra), decl: Number(s.decl), mag: Number(s.mag) }));
+		const stars = (a.stars || []).map((s)=>({ ra: Number(s.ra), decl: Number(s.decl), mag: Number(s.mag), hip: Number(s.hip) || 0 }));
 		const ok = (i)=>stars[i] && Number.isFinite(stars[i].ra) && Number.isFinite(stars[i].decl);
 		const lines = (a.lines || []).filter((l)=>Array.isArray(l) && l.length >= 2 && l[0] !== l[1] && ok(l[0]) && ok(l[1])).map((l)=>[l[0], l[1]]);
 		if(!lines.length){

@@ -7,6 +7,8 @@
 //   /chart3d/state      Chart3DController.getParams
 //   /planetarium/state  PlanetariumController.getParams
 //   /predict/pd3d       PredictiveController.getParams
+//   /india/chart        IndiaChartController.getParams(头显只要盘面,走自己的 /india/board,入参同一份)
+// /qizhengelection/pan 桌面版不经服务层、直接到计算服务,键表照计算服务的 webqizhengelectionsrv.py。
 // 防漂移:quest/__tests__/javaWire.test.js 直接读服务层源码抽键名,与本文件的键表逐一核对。
 //
 // 桌面版 /chart 另有四项附加内容(农历四柱 / 命度 / 郑氏恒星制二十八宿 / 行星落座释义),
@@ -372,6 +374,101 @@ export function predictParams(body){
 	copyIf(p, b, ['dirLat', 'dirLon', 'dirZone', 'zodiacal', 'siderealAyanamsa', 'virtualPointReceiveAsp',
 		'arcSource', 'rateKey', 'direction', 'persianYear']);
 	return p;
+}
+
+// ── /india/board(桌面版 /india/chart 的盘面那一半,engine/py/india_board.py)──────────
+
+export const INDIA_OPTIONS_REV = 'india_kernel_yoga_v1';
+// 给了才透传的键:大运、分盘变体、年盘……盘面只认 vargaVariant,其余照服务层登记,不让两边的键表走散
+export const INDIA_OPTIONAL_KEYS = [
+	'pdtype', 'pdMethod', 'pdTimeKey', 'vargaSet', 'transitDate', 'dashaSystem', 'dashaSeed', 'sthiraStart', 'dashaYearLength',
+	'vargaVariant', 'karakaScheme', 'yuddhaCriterion', 'panelBasis', 'dashaVariants', 'varshaLat', 'varshaLon', 'annualChartType', 'tripataki',
+];
+
+export function indiaParams(body){
+	const b = body || {};
+	const p = head(b, 100000, { adWhenMissing: true });
+	p._wireRev = PD_WIRE_REV;
+	p._indiaOptionsRev = INDIA_OPTIONS_REV;
+	if(has(b, '_jyotishRev')){
+		p._jyotishRev = javaString(b._jyotishRev);
+	}
+	p.hsys = javaInt(b.indiaHsys, javaInt(b.hsys, 0));
+	p.indiaHsys = p.hsys;
+	const ayan = ['indiaAyanamsa', 'ayanamsa', 'siderealMode'].find((k)=>has(b, k));
+	p.indiaAyanamsa = ayan ? javaString(b[ayan]) : 'lahiri';
+	p.ayanamsa = p.indiaAyanamsa;
+	p.siderealMode = p.indiaAyanamsa;
+	const node = ['nodeType', 'indiaNodeType'].find((k)=>has(b, k));
+	p.nodeType = node ? javaString(b[node]) : 'mean';
+	['tradition', 'strongRecption', 'virtualPointReceiveAsp', 'simpleAsp', 'predictive', 'includePrimaryDirection', 'southchart']
+		.forEach((k)=>{ p[k] = javaBool(b[k], false); });
+	p.zodiacal = 1;
+	p.chartnum = javaInt(b.chartnum, 0);
+	if(has(b, 'pdaspects')){
+		p.pdaspects = decodeStringList(b.pdaspects);
+	}
+	copyIf(p, b, INDIA_OPTIONAL_KEYS);
+	if(has(b, 'tajakaYear')){
+		p.tajakaYear = javaInt(b.tajakaYear, 0);
+	}
+	if(has(b, 'tajakaApprox')){
+		p.tajakaApprox = javaBool(b.tajakaApprox, false);
+	}
+	if(has(b, 'prashnaTime')){      // 问事的几项跟着起卦时刻走,没起卦一律不带
+		copyIf(p, b, ['prashnaTime', 'prashnaMatter', 'prashnaSchools', 'prashnaCuspMode']);
+		['prashnaNumber', 'prashnaPrimaryHouse'].forEach((k)=>{ if(has(b, k)){ p[k] = javaInt(b[k], 0); } });
+	}
+	if(has(b, 'gpsLat')){
+		p.gpsLat = b.gpsLat;
+		p.gpsLon = b.gpsLon === undefined ? null : b.gpsLon;
+	}
+	return p;
+}
+
+// 经纬度小数同 /chart:不进计算服务,结果回来再写回去
+export function indiaEngineArgs(params){
+	const args = { ...params };
+	delete args.gpsLat;
+	delete args.gpsLon;
+	return args;
+}
+
+export function finishIndia(res, params, body){
+	if(res && typeof res === 'object' && res.params && typeof res.params === 'object'){
+		const b = body || {};
+		res.params.gpsLat = has(b, 'gpsLat') ? b.gpsLat : null;
+		res.params.gpsLon = has(b, 'gpsLon') ? b.gpsLon : null;
+	}
+	return res;
+}
+
+// ── /qizhengelection/pan(七政盘要的动盘十一曜与十一套分宫)────────────────────
+
+// 计算服务认的键(ping 是探活用的,不收)
+export const ELECTION_KEYS = [
+	'date', 'time', 'zone', 'gpsLat', 'gpsLon', 'height', 'nodeType', 'nodeMode', 'lilithType', 'ayanamsaDeg',
+	'eleLifeMode', 'eleLifeCustomTime', 'extraBodies', 'staticDate', 'staticTime',
+];
+
+export function electionParams(body){
+	const b = body || {};
+	['date', 'zone', 'gpsLat', 'gpsLon'].forEach((k, i)=>{      // 少了这几样计算服务只会回一句「算不出来」
+		if(!has(b, k)){
+			throw serviceError(100001 + i, `miss.${k}`);
+		}
+	});
+	const p = {};
+	copyIf(p, b, ELECTION_KEYS);
+	return p;
+}
+
+// 这一条计算服务自带外壳 { ResultCode, Result }:剥掉,失败照服务层的口径报
+export function finishElection(res){
+	if(!res || res.ResultCode !== 0 || !res.Result){
+		throw serviceError(200001, javaString(res && res.Result) || 'qizhengelection.fetch.failed');
+	}
+	return res.Result;
 }
 
 // 计算服务回了 { err } —— 服务层统一转成错误码 200001(AstroHelper.requestEngineAt)

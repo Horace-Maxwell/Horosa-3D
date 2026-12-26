@@ -10,6 +10,7 @@ jest.mock('../engine/engineClient', ()=>({
 		getState: ()=>({ ready: false, stage: 'runtime', timings: {} }),
 		subscribe: ()=>()=>{},
 		start: ()=>{},
+		release: ()=>{},
 	}),
 }));
 jest.mock('../xr/xrSupport', ()=>({ immersiveSupported: ()=>Promise.resolve(false) }));
@@ -101,7 +102,7 @@ test('常量里的字跟着语言走:模块名、时间步长、界面大小、�
 	expect(profileDisplayName({ id: 'x', name: '客户甲' })).toBe('客户甲');   // 用户起的名字原样
 	let s = buildXrPanelState({ profile: p, profiles: [], module: 'chart3d' });
 	expect(s.title).toBe('3D chart');
-	expect(s.time.nowLabel).toBe('Now');
+	expect(s.time.nowLabel).toBe('Chart for now');
 	expect(s.modules.map((m)=>m.label)).toEqual(['Planetarium', '3D chart', 'Primary directions']);
 
 	i18n.setLang('zh');
@@ -111,7 +112,7 @@ test('常量里的字跟着语言走:模块名、时间步长、界面大小、�
 	expect(profileDisplayName(p)).toBe('此刻');
 	s = buildXrPanelState({ profile: p, profiles: [], module: 'chart3d' });
 	expect(s.title).toBe('3D 星盘');
-	expect(s.time.nowLabel).toBe('此刻');
+	expect(s.time.nowLabel).toBe('起此刻的盘');
 	// 存的 id 不随语言变
 	expect(MODULES.map((m)=>m.key)).toEqual(['planetarium', 'chart3d', 'pdsphere']);
 	expect(TIME_STEPS.map((x)=>x.id)).toContain('time:-10m');

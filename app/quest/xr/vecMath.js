@@ -1,5 +1,5 @@
-// 沉浸模式用的小向量 / 四元数运算(纯数据 {x,y,z} / {x,y,z,w},与 three.js / Babylon 无关,两边共用、可单测)。
-// 四元数一律按右手系、主动旋转(q · v · q⁻¹);Babylon 那边需要时由调用方换手性。
+// 沉浸模式用的小向量 / 四元数运算(纯数据 {x,y,z} / {x,y,z,w},与 three.js 无关,可单测)。
+// 四元数一律按右手系、主动旋转(q · v · q⁻¹)。
 
 export const v3 = (x = 0, y = 0, z = 0)=>({ x, y, z });
 export const add = (a, b)=>v3(a.x + b.x, a.y + b.y, a.z + b.z);

@@ -5,8 +5,7 @@
 //
 //   1. 标准库 python_stdlib.zip 与素材里的 .py 编成 .pyc。原先每次开机都从源码现编三百多个模块,占开机的一大半
 //   2. 打成一个包 horosa.pack.gz(整包一起压比逐个压小,解开时不再经 Python 逐个文件抄)
-//   3. 星表 stars.json(前端自己读,见 py/horosa_engine.py 的 export_stars)
-//   4. 做内存快照 snapshot-<摘要>.bin.gz:解释器起好、计算模块全导入完的那一刻(见 boot.mjs、py/swe_late.py)
+//   3. 做内存快照 snapshot-<摘要>.bin.gz:解释器起好、计算模块全导入完的那一刻(见 boot.mjs、py/swe_late.py)
 // 同样的输入两次构建要逐字节相同(离线缓存按内容判更新):时间戳写死、文件名排序、散列种子固定。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -79,7 +78,7 @@ const gzip = (b)=>{ const z = zlib.gzipSync(b, { level: 9 }); z[9] = 255; return
 fs.writeFileSync(path.join(engineDir, 'horosa.pack.gz'), gzip(pack));
 fs.writeFileSync(stdlib, compiledStdlib);
 
-// ---- 3. 星表 · 4. 快照
+// ---- 3. 快照
 const view = ()=>{ const u = new Uint8Array(pack.length); u.set(pack); return u.buffer; };
 const plain = await bootEngine({ loadPyodide, indexURL, pack: view(), options: quiet });
 const names = JSON.parse(plain.py.runPython(`
@@ -91,7 +90,6 @@ for k, v in sorted(vars(swisseph).items()):
     elif isinstance(v, type): t.append(k)
     elif callable(v): f.append(k)
 json.dumps([c, f, t])`));
-fs.writeFileSync(path.join(engineDir, 'stars.json'), plain.py.runPython('import horosa_engine; horosa_engine.export_stars()'));
 // 做快照的这一刻不许带进「这台机器、这一秒」:时钟走固定的假钟、随机源给固定的字节、程序名写死 ——
 // 否则每次构建的快照都不同(装好的头显会以为有更新、整包重下),本机目录名还会跟着上公开站
 const { getRandomValues } = globalThis.crypto;
@@ -150,8 +148,6 @@ for _name in json.loads(${JSON.stringify(JSON.stringify(modules))}):
             importlib.import_module(_name)
         except ImportError:
             pass
-if not all(horosa_engine.load_tables()):
-    raise RuntimeError('snapshot: a data table came out empty')
 _bad = swe_late.held()
 if _bad:
     raise RuntimeError('snapshot: placeholder classes captured at import: %r' % (_bad,))

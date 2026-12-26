@@ -1,0 +1,56 @@
+{
+"d1990": {"params": {"birth": "1990-05-17 13:20:00", "ad": 1, "zone": "+08:00", "ayanamsa": "lahiri", "ayanamsaValue": 23.722616182188005, "hsys": 0, "chartnum": 1, "nodeType": "mean"},
+"chart": {"objects": [
+{"id": "Mercury", "lon": 14.191673, "sign": "Aries", "signlon": 14.191673, "lonspeed": 0.010479, "house": "House9", "movedir": "Direct"},
+{"id": "Sun", "lon": 32.330302, "sign": "Taurus", "signlon": 2.330302, "lonspeed": 0.963593, "house": "House10", "movedir": "Direct"},
+{"id": "MC", "lon": 53.500902, "sign": "Taurus", "signlon": 23.500902, "house": "House10", "movedir": null},
+{"id": "Jupiter", "lon": 76.143509, "sign": "Gemini", "signlon": 16.143509, "lonspeed": 0.191259, "house": "House11", "movedir": "Direct"},
+{"id": "South Node", "lon": 107.522075, "sign": "Cancer", "signlon": 17.522075, "lonspeed": -0.052992, "house": "House12", "movedir": "Retrograde"},
+{"id": "Asc", "lon": 144.307082, "sign": "Leo", "signlon": 24.307082, "house": "House1", "movedir": null},
+{"id": "Uranus", "lon": 255.414662, "sign": "Sagittarius", "signlon": 15.414662, "lonspeed": -0.025762, "house": "House5", "movedir": "Retrograde"},
+{"id": "Saturn", "lon": 271.492059, "sign": "Capricorn", "signlon": 1.492059, "lonspeed": -0.019668, "house": "House6", "movedir": "Retrograde"},
+{"id": "North Node", "lon": 287.522075, "sign": "Capricorn", "signlon": 17.522075, "lonspeed": -0.052992, "house": "House6", "movedir": "Retrograde"},
+{"id": "Moon", "lon": 295.117545, "sign": "Capricorn", "signlon": 25.117545, "lonspeed": 12.860265, "house": "House6", "movedir": "Direct"},
+{"id": "Mars", "lon": 325.88647, "sign": "Aquarius", "signlon": 25.88647, "lonspeed": 0.741956, "house": "House7", "movedir": "Direct"},
+{"id": "Venus", "lon": 351.05923, "sign": "Pisces", "signlon": 21.05923, "lonspeed": 1.143334, "house": "House8", "movedir": "Direct"}
+]},
+"grahas": {
+"Sun": {"nakshatra": {"index": 3, "name": "Krittika", "label": "昴", "lord": "Sun", "pada": 2}, "combust": false},
+"Moon": {"nakshatra": {"index": 23, "name": "Dhanishta", "label": "虚", "lord": "Mars", "pada": 1}, "combust": false},
+"Mars": {"nakshatra": {"index": 25, "name": "Purva Bhadrapada", "label": "室", "lord": "Jupiter", "pada": 2}, "combust": false},
+"Mercury": {"nakshatra": {"index": 2, "name": "Bharani", "label": "胃", "lord": "Venus", "pada": 1}, "combust": false},
+"Jupiter": {"nakshatra": {"index": 6, "name": "Ardra", "label": "参", "lord": "Rahu", "pada": 3}, "combust": false},
+"Venus": {"nakshatra": {"index": 27, "name": "Revati", "label": "奎", "lord": "Mercury", "pada": 2}, "combust": false},
+"Saturn": {"nakshatra": {"index": 21, "name": "Uttara Ashadha", "label": "斗", "lord": "Sun", "pada": 2}, "combust": false},
+"North Node": {"nakshatra": {"index": 22, "name": "Shravana", "label": "女", "lord": "Moon", "pada": 3}, "combust": false},
+"South Node": {"nakshatra": {"index": 9, "name": "Ashlesha", "label": "柳", "lord": "Mercury", "pada": 1}, "combust": false},
+"Asc": {"nakshatra": {"index": 11, "name": "Purva Phalguni", "label": "张", "lord": "Venus", "pada": 4}}
+}},
+"d1962": {"params": {"birth": "1962-02-05 07:10:00", "ad": 1, "zone": "+08:00", "ayanamsa": "lahiri", "ayanamsaValue": 23.327656282939586, "hsys": 0, "chartnum": 1, "nodeType": "mean"},
+"chart": {"objects": [
+{"id": "North Node", "lon": 114.837432, "sign": "Cancer", "signlon": 24.837432, "lonspeed": -0.052992, "house": "House7", "movedir": "Retrograde"},
+{"id": "Uranus", "lon": 125.724192, "sign": "Leo", "signlon": 5.724192, "lonspeed": -0.042332, "house": "House8", "movedir": "Retrograde"},
+{"id": "MC", "lon": 217.357299, "sign": "Scorpio", "signlon": 7.357299, "house": "House11", "movedir": null},
+{"id": "Mars", "lon": 279.007704, "sign": "Capricorn", "signlon": 9.007704, "lonspeed": 0.777431, "house": "House1", "movedir": "Direct"},
+{"id": "Saturn", "lon": 280.476113, "sign": "Capricorn", "signlon": 10.476113, "lonspeed": 0.117405, "house": "House1", "movedir": "Direct"},
+{"id": "Asc", "lon": 287.427059, "sign": "Capricorn", "signlon": 17.427059, "house": "House1", "movedir": null},
+{"id": "Moon", "lon": 291.762426, "sign": "Capricorn", "signlon": 21.762426, "lonspeed": 15.046906, "house": "House1", "movedir": "Direct"},
+{"id": "Sun", "lon": 292.346189, "sign": "Capricorn", "signlon": 22.346189, "lonspeed": 1.014178, "house": "House1", "movedir": "Direct"},
+{"id": "Mercury", "lon": 293.650799, "sign": "Capricorn", "signlon": 23.650799, "lonspeed": -1.190802, "house": "House1", "movedir": "Retrograde"},
+{"id": "Venus", "lon": 294.398114, "sign": "Capricorn", "signlon": 24.398114, "lonspeed": 1.255048, "house": "House1", "movedir": "Direct"},
+{"id": "South Node", "lon": 294.837432, "sign": "Capricorn", "signlon": 24.837432, "lonspeed": -0.052992, "house": "House1", "movedir": "Retrograde"},
+{"id": "Jupiter", "lon": 295.280158, "sign": "Capricorn", "signlon": 25.280158, "lonspeed": 0.239243, "house": "House1", "movedir": "Direct"}
+]},
+"grahas": {
+"Sun": {"nakshatra": {"index": 22, "name": "Shravana", "label": "女", "lord": "Moon", "pada": 4}, "combust": false},
+"Moon": {"nakshatra": {"index": 22, "name": "Shravana", "label": "女", "lord": "Moon", "pada": 4}, "combust": true},
+"Mars": {"nakshatra": {"index": 21, "name": "Uttara Ashadha", "label": "斗", "lord": "Sun", "pada": 4}, "combust": true},
+"Mercury": {"nakshatra": {"index": 23, "name": "Dhanishta", "label": "虚", "lord": "Mars", "pada": 1}, "combust": true},
+"Jupiter": {"nakshatra": {"index": 23, "name": "Dhanishta", "label": "虚", "lord": "Mars", "pada": 1}, "combust": true},
+"Venus": {"nakshatra": {"index": 23, "name": "Dhanishta", "label": "虚", "lord": "Mars", "pada": 1}, "combust": true},
+"Saturn": {"nakshatra": {"index": 22, "name": "Shravana", "label": "女", "lord": "Moon", "pada": 1}, "combust": true},
+"North Node": {"nakshatra": {"index": 9, "name": "Ashlesha", "label": "柳", "lord": "Mercury", "pada": 3}, "combust": false},
+"South Node": {"nakshatra": {"index": 23, "name": "Dhanishta", "label": "虚", "lord": "Mars", "pada": 1}, "combust": false},
+"Asc": {"nakshatra": {"index": 22, "name": "Shravana", "label": "女", "lord": "Moon", "pada": 3}}
+}}
+}

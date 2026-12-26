@@ -39,11 +39,12 @@ describe('启动脚本', ()=>{
 		const no = (name)=>Promise.reject(Object.assign(new Error(name), { name }));
 		const nav = { xr: { requestSession: (m)=>{ asked.push(m); return answer(m, ok, no); } } };
 		// eslint-disable-next-line no-new-func
-		const open = new Function('win', 'nav', `${code}; return open;`)(window, nav);
-		return { open: ()=>open('immersive-vr'), asked, ends };
+		const boot = { leaving: false, yielding: false };
+		const open = new Function('win', 'nav', 'boot', `${code}; return open;`)(window, nav, boot);
+		return { open: ()=>open('immersive-vr'), asked, ends, boot };
 	};
 	const trying = ()=>localStorage.getItem(TRY_KEY);
-	test('没选:照常;选了:要透视的;应用画稳了、或好好退出,才擦掉「正在试」', async ()=>{
+	test('没选:照常;选了:要透视的;应用画稳了、或人自己退出,才擦掉「正在试」', async ()=>{
 		const a = make((m, ok)=>ok(m));
 		expect((await a.open()).m).toBe('immersive-vr');
 		localStorage.setItem(ROOM_KEY, '1');
@@ -53,8 +54,43 @@ describe('启动脚本', ()=>{
 		expect(trying()).toBe('0');
 		await a.open();
 		expect(trying()).toBe('1');
+		a.boot.leaving = true;
 		a.ends[a.ends.length - 1]();
 		expect(trying()).toBe('0');
+	});
+	test('给了透视、一进去就没了:连着三回就不再要(开关在头显里,进不去就关不掉);中间画稳过一回就重新数', async ()=>{
+		localStorage.setItem(ROOM_KEY, '1');
+		const a = make((m, ok)=>ok(m));
+		const once = async (steady = false)=>{
+			const { m } = await a.open();
+			if(steady){ roomSteady(); }
+			a.ends[a.ends.length - 1]();
+			a.ends[a.ends.length - 1]();      // 「会话结束」与「离开页面」都会报:只数一回
+			return m;
+		};
+		expect([await once(), await once(), await once(true)]).toEqual(['immersive-ar', 'immersive-ar', 'immersive-ar']);
+		expect(trying()).toBe('0');
+		expect([await once(), await once(), await once()]).toEqual(['immersive-ar', 'immersive-ar', 'immersive-ar']);
+		expect(localStorage.getItem(ROOM_KEY)).toBe('0');
+		expect(await once()).toBe('immersive-vr');
+	});
+	test('画不下去才退的(broke)照样数,人自己退的不数;让给别的页面以后不再改它的记号', async ()=>{
+		window.dispatchEvent(new Event('pagehide'));      // 前面几项没结束的会话:先都收掉
+		localStorage.clear();
+		localStorage.setItem(ROOM_KEY, '1');
+		const a = make((m, ok)=>ok(m));
+		a.boot.leaving = true;
+		a.boot.broke = true;
+		for(let i = 0; i < 3; i += 1){ expect((await a.open()).m).toBe('immersive-ar'); a.ends[a.ends.length - 1](); }   // eslint-disable-line no-await-in-loop
+		expect(localStorage.getItem(ROOM_KEY)).toBe('0');
+		localStorage.setItem(ROOM_KEY, '1');
+		a.boot.broke = false;
+		a.boot.yielding = true;
+		await a.open();
+		a.ends[a.ends.length - 1]();
+		localStorage.setItem(TRY_KEY, '1');      // 新页面正在试
+		window.dispatchEvent(new Event('pagehide'));
+		expect(trying()).toBe('1');
 	});
 	test('不给透视(不支持、或说要先点一下):同一次里就退回沉浸的,这次打开不再要;下次照旧先问', async ()=>{
 		for(const name of ['NotSupportedError', 'SecurityError']){   // eslint-disable-line no-restricted-syntax

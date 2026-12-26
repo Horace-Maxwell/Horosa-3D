@@ -59,6 +59,19 @@ export function orbitPath(id, jd, n = 180){
 		return onOrbit(el, (E - e * Math.sin(E)) / DEG);
 	});
 }
+// 从地球看过去的黄经(J2000 春分点起,弧度);正在往回走 = 逆行
+export function geoLongitude(id, jd){
+	const p = helio(id, jd), e = helio('Earth', jd);
+	return Math.atan2(p[1] - e[1], p[0] - e[0]);
+}
+export function retrograde(id, jd){
+	return Math.sin(geoLongitude(id, jd + 0.25) - geoLongitude(id, jd - 0.25)) < 0;
+}
+// 春分点从 J2000 起往回挪了多少度(国际天文学联合会 2006 年的黄经总岁差):J2000 黄经加上它 = 当日的黄经
+export function precession(jd){
+	const T = (jd - J2000) / 36525;
+	return (5028.796195 + 1.1054348 * T) * T / 3600;
+}
 export const eclToEq = ([x, y, z])=>[x, y * Math.cos(EPS) - z * Math.sin(EPS), y * Math.sin(EPS) + z * Math.cos(EPS)];
 const sub = (a, b)=>[a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a)=>Math.hypot(a[0], a[1], a[2]);

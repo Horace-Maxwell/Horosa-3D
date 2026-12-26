@@ -1,10 +1,10 @@
 // 头显「指向与查看」:查看状态机(选中 / 双击锁定 / 握把 / 点空处 / 卡片按钮)、HUD 摆位、四元数、角度拾取、天文馆星名双语。
 import { createInspector, DOUBLE_SECONDS } from '../xr/inspector';
-import { hudFrame, reticlePose, tagPose, cardPose, tagSide, cardSide, TAG_DEG, CARD_DEG } from '../xr/hudLayout';
+import { hudFrame, reticlePose, tagPose, cardPose, tagSide, cardSide, hintClear, onPanel, TAG_DEG, CARD_DEG } from '../xr/hudLayout';
 import { v3, add, sub, scale, len, norm, dot, qrot, qyaw, qarc, qmul, qconj, qlevel, qslerp, qangle, qaxis, QI } from '../xr/vecMath';
 import { angularPick } from '../xr/paneInspect';
-import { layoutCard, hitCard, cardStopsToss, onCardBody, drawTag, drawCard, CARD_W, CARD_H, TAG_W, TAG_M, CARD_M } from '../xr/holo';
-import { setLang, getLang } from '../questI18n';
+import { wrapText, lastParts, layoutCard, hitCard, cardStopsToss, onCardBody, drawTag, drawCard, CARD_W, CARD_H, TAG_W, TAG_M, CARD_M } from '../xr/holo';
+import { setLang } from '../questI18n';
 
 const near = (a, b, eps = 1e-9)=>{
 	expect(Math.abs(a.x - b.x)).toBeLessThan(eps);
@@ -59,18 +59,34 @@ describe('四元数(两种引擎共用的纯数据)', ()=>{
 	});
 });
 
+describe('提示板让开信息卡', ()=>{
+	const head = { x: 0, y: 1.6, z: 0 }, hint = { width: 0.6, height: 0.15, dist: 1.2, drop: 0.3 }, D = Math.PI / 180;
+	const cardAt = (yaw, y = 1.3)=>({ center: { x: -Math.sin(yaw * D) * 1.4, y, z: -Math.cos(yaw * D) * 1.4 }, width: 0.75, height: 0.6 });
+	const gap = (a, yaw)=>Math.abs(a.yaw - yaw * D) / D - (Math.atan(0.375 / Math.hypot(1.4, 0.3)) + Math.atan(0.25)) / D;
+	test('叠着就往近的那边挪到刚好不碰;没叠、卡片在高处、没有卡片都不动', ()=>{
+		[[-20, 1], [15, -1], [-3, 1]].forEach(([yaw, side])=>{ const a = hintClear(head, 0, hint, cardAt(yaw)); expect(a.side).toBe(side); expect(gap(a, yaw)).toBeCloseTo(1.5, 4); });
+		[cardAt(60), cardAt(10, 3), null].forEach((c)=>expect(hintClear(head, 0.02, hint, c)).toEqual({ yaw: 0.02, side: 0 }));
+	});
+	test('让着的时候卡片晃过正中、稍稍抬高:不换边、不弹回去;绕过正后方也算得对', ()=>{
+		let a = hintClear(head, 0, hint, cardAt(-2)); expect(a.side).toBe(1);
+		a = hintClear(head, 0, hint, cardAt(2), a.side); expect(a.side).toBe(1);
+		expect(hintClear(head, 0, hint, cardAt(2, 1.9), 1).side).toBe(1);
+		const b = hintClear(head, 179 * D, hint, cardAt(-170)); expect(b.side).toBe(-1); expect(Math.cos(b.yaw - 179 * D)).toBeGreaterThan(0.5);
+	});
+});
+
 describe('HUD 摆位', ()=>{
-	test('右手系(three):正前方 −Z 的目标,「右」是 +X、「上」是 +Y;准星角大小固定、深度封顶', ()=>{
+	test('右手系(three):正前方 −Z 的目标,「右」是 +X、「上」是 +Y;准星角大小固定、与星一样远', ()=>{
 		const head = v3(0, 1.6, 0);
 		const f = hudFrame(head, v3(0, 1.6, -500));
 		near(f.right, v3(1, 0, 0), 1e-12);
 		near(f.up, v3(0, 1, 0), 1e-12);
-		expect(f.D).toBe(2.2);
+		expect(f.D).toBe(500);
 		const r = reticlePose(f, 3.2);
-		near(r.pos, v3(0, 1.6, -2.2), 1e-12);
+		near(r.pos, v3(0, 1.6, -500), 1e-9);
 		expect(r.size / f.D).toBeCloseTo(2 * Math.tan(1.6 * Math.PI / 180), 12);
 		const near1 = hudFrame(head, v3(0, 1.6, -0.5));
-		expect(near1.D).toBeCloseTo(0.475, 12);   // 近处的星:略近于星
+		expect(near1.D).toBeCloseTo(0.5, 12);
 		expect(reticlePose(near1, 3.2).size / near1.D).toBeCloseTo(r.size / f.D, 12);
 	});
 	test('左手系(Babylon):正前方 +Z 的目标,「右」仍是 +X;名牌在准星右上,卡片在目标右边、离眼不超过 1.45 米', ()=>{
@@ -262,6 +278,20 @@ describe('卡片版面', ()=>{
 		expect(seen.size).toBe(32);
 		expect(hitCard(lay0, NaN, 0.5)).toBe(null);
 	});
+	test('射线偏出一点点照样点得中,认最近的一颗;落在两项正中间也有归属;离得远的不算', ()=>{
+		const lay = layoutCard({ title: 'x', rows: [], list: { title: 't', items: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }] } }), [a, b] = ['a', 'b'].map((k)=>lay.buttons.find((x)=>x.id === `card:item:${k}`));
+		const at = (x, y)=>{ const h = hitCard(lay, x / CARD_W, 1 - y / CARD_H); return h ? h.id : null; }, gap = b.y - a.y - a.h;
+		expect(gap).toBeGreaterThanOrEqual(12); expect(a.h).toBeGreaterThanOrEqual(76);
+		expect([at(a.x + 90, a.y + a.h + 2), at(a.x + 90, b.y - 2), at(a.x - 8, a.y + 9), at(a.x - 30, a.y + 9)]).toEqual(['card:item:a', 'card:item:b', 'card:item:a', null]);
+	});
+	test('名牌底下那句与卡片脚注:两种语言、手与手柄,一行都放得下,不带省略号', ()=>{
+		['zh', 'en'].forEach((lang)=>{ setLang(lang); [true, false].forEach((hands)=>{
+			const ins = createInspector({ pick: ()=>null, label: (t)=>({ title: t.key }), detail: ()=>({ title: 'x', rows: [] }), position: ()=>({ x: 0, y: 0, z: -1 }), hands: ()=>hands });
+			ins.aim({ key: 'b:Sun' }); ins.show({ key: 'b:Sun' });
+			expect(wrapText(ins.tag.hint, 36, TAG_W - 148, 1)).toEqual([ins.tag.hint]); expect(wrapText(ins.card.footer, 26, CARD_W - 88, 1)).toEqual([ins.card.footer]);
+		}); });
+		setLang('en');
+	});
 	test('每条的日期时刻单独一行、不截断;没指定页就翻到正在播的那条', ()=>{
 		const items = longList(32, 27);
 		const lay = layoutCard({ title: 't', rows: [], list: { title: 'l', items } });
@@ -284,26 +314,6 @@ describe('卡片版面', ()=>{
 	});
 });
 
-describe('天文馆星名双语', ()=>{
-	// 天文馆常量表在模块加载时就要 BABYLON(真机上它先于天文馆加载):给一份「什么都能 new」的替身
-	const Any = function Any(){};
-	const had = global.BABYLON;
-	global.BABYLON = had || new Proxy({}, { get: ()=>Any });
-	const { planetariumName } = require('../xr/planetariumInspect');
-	if(!had){ delete global.BABYLON; }
-	afterAll(()=>setLang('en'));
-	test('英文界面不出汉字;中文界面用桌面版中文名', ()=>{
-		setLang('en');
-		expect(getLang()).toBe('en');
-		const mars = { id: 'Mars', kind: 'planet' };
-		expect(planetariumName(mars)).not.toMatch(/[㐀-鿿]/);
-		expect(planetariumName({ kind: 'catalogStar', properName: 'Sirius', name: '天狼星' })).toBe('Sirius');
-		expect(planetariumName({ kind: 'catalogStar', id: 'bsc5-424', name: 'HR 424', displayName: '勾陈一 Polaris' })).toBe('Polaris');
-		setLang('zh');
-		expect(planetariumName({ kind: 'catalogStar', properName: 'Sirius', name: '天狼星', displayName: '天狼星' })).toMatch(/[㐀-鿿]/);
-	});
-});
-
 test('拿着星往外抛:射线扫过「放回天上」照样算抛,指在卡片别的按钮上才当作要去点它', ()=>{
 	const card = { title: 'x', rows: [['a', 'b']], lockable: true, held: true, actions: { lock: 'L', ret: 'R' }, footer: '' };
 	const lay = layoutCard(card);
@@ -313,35 +323,8 @@ test('拿着星往外抛:射线扫过「放回天上」照样算抛,指在卡片
 	expect(cardStopsToss(lay, 0.5, 0.01)).toBe(false);
 });
 
-test('开着一颗星的信息卡、指向另一颗:名牌写上两者相距几度;指着它自己 / 没开卡片时不写', ()=>{
-	const { apart, planetariumInspect } = require('../xr/planetariumInspect');
-	const { createInspector } = require('../xr/inspector');
-	expect(apart({ x: 100, y: 0, z: 0 }, { x: 0, y: 3, z: 0 })).toBeCloseTo(90, 9);
-	expect(apart({ x: 1, y: 0, z: 0 }, { x: Math.cos(0.001), y: Math.sin(0.001), z: 0 })).toBeCloseTo(0.001 * 180 / Math.PI, 9);
-	expect(apart({ x: 1, y: 0, z: 0 }, null)).toBeNull();
-	const at = { a: { x: 800, y: 0, z: 0 }, b: { x: 0, y: 400, z: 400 } };
-	const adapter = { ...planetariumInspect({ renderer: {} }), position: (t)=>at[t.key], detail: ()=>({ title: 'x', rows: [] }), select: null, hover: null };
-	const ins = createInspector(adapter);
-	const moon = { key: 'a', item: { id: 'Moon', layer: 'body' } };
-	const star = { key: 'b', item: { kind: 'catalogStar', properName: 'Sirius', name: 'Sirius', mag: -1.46 } };
-	setLang('en');
-	ins.aim(star);
-	expect(ins.tag.kicker).toBe('mag -1.5');
-	ins.aim(moon);
-	ins.show(moon);
-	expect(ins.selected.key).toBe('a');
-	ins.aim(star);
-	expect(ins.tag.kicker).toBe('mag -1.5 · 90.0° from Moon');
-	ins.aim(moon);
-	expect(ins.tag.kicker).toBe('');
-	setLang('zh');
-	ins.aim(star);
-	expect(ins.tag.kicker).toBe('星等 -1.5 · 距月亮 90.0°');
-});
-
 test('英文的宿名 = 拼音 + 译名,二十八个都有、互不相同;星表里的内部写法换成通行写法', ()=>{
 	const { mansionName, starCode, englishName } = require('../questI18n');
-	const { planetariumName } = require('../xr/planetariumInspect');
 	const all = [...'角亢氐房心尾箕斗牛女虚危室壁奎娄胃昴毕觜参井鬼柳星张翼轸'].map((c)=>`${c}宿`);
 	setLang('zh');
 	expect(all.map(mansionName)).toEqual(all);
@@ -354,12 +337,11 @@ test('英文的宿名 = 拼音 + 译名,二十八个都有、互不相同;星表
 	expect([',kaVir', ',41Ari', ',omiCet', ',omeCap', ',th-1Eri', ',xi-2Cet', ',M44', ',NGC869', 'bsc5-424', 'Sirius', '', null].map(starCode))
 		.toEqual(['κ Vir', '41 Ari', 'ο Cet', 'ω Cap', 'θ¹ Eri', 'ξ² Cet', 'M 44', 'NGC 869', 'HR 424', 'Sirius', '', '']);
 	expect(englishName(',41Ari', '胃宿一')).toBe('41 Ari');
-	expect(planetariumName({ id: '亢', layer: 'su28', name: ',kaVir', displayName: '亢宿' })).toBe('Kang · Neck');
 	setLang('zh');
 });
 
 describe('信息卡放哪边 / 英文详情不出半中半英', ()=>{
-	test('调整面板开着:会叠上的卡片抬到面板上沿以上、远近不变;左右错得开的、本来就高的不动', ()=>{
+	test('菜单开着:会叠上的卡片抬到面板上沿以上、远近不变;左右错得开的、本来就高的不动', ()=>{
 		const head = v3(0, 1.6, 0);
 		const alt = (p)=>Math.atan2(p.y - head.y, Math.hypot(p.x, p.z)) * 180 / Math.PI;
 		const dist = (p)=>Math.hypot(p.x, p.y - head.y, p.z);
@@ -374,6 +356,8 @@ describe('信息卡放哪边 / 英文详情不出半中半英', ()=>{
 		expect(low.to.y - plain.to.y).toBeCloseTo(low.pos.y - plain.pos.y, 9);
 		expect(cardPose(at(8, 2), CARD_M, 0.6, { over }).pos).toEqual(cardPose(at(8, 2), CARD_M, 0.6).pos);
 		expect(cardPose(at(60), CARD_M, 0.6, { over }).pos).toEqual(cardPose(at(60), CARD_M, 0.6).pos);
+		// 手正指着的卡片平时不动,可压着面板时得让:让开以后就不再算压着(不然它每帧都重摆,手底下的按钮跟着跑)
+		expect([plain, low, cardPose(at(8, 2), CARD_M, 0.6), cardPose(at(60), CARD_M, 0.6)].map((p)=>onPanel(head, p.pos, p.w, p.h, over))).toEqual([true, false, false, false]);
 	});
 	test('side −1:卡片在目标左边,引线终点在卡片右缘', ()=>{
 		const f = hudFrame(v3(0, 1.6, 0), v3(0, 1.6, -100));
@@ -389,39 +373,14 @@ describe('信息卡放哪边 / 英文详情不出半中半英', ()=>{
 		setLang('en');
 		expect(trTerm('二十八宿图层星点，随当前时间与观测地投影到真实可见天空。')).toBe('A lunar mansion star, projected onto the real visible sky for the current time and place.');
 		expect(trTerm('火星的位置来自瑞士星历，并结合当前经纬度换算为地平坐标。')).toMatch(/^Mars: position from the Swiss Ephemeris/);
-		expect(trRows([['具体名称', '氐宿一'], ['说明', '一句没有对照的中文'], ['星等', '2.7']])).toEqual([['Name', '氐宿一'], ['Magnitude', '2.7']]);
+		expect(trRows([['具体名称', '氐宿一'], ['说明', '一句没有对照的中文'], ['星等', '2.7']])).toEqual([['Name', 'Zubenelgenubi'], ['Magnitude', '2.7']]);
+		expect(trRows([['具体名称', '没有译名的一颗'], ['说明', '一句没有对照的中文']])).toEqual([['Name', '没有译名的一颗']]);
 		expect(trTerm('尾火虎')).toBe('Wei Fire Tiger');
 		expect(trTerm('角木蛟')).toBe('Jiao Wood Jiao-dragon');
 		expect(trTerm('轸水蚓')).toBe('Zhen Water Earthworm');
 		setLang('zh');
 		expect(trRows([['说明', '一句没有对照的中文']])).toEqual([['说明', '一句没有对照的中文']]);
 		setLang('en');
-	});
-});
-
-describe('天文馆外视角拾取:朝着人的那半球优先', ()=>{
-	const Any = function Any(){};
-	const had = global.BABYLON;
-	let planetariumInspect;
-	beforeAll(()=>{
-		global.BABYLON = had || new Proxy({}, { get: ()=>Any });
-		planetariumInspect = require('../xr/planetariumInspect').planetariumInspect;
-	});
-	afterAll(()=>{ if(!had){ delete global.BABYLON; } });
-	const mesh = (id, p)=>({ metadata: { body: { id } }, getAbsolutePosition: ()=>p, isEnabled: ()=>true });
-	// 人在球外 +Z 2000 处朝 −Z 看;前面那颗(+Z 半球)与背面那颗(−Z 半球)在视线上几乎重合,背面那颗还略更正
-	const inst = (viewMode)=>({ renderer: { viewMode, layers: { stars: false }, bodyMeshes: { a: mesh('Front', { x: 30, y: 0, z: 800 }), b: mesh('Back', { x: 0, y: 0, z: -800 }) } } });
-	const ray = { origin: { x: 0, y: 0, z: 2000 }, direction: { x: 0, y: 0, z: -1 } };
-	test('外视角:选前面那颗;前面没有才选背面', ()=>{
-		expect(planetariumInspect(inst('orbit')).pick(ray).item.id).toBe('Front');
-		const onlyBack = inst('orbit');
-		delete onlyBack.renderer.bodyMeshes.a;
-		expect(planetariumInspect(onlyBack).pick(ray).item.id).toBe('Back');
-	});
-	test('地面视角照旧按夹角(不分前后)', ()=>{
-		const g = inst('ground');
-		g.renderer.layers.ground = false;
-		expect(planetariumInspect(g).pick(ray).item.id).toBe('Back');
 	});
 });
 
@@ -434,26 +393,6 @@ describe('术语细节:斜杠两侧空格 / 天顶两义', ()=>{
 		expect(trTerm('升/中天/落(估算)')).toBe('Rise / transit / set (est.)');
 		expect(trTerm('天顶')).toBe('MC');
 		expect(sceneEnglish('天顶')).toBe('Zenith');
-	});
-});
-
-describe('主限法点名 / 方向列表:英文按点位 id 拼(不翻平面版的中文短名)', ()=>{
-	const { pdPointEnglish, pdDirectionEnglish } = require('../xr/paneInspect');
-	test('各类点位 id', ()=>{
-		expect(pdPointEnglish('N_Neptune_0')).toBe('Neptune');
-		expect(pdPointEnglish('N_Mars_120')).toBe('Mars 120°');
-		expect(pdPointEnglish('D_Uranus_60')).toBe('Uranus 60° dexter');
-		expect(pdPointEnglish('S_Pluto_60')).toBe('Pluto 60° sinister');
-		expect(pdPointEnglish('A_Venus')).toBe('Venus antiscion');
-		expect(pdPointEnglish('N_Pars Fortuna_0')).toBe('Part of Fortune');
-		expect(pdPointEnglish('T_Mars_Aries')).toBe('Mars term of Aries');
-		expect(pdPointEnglish('MP_Sun_90')).toBe('Sun mundane parallel · ASC');
-		expect(pdPointEnglish('HC_Cusp10')).toBe('Cusp 10');
-		[pdPointEnglish('N_Moon_0'), pdPointEnglish('Asc')].forEach((x)=>expect(x).not.toMatch(/[㐀-鿿_]/));
-	});
-	test('方向摘要:顺逆 + 度分 + 迫星 → 应星', ()=>{
-		expect(pdDirectionEnglish({ converse: true, arc: -0.7833, prom: 'D_Uranus_60', sig: 'N_Neptune_0' })).toBe('Converse 0°47′ Uranus 60° dexter → Neptune');
-		expect(pdDirectionEnglish({ converse: false, arc: 5.9999, prom: 'N_Sun_0', sig: 'Asc' })).toBe('Direct 6°00′ Sun → Ascendant');
 	});
 });
 
@@ -486,6 +425,15 @@ describe('名牌 / 信息卡在头显里看得清', ()=>{
 		drawCard(c.g, card, layoutCard(card), null, null);
 		expect(c.sizes.length).toBeGreaterThan(3);
 		expect(degOf(Math.min(...c.sizes), CARD_W, CARD_DEG)).toBeGreaterThan(0.55);
+	});
+	test('抬头的类别写不下就省掉前半截,副名折第二行、底下的行跟着往下让:哪样都不截成半句', ()=>{
+		expect(lastParts('Armillary sphere · The nearest star', 28, 480)).toBe('The nearest star');
+		expect(lastParts('Armillary sphere · Star', 28, 480)).toBe('Armillary sphere · Star');
+		const card = (subtitle)=>({ title: 'Sun', subtitle, kicker: 'x', rows: [['Altitude', '10°']], actions: { lock: 'Lock to center' } });
+		const one = layoutCard(card('Circles the zodiac in about 27 days.')), two = layoutCard(card('Above the horizon makes a day chart; below, a night chart.'));
+		expect([one.sub.length, two.sub.length]).toEqual([1, 2]);
+		expect(two.sub.join(' ')).toBe('Above the horizon makes a day chart; below, a night chart.');
+		expect(two.rows[0].y - one.rows[0].y).toBe(42);
 	});
 	test('名牌 / 卡片在任何深度都保持这个角宽', ()=>{
 		[0.5, 2.2].forEach((D)=>{
@@ -542,37 +490,25 @@ test('信息卡:标签放不下折两行,不截断;行高跟着加', ()=>{
 	expect(lay.rows[1].y).toBe(lay.rows[0].y + lay.rows[0].h);
 });
 
-test('播放中看天体详情:按画面上这一帧的时刻算(页面状态里的时刻一秒才写一次),页面状态不动', ()=>{
-	// eslint-disable-next-line global-require
-	const { planetariumInspect } = require('../xr/planetariumInspect');
-	const seen = [];
-	const inst = {
-		state: { time: 'old', data: {} }, playbackLastFrameTime: 'now', renderer: {},
-		selectionDetail(item){ seen.push(this.state.time); return { item, title: 'Moon', rows: [] }; },
-	};
-	const ins = planetariumInspect(inst);
-	ins.detail({ item: { id: 'Moon', name: 'Moon' } });
-	expect(inst.state.time).toBe('old');
-	inst.playbackLastFrameTime = null;
-	ins.detail({ item: { id: 'Moon', name: 'Moon' } });
-	expect(seen).toEqual(['now', 'old']);
-});
-
-// 信息卡的行标签取自主仓三个组件:那边改了叫法,英文界面就会漏出中文 —— 直接读它们的源码,逐个换成英文看还有没有汉字
-test('信息卡每一行的标签都有英文(天文馆详情 / 天区读数、3D 星盘、主限天球)', ()=>{
+// 行标签取自主仓的组件(天文馆的卡片见 skyInspect.test.js):那边改了叫法,英文界面就会漏出中文 —— 直接读它们的源码,逐个换成英文看还有没有汉字
+test('信息卡每一行的标签都有英文(3D 星盘、天球、主限天球)', ()=>{
 	const fs = require('fs');   // eslint-disable-line global-require
 	const path = require('path');   // eslint-disable-line global-require
 	const i18n = require('../questI18n');   // eslint-disable-line global-require
 	const root = path.resolve(__dirname, '../../components');
-	const sources = ['planetarium/babylon/itemText.js', 'planetarium/babylon/viewControls.js', 'astro3d/astro3dMain/interaction.js', 'astro3d/pdSphere/setupView.js', 'astro3d/AstroPDSphere.js'];
+	const sources = ['astro3d/skyball/detail.js', 'astro3d/astro3dMain/interaction.js', 'astro3d/pdSphere/selection.js', 'astro3d/pdSphere/setupView.js', 'astro3d/AstroPDSphere.js'];
 	const labels = new Set();
 	sources.forEach((f)=>{
 		const src = fs.readFileSync(path.join(root, f), 'utf8').replace(/\/\/.*$/gm, '');
 		(src.match(/\[\s*'[^'\n]*[一-鿿][^'\n]*'\s*,\s*[^'\s]/g) || []).forEach((m)=>labels.add(m.match(/'([^']*)'/)[1]));
 	});
-	expect(labels.size).toBeGreaterThan(25);
+	expect(labels.size).toBeGreaterThanOrEqual(5);      // 其余的行标签由各自的说明文件给,见 uiEnglish / questCanvasLang 的测试
 	i18n.setLang('en');
 	const left = [...labels].filter((t)=>/[㐀-鿿]/.test(i18n.trRows([[t, 'x']])[0][0]));
 	i18n.setLang('zh');
 	expect(left).toEqual([]);
+});
+test('量角时名牌说的是「记下这一点」,不是「详情」', ()=>{
+	const at = (marks)=>{ const ins = createInspector({ hands: ()=>true, label: ()=>({ title: 'x', marks }) }); ins.aim({ key: 'a' }); return ins.tag.hint; };
+	expect(at(true)).toMatch(/记下这一点|mark this point/); expect(at(false)).toMatch(/详情|details/);
 });

@@ -10,10 +10,11 @@ jest.mock('../engine/engineClient', ()=>({
 		getState: ()=>({ ready: true, stage: 'ready', timings: {} }),
 		subscribe: ()=>()=>{},
 		start: ()=>{},
+		release: ()=>{},
 	}),
 }));
 jest.mock('../../services/astro', ()=>({
-	fetchChart: ()=>Promise.resolve({ Result: { params: {}, objects: [] } }),
+	fetchChart: ()=>{ global.mockAsked = (global.mockAsked || 0) + 1; return global.mockChartFails ? Promise.reject(new Error('算不动')) : Promise.resolve({ Result: { params: {}, objects: [] } }); },
 }));
 jest.mock('../xr/xrSupport', ()=>({ immersiveSupported: ()=>Promise.resolve(true) }));
 jest.mock('../questXrBridge', ()=>({ ...jest.requireActual('../questXrBridge'), launchedAsApp: ()=>true }));
@@ -38,18 +39,21 @@ function mockFakePane(key){
 			enterXR: (opts)=>{
 				mockPanes[key].entered.push(opts);
 				const xr = opts.xr || navigator.xr;
-				return xr.requestSession('immersive-vr', {}).then((s)=>{
+				return Promise.resolve(mockPanes[key].gate).then(()=>xr.requestSession('immersive-vr', {})).then((s)=>{
 					mockPanes[key].sessions.push(s);
 					// 引擎搭场景时出错:自己先结束会话,再把错误交给应用
 					if(mockPanes[key].setupFails === 'late' && opts.panel){ opts.panel.bindExit(()=>s.end()); }   // 真引擎先建面板(登记退出)、后起来
 					if(mockPanes[key].setupFails){ return Promise.resolve(s.end()).then(()=>{ throw new Error('搭不起来'); }); }
-					return undefined;
+					if(mockPanes[key].real){ return mockPanes[key].real(opts, s); }
+					// 同真引擎:进去了说一声,这个 promise 到会话结束(交还)才兑现
+					if(opts.onStarted){ opts.onStarted(); }
+					return new Promise((res)=>{ s.addEventListener('end', ()=>res()); });
 				});
 			},
 		}), []);
 		return <div className={`fake-${key}`} />;
 	});
-	return { __esModule: true, default: C };
+	return { __esModule: true, default: C, preload: ()=>Promise.resolve() };
 }
 jest.mock('../panes/PlanetariumPane', ()=>mockFakePane('planetarium'));
 jest.mock('../panes/Chart3DPane', ()=>mockFakePane('chart3d'));
@@ -103,7 +107,8 @@ async function startIn(module, xr){
 	Object.defineProperty(navigator, 'xr', { value: xr, configurable: true });
 	mockPanes[module].ready = true;
 	await act(async ()=>{ ReactDOM.render(<QuestApp />, host); await tick(); });
-	await act(async ()=>{ await new Promise((r)=>setTimeout(r, 350)); await tick(); });
+	// 头一次要先在城市库里认出头显在哪座城市(分段查,机器忙时要一会儿)
+	for(let i = 0; i < 20 && !mockPanes[module].entered.length; i += 1){ await act(async ()=>{ await new Promise((r)=>setTimeout(r, 350)); await tick(); }); }
 	expect(mockPanes[module].entered).toHaveLength(1);
 	return mockPanes[module].entered[0];
 }
@@ -370,4 +375,65 @@ describe('人在头显里、这一页坏了', ()=>{
 		await act(async ()=>{ await s.end(); await tick(); });
 		expect(s.ended).toBe(1);
 	});
+
+	// 照 threeXR:退出先暗下去再 session.end();会话的 end 事件到了才 onEnd。quit = 系统键退出
+	const realEngine = (fade)=>(opts, s)=>new Promise((res)=>{
+		s.addEventListener('end', ()=>{ opts.onEnd(); res(); });
+		opts.panel.bindExit((o)=>(o && o.fade ? new Promise((r)=>{ setTimeout(()=>r(s.end()), fade); }) : s.end()));
+		if(opts.onStarted){ opts.onStarted(); }
+	});
+	const onceEnded = (id)=>{ const s = fakeSession(id), end = s.end; let done = false; s.end = ()=>{ if(done){ return Promise.resolve(); } done = true; return end(); }; s.quit = ()=>{ done = true; s.fire('end'); }; return s; };
+	const twoSessions = ()=>{ const s = onceEnded('s1'); return { s, xr: { requestSession: jest.fn().mockResolvedValueOnce(s).mockResolvedValueOnce(onceEnded('s2')), isSessionSupported: ()=>Promise.resolve(true) } }; };
+
+	test('命盘没算出来时点 3D 星盘:再算一遍;还不行就回天文馆,在那边说清楚;算得出来就进得去', async ()=>{
+		global.mockChartFails = true;
+		try{
+			const { xr } = twoSessions(); ['planetarium', 'chart3d'].forEach((k)=>{ mockPanes[k].real = realEngine(10); });
+			const opts = await startIn('planetarium', xr); mockPanes.chart3d.ready = true; expect(opts.notice).toBe('');
+			const before = global.mockAsked; await act(async ()=>{ opts.panel.act('module:chart3d'); await tick(); }); await wait(1200);
+			expect(global.mockAsked).toBeGreaterThan(before); expect(mockPanes.chart3d.entered).toHaveLength(0); expect(mockPanes.planetarium.entered).toHaveLength(2); expect(mockPanes.planetarium.entered[1].notice).toMatch(/没能算出来.*算不动/);
+			global.mockChartFails = false; await act(async ()=>{ mockPanes.planetarium.entered[1].panel.act('module:chart3d'); await tick(); }); await wait(1200);
+			expect(mockPanes.chart3d.entered).toHaveLength(1); expect(mockPanes.chart3d.entered[0].notice).toBe(''); expect(xr.requestSession).toHaveBeenCalledTimes(1);
+		}finally{ global.mockChartFails = false; }
+	});
+
+	test('点了换模块、旧模块还在暗下去时人用系统键退出:就是退出,不接着进下一个模块', async ()=>{
+		const { s, xr } = twoSessions(); ['planetarium', 'chart3d'].forEach((k)=>{ mockPanes[k].real = realEngine(350); });
+		const opts = await startIn('chart3d', xr); mockPanes.planetarium.ready = true;
+		await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
+		await wait(100); await act(async ()=>{ s.quit(); await tick(); }); await wait(1000);
+		expect(xr.requestSession).toHaveBeenCalledTimes(1); expect(mockPanes.planetarium.entered).toHaveLength(0);
+	});
+
+	test('新模块还在取脚本时人退出了:不再申请第二个会话,也不弹入口', async ()=>{
+		const { s, xr } = twoSessions(); ['planetarium', 'chart3d'].forEach((k)=>{ mockPanes[k].real = realEngine(10); });
+		const opts = await startIn('chart3d', xr); let open;
+		mockPanes.planetarium.gate = new Promise((r)=>{ open = r; }); mockPanes.planetarium.ready = true;
+		await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); });
+		await wait(700); expect(mockPanes.planetarium.entered).toHaveLength(1);
+		await act(async ()=>{ s.quit(); await tick(); }); await act(async ()=>{ open(); await tick(); }); await wait(600);
+		expect(xr.requestSession).toHaveBeenCalledTimes(1); expect(mockPanes.planetarium.sessions).toHaveLength(0); expect(host.textContent).not.toContain('在天球里');
+	});
+
+	test('自动进来的那一回,点「退出」直接结束会话:不先换成加载画面,也不记成画不下去', async ()=>{
+		const s = onceEnded('boot'), order = [], end = s.end, painter = { ready: Promise.resolve(), release: jest.fn(), stop: jest.fn() }; s.end = ()=>{ order.push('end'); return end(); };
+		window.HorosaXrBoot = { state: 'live', promise: Promise.resolve(s), session: s, painter, setStatus: jest.fn(), createPainter: jest.fn(()=>{ order.push('picture'); return painter; }) };
+		try{
+			let exit = null; mockPanes.chart3d.real = (opts, got)=>new Promise((res)=>{ exit = ()=>got.end(); got.addEventListener('end', ()=>{ opts.onEnd(); res(); }); opts.panel.bindExit(exit); opts.onStarted(); });
+			await startIn('chart3d', { requestSession: jest.fn(), isSessionSupported: ()=>Promise.resolve(true) });
+			await act(async ()=>{ exit(); await tick(); }); await wait(300);
+			expect(order).toEqual(['end']); expect(window.HorosaXrBoot.broke).toBeFalsy();
+		}finally{ delete window.HorosaXrBoot; }
+	});
+});
+
+// 这一条放最后:清过以后这一页就不再往里存了
+test('清除资料以后、退出以前又点了换模块:会话照样结束,不把人留在加载画面里;页面上只剩一句话', async ()=>{
+	const s1 = fakeSession('s1'), xr = { requestSession: jest.fn().mockResolvedValueOnce(s1), isSessionSupported: ()=>Promise.resolve(true) }, opts = await startIn('chart3d', xr); bindEngineExit(opts, s1);
+	const put = Storage.prototype.setItem;
+	try{
+		expect(require('../eraseAll').eraseAll(window)).toBe(true); await act(async ()=>{ opts.panel.act('module:planetarium'); await tick(); }); mockPanes.planetarium.ready = true;
+		await act(async ()=>{ await new Promise((r)=>setTimeout(r, 600)); await tick(); });
+		expect(s1.ended).toBe(1); expect(mockPanes.planetarium.entered).toHaveLength(0); expect(host.textContent).toMatch(/资料已清掉/); expect(host.querySelector('.quest-bar')).toBeNull();
+	}finally{ Storage.prototype.setItem = put; }
 });

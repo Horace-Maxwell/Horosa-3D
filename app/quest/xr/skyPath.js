@@ -1,21 +1,24 @@
 // 一颗行星走过的路:它前后各半年左右(水星、金星短些)在群星间怎么走 —— 顺行一段淡蓝、逆行一段玫红,
 // 每月一号点一个点写上月份,转向处写上日期。坐标由本机引擎给(engine/py/sky_events.py 的 sky_path,J2000)。
-// 线、点、名牌都登记给天文馆的渲染器,和星官连线走同一条路:重投影、随天转、落到地平下藏起来、沉浸里加粗与合批都不用另管。
-// 时刻挪出这段路的中间一半就以新时刻为中心重画;换盘、换地方时天文馆会清掉所有图层,下一帧补画。
+// 存 J2000 方向:天怎么转、播放多快都不用重传,折射与天空同一段着色器;有一点微光顺着行星走的方向流过去。
+// 时刻挪出这段路的中间一半就以新时刻为中心重画。名字交给天空的名牌(sky.tags),与别的名字一起错开。
 import { matchLocalComputeRoute } from '../../utils/localCompute';
+import { angleBetween, fromSpherical } from '../../components/planetarium/sky/vec';
 import { L } from '../questI18n';
-import { openLayer, eraseLayer, layerGone } from './skyLayer';
+import { KIND, createMarks, createStrands, createTags } from './skyMarks';
 
 export const PATH_BODIES = ['Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto'];
-export const PATH_GROUP = 'quest-path-layer';
-const COLORS = [[0.7, 0.87, 1], [1, 0.42, 0.62]];   // 顺行、逆行
-const DOT = 5;             // 月初的点的直径(场景单位;半径 820 处约 0.35°)
-const BEHIND = 8;          // 比星体远一点点:从星体后面穿过去
+export const PATH_TAGS = 'path';
+const COLORS = [[0.66, 0.85, 1], [1, 0.42, 0.62]];   // 顺行、逆行
+const INK = [[217, 235, 255], [255, 196, 214]];      // 名牌的字色
+const ORDER = { line: -899, dot: -885 };             // 比星体先画:从星体后面穿过去
+const FLOW = { speed: 0.10, gap: 0.62 };             // 微光每秒走几弧度、隔几弧度一个
 // 名牌写在路的北边或南边这么多度(先近后远地试);两块名牌的中心至少离开两者半宽之和 —— 逆行的圈里才几度宽,
 // 不错开就是一团字。转向的日期一定写(写远了拉一根细线),月份写不下就只留那个点
 const OFFSETS = { month: [1.6, -1.6, 2.9, -2.9], turn: [2.4, -2.4, 4, -4, 6, -6, 8, -8] };
 const HALF = { month: 1.7, turn: 4.2 };
 const SELF = 1.3;          // 行星自己连同名字占的半宽
+const RACING = 25;             // 天 / 秒
 const LEADER_FROM = 3;     // 写得比这还远就拉线
 const MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -71,82 +74,66 @@ export function placeNames(marks, keep = []){
 	return out;
 }
 
-//   inst = 天文馆组件;sky = planetariumSky(inst);zone() = 写日期用的时区
-export function createSkyPath(B, inst, sky, { zone, ask = askPath, onChange = ()=>{} } = {}){
-	const R = ()=>(inst && !inst._isUnmounted ? inst.renderer : null);
-	const first = R();
-	const scene = first && first.scene;
+//   sky = 天空(合同 B);zone() = 写日期用的时区;每帧由宿主叫一次 tick(秒)
+export function createSkyPath(sky, { zone = ()=>'+00:00', ask = askPath, onChange = ()=>{} } = {}){
 	let body = null;       // 要看哪一颗
 	let data = null;       // 引擎给的
-	let drawn = null;      // { r, group, mats }
+	let art = null;        // { lines, dots }:第一次画时才建
+	let drawn = false;
 	let token = 0;
 	let busy = false;
 	let failed = false;
+	let clock = 0;
+	const names = createTags(sky, PATH_TAGS);
+	let written = 0;
 
-	const erase = ()=>{ eraseLayer(drawn); drawn = null; };
-	const draw = (r, f)=>{
-		erase();
-		drawn = openLayer(r, PATH_GROUP);
-		const { group, mats } = drawn;
-		mats.push(...[COLORS[0], COLORS[1], COLORS[0]].map((c, i)=>{
-			const m = new B.StandardMaterial(`${PATH_GROUP}-dot-${i}`, r.scene);
-			m.disableLighting = true;
-			m.emissiveColor = new B.Color3(c[0], c[1], c[2]);
-			m.diffuseColor = new B.Color3(0, 0, 0);
-			return m;
-		}));
-		const radius = sky.bodyRadius + BEHIND;
-		const eq = (ra, decl)=>({ ra, decl, epoch: 'J2000' });
-		const at = (src, rad)=>{ const p = sky.project(src, f, rad); return new B.Vector3(p.x, p.y, p.z); };
-		pathRuns(data.rows).forEach((run, i)=>{
-			const src = run.rows.map((row)=>eq(row[1], row[2]));
-			const line = B.MeshBuilder.CreateLines(`quest-path-${i}`, { points: src.map((s)=>at(s, radius)), updatable: true }, r.scene);
-			const c = COLORS[run.retro ? 1 : 0];
-			line.color = new B.Color3(c[0], c[1], c[2]);
-			line.alpha = run.retro ? 0.95 : 0.75;
-			line.parent = group;
-			line.isPickable = false;
-			line.metadata = { questPath: true };
-			r.registerProjectableLine(line, src, radius);
+	const erase = ()=>{
+		if(!drawn){ return; }
+		drawn = false;
+		written = 0;
+		names.clear();
+		art.lines.visible = false;
+		art.dots.visible = false;
+	};
+	const draw = (jd)=>{
+		if(!art){ art = { lines: createStrands(sky, { order: ORDER.line }), dots: createMarks(sky, { order: ORDER.dot }) }; }
+		const { lines, dots } = art;
+		lines.reset();
+		dots.reset();
+		let run = 0;
+		pathRuns(data.rows).forEach((part)=>{
+			const look = { color: COLORS[part.retro ? 1 : 0], alpha: part.retro ? 0.95 : 0.78, width: part.retro ? 2 : 1.6, glow: 6 };
+			part.rows.forEach((row, i)=>{
+				if(!i){ return; }
+				const a = fromSpherical(part.rows[i - 1][1], part.rows[i - 1][2]);
+				const b = fromSpherical(row[1], row[2]);
+				const step = angleBetween(a, b);
+				lines.arc(a, b, { ...look, run: [run, run + step] });
+				run += step;
+			});
 		});
-		const now = data.rows.reduce((a, b)=>(Math.abs(b[0] - f.jd) < Math.abs(a[0] - f.jd) ? b : a));
-		const names = placeNames(data.marks, [{ ra: now[1], decl: now[2], half: SELF }]);
-		const kinds = [null, null, null];   // 月初、转逆行、转顺行各一个母点,其余是它的分身:一次画完
+		const now = data.rows.reduce((a, b)=>(Math.abs(b[0] - jd) < Math.abs(a[0] - jd) ? b : a));
+		const spots = placeNames(data.marks, [{ ra: now[1], decl: now[2], half: SELF }]);
+		const tags = [];
 		data.marks.forEach((mark, i)=>{
-			const k = mark.kind === 'month' ? 0 : (mark.kind === 'retrograde' ? 1 : 2);
-			const src = eq(mark.ra, mark.decl);
-			let dot = null;
-			if(kinds[k]){
-				dot = kinds[k].createInstance(`quest-path-dot-${i}`);
-			}else{
-				dot = B.MeshBuilder.CreateSphere(`quest-path-dot-${i}`, { diameter: k ? DOT * 1.7 : DOT, segments: 8 }, r.scene);
-				dot.material = mats[k];
-				kinds[k] = dot;
-			}
-			dot.position = at(src, radius);
-			dot.parent = group;
-			dot.isPickable = false;
-			if(!dot.isAnInstance){ dot.metadata = { questPath: true }; }
-			r.registerProjectableMesh(dot, src, radius);
-			if(!names[i]){ return; }
-			const spot = eq(names[i].ra, names[i].decl);
-			if(names[i].off > LEADER_FROM){
-				const lead = B.MeshBuilder.CreateLines(`quest-path-lead-${i}`, { points: [at(src, radius), at(spot, radius)], updatable: true }, r.scene);
-				const c = COLORS[k === 1 ? 1 : 0];
-				lead.color = new B.Color3(c[0], c[1], c[2]);
-				lead.alpha = 0.35;
-				lead.parent = group;
-				lead.isPickable = false;
-				lead.metadata = { questPath: true };
-				r.registerProjectableLine(lead, [src, spot], radius);
-			}
-			const name = r.createTextPlane(()=>markText(mark), k ? 30 : 24, k === 1 ? '#ffc4d6' : '#d9ebff', 'rgba(0,0,0,0)');
-			name.position = at(spot, radius);
-			name.parent = group;
-			name.billboardMode = B.Mesh.BILLBOARDMODE_ALL;
-			name.metadata = { labelKind: 'starName', questPath: true };   // 与星名同例:落到地平下就藏
-			r.registerProjectableMesh(name, spot, radius);
+			const turn = mark.kind !== 'month';
+			const tone = mark.kind === 'retrograde' ? 1 : 0;
+			const at = fromSpherical(mark.ra, mark.decl);
+			dots.add(at, turn ? { color: COLORS[tone], size: 9, kind: KIND.station } : { color: COLORS[0], alpha: 0.95, size: 5.5 });
+			const spot = spots[i];
+			if(!spot){ return; }
+			const dir = fromSpherical(spot.ra, spot.decl);
+			if(spot.off > LEADER_FROM){ lines.arc(at, dir, { color: COLORS[tone], alpha: 0.35, width: 1 }); }
+			// 位置已经挑开过,一律照写(keep):天空的名牌再给别的名字让位
+			tags.push({ id: i, dir, text: markText(mark), size: turn ? 14.5 : 13, color: INK[tone], pr: turn ? 2 : 6, keep: turn });
 		});
+		lines.commit();
+		dots.commit();
+		lines.visible = true;
+		dots.visible = true;
+		written = tags.length;
+		names.set(tags);
+		drawn = true;
 	};
 	const load = (jd)=>{
 		const mine = (token += 1);
@@ -165,19 +152,6 @@ export function createSkyPath(B, inst, sky, { zone, ask = askPath, onChange = ()
 		});
 		onChange();
 	};
-	const tick = ()=>{
-		if(!body){ return; }
-		const r = R();
-		const f = r && r.scene === scene ? sky.frame() : null;
-		if(!f){ return; }
-		if(!busy && !failed && (!data || data.body !== body || Math.abs(f.jd - data.jd) > data.half / 2)){
-			load(f.jd);
-		}
-		if(data && data.body === body && layerGone(drawn, r)){
-			draw(r, f);
-		}
-	};
-	const obs = scene && scene.onBeforeRenderObservable ? scene.onBeforeRenderObservable.add(tick) : null;
 	const clear = ()=>{
 		body = null;
 		data = null;
@@ -189,12 +163,12 @@ export function createSkyPath(B, inst, sky, { zone, ask = askPath, onChange = ()
 	return {
 		get body(){ return body; },
 		get failed(){ return failed; },
-		get drawn(){ return !!drawn; },
+		get drawn(){ return drawn; },
 		// 看这一颗;已经在看它 = 收起
 		toggle(id){
 			const same = body === id;
 			clear();
-			if(!same && obs && PATH_BODIES.includes(id)){ body = id; }
+			if(!same && PATH_BODIES.includes(id)){ body = id; }
 			onChange();
 			return body;
 		},
@@ -203,35 +177,47 @@ export function createSkyPath(B, inst, sky, { zone, ask = askPath, onChange = ()
 			const m = data && data.body === body ? data.marks.find((x)=>x.kind !== 'month' && x.jd > jd) : null;
 			return m ? markText(m) : '';
 		},
+		tick(dt = 0){
+			if(!body || !sky.scn){ return; }
+			const jd = sky.scn.jd;
+			// 一个月一秒以上:这段路还没取到人就走过了,停下来再取
+			const racing = data && data.body === body && sky.pace && Math.abs(sky.pace.rate) >= RACING;
+			if(!busy && !failed && !racing && (!data || data.body !== body || Math.abs(jd - data.jd) > data.half / 2)){ load(jd); }
+			if(data && data.body === body && !drawn){ draw(jd); }
+			if(drawn){
+				// 走进星空:行星与天球都收起了,这条路也跟着淡出去
+				const { deep } = sky;
+				const left = deep && deep.active ? (deep.now ? 0 : Math.max(0, 1 - deep.amount * 8)) : 1;
+				art.lines.fade(left);
+				art.dots.fade(left);
+				clock = (clock + dt) % (FLOW.gap / FLOW.speed);
+				art.lines.flow(clock, FLOW.speed, 0.55, FLOW.gap);
+				names.tick(dt);
+			}
+		},
+		// 换了语言、简繁:名牌按新写法重给
+		repaint(){ if(drawn){ draw(sky.scn.jd); } },
 		clear,
-		// 模拟头显核对用:画着的这条路离那颗行星此刻的位置有多远(度;路总要穿过它)
+		// 模拟头显核对用:交给显卡的这条路离那颗行星此刻的位置有多远(度;路总要穿过它)
 		check(){
-			const star = drawn && drawn.r.bodyMeshes ? drawn.r.bodyMeshes[body] : null;
+			const star = drawn && sky.scn.bodies[body];
 			if(!star){ return { body, drawn: false }; }
-			const world = (m, p)=>B.Vector3.TransformCoordinates(p, m.computeWorldMatrix(true)).normalize();
-			const at = star.getAbsolutePosition().clone().normalize();
-			const kids = drawn.group.getChildMeshes();
+			const at = sky.j2000OfSeen(star.seen);
+			const p = art.lines.at('a_a').array;
+			const q = art.lines.at('a_b').array;
 			let gap = 180;
-			let points = 0;
-			kids.filter((m)=>/^quest-path-\d/.test(m.name)).forEach((m)=>{
-				const pos = m.getVerticesData(B.VertexBuffer.PositionKind) || [];
-				let a = null;
-				for(let i = 0; i + 2 < pos.length; i += 3){
-					const b = world(m, new B.Vector3(pos[i], pos[i + 1], pos[i + 2]));
-					points += 1;
-					if(a){
-						const ab = b.subtract(a);
-						const t = Math.max(0, Math.min(1, B.Vector3.Dot(at.subtract(a), ab) / (ab.lengthSquared() || 1)));
-						gap = Math.min(gap, B.Vector3.Distance(at, a.add(ab.scale(t))) * 180 / Math.PI);
-					}
-					a = b;
-				}
-			});
-			return { body, drawn: true, points, gap, marks: data.marks.length, names: kids.filter((m)=>m.labelGlyphHeight).length };
+			for(let i = 0; i < art.lines.count; i += 1){
+				const a = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
+				const ab = [q[i * 3] - a[0], q[i * 3 + 1] - a[1], q[i * 3 + 2] - a[2]];
+				const l = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2] || 1;
+				const t = Math.max(0, Math.min(1, ((at[0] - a[0]) * ab[0] + (at[1] - a[1]) * ab[1] + (at[2] - a[2]) * ab[2]) / l));
+				gap = Math.min(gap, Math.hypot(a[0] + ab[0] * t - at[0], a[1] + ab[1] * t - at[1], a[2] + ab[2] * t - at[2]) * 180 / Math.PI);
+			}
+			return { body, drawn: true, points: art.lines.count, gap, marks: data.marks.length, names: written, shown: names.shown };
 		},
 		dispose(){
 			clear();
-			if(obs){ scene.onBeforeRenderObservable.remove(obs); }
+			if(art){ art.lines.dispose(); art.dots.dispose(); art = null; }
 		},
 	};
 }

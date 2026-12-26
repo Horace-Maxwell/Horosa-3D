@@ -2,6 +2,7 @@
 //   ① 细线加粗 —— 桌面版的线全是 1 像素的 THREE.Line / LineSegments,头显的像素密度下又细又闪、几乎看不见。
 //      沉浸期间给每条线配一条同形的粗线(LineSegments2,按像素定宽),原线挪到相机看不见的图层;退出原样放回。
 //      线是会变的(选中链、播放轨迹逐帧改顶点、换盘整组重建):每隔几帧按顶点版本号对一次账,新线补上、删掉的跟着删。
+//      桌面版本来就按像素定宽的(Line2,如相位线)不必另配,只把太细的加宽。
 //   ② 透明度托底 —— 天球网格之类原本 0.16 的淡线在头显里看不出来,托到 floor 以上。
 //   ③ 名牌放大 —— 小于 minDeg 视角的精灵字放大到 minDeg(最多 maxBoost 倍),原缩放记着、退出放回;
 //      模块自己改了缩放(视角档切换)就以模块的新值为准。
@@ -9,6 +10,7 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial';
+import { fitFatLine } from './three/fatLines';
 
 export const HIDDEN_LAYER = 31;
 
@@ -53,6 +55,25 @@ export function liftOpacity(op, floor){
 	return v <= 0.02 ? v : Math.max(floor, v);
 }
 
+// 桌面版自己的粗线:平时多淡记在 userData.base(没记 = 就是现在这样)。指着一颗星时别的线会压暗 —— 先托平时的,再按同样的比例压
+export function fatOpacity(op, base, floor){
+	const now = Number(op);
+	if(!(now >= 0)){ return 1; }
+	const full = Number(base) > 0 ? Number(base) : now;
+	return full > 0 ? Math.min(1, liftOpacity(full, floor) * now / full) : 0;
+}
+
+// 按像素定宽的粗线每一段两头各带半个圆帽,半透明的折线在接头处叠成一串珠子:帽子收成零长(相邻两段转得很小,看不出缺口)。
+// 返回原来的着色器(退出时放回),没改 = null
+export function noCaps(mat){
+	const was = mat && mat.vertexShader;
+	const next = typeof was === 'string' ? was.replace('offset += - dir;', '').replace('offset += dir;', '') : was;
+	if(next === was){ return null; }
+	mat.vertexShader = next;
+	mat.needsUpdate = true;
+	return was;
+}
+
 function versionOf(line){
 	const g = line.geometry;
 	const pos = g && g.attributes && g.attributes.position;
@@ -63,8 +84,15 @@ function versionOf(line){
 // opts = { widthPx, opacityFloor, minDeg, maxBoost }
 export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg = 0.85, maxBoost = 2.2 } = {}){
 	const fat = new Map();      // 原线 → { mesh, mat, ver, layersMask }
+	const wide = new Map();     // 桌面版自己的粗线材质 → { width, opacity(模块要的), w, o(我们写上去的) }
 	const sprites = new Map();  // 精灵 → { base: {x,y}, applied: {x,y} }
-	const resolution = new THREE.Vector2(2000, 2000);
+	// 清点场景:调用方已经走过一遍的(sceneCare 的 lists)直接用,不再走第二遍
+	const each = (list, fn)=>{
+		if(list){ list.forEach(fn); return true; }
+		if(!root || typeof root.traverse !== 'function'){ return false; }
+		root.traverse(fn);
+		return true;
+	};
 	const ok = typeof LineSegments2 === 'function' && typeof LineMaterial === 'function';
 
 	const makeFat = (line)=>{
@@ -90,7 +118,8 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 			gapSize: src.gapSize || 1,
 			worldUnits: false,
 		});
-		mat.resolution.copy(resolution);
+		mat.resolution.set(2000, 2000);      // 真的数每只眼、每面镜子画之前各填各的(见 fatLines)
+		noCaps(mat);
 		const mesh = new LineSegments2(geo, mat);
 		if(src.isLineDashedMaterial && typeof mesh.computeLineDistances === 'function'){
 			mesh.computeLineDistances();
@@ -98,6 +127,7 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 		mesh.renderOrder = line.renderOrder;
 		mesh.frustumCulled = false;
 		mesh.userData.questFat = true;
+		fitFatLine(mesh);
 		mesh.raycast = ()=>{};   // 粗线只是画法:拾取照旧按模块自己的对象
 		return { mesh, mat, geo };
 	};
@@ -122,13 +152,13 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 	};
 
 	// 对一次账:新线配粗线、顶点变了的重建、已离开场景的收掉;返回新配的条数
-	const syncLines = ()=>{
-		if(!ok || !root || typeof root.traverse !== 'function'){
+	const syncLines = (list)=>{
+		if(!ok){
 			return 0;
 		}
 		let added = 0;
 		const seen = new Set();
-		root.traverse((o)=>{
+		const walked = each(list, (o)=>{
 			if(!o.isLine || o.userData.questFat || o.isLineSegments2 || o.isLine2){
 				return;
 			}
@@ -161,6 +191,7 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 				e.ver = v;
 			}
 		});
+		if(!walked){ return 0; }
 		fat.forEach((e, line)=>{
 			if(!seen.has(line)){
 				detach(line, e);
@@ -169,24 +200,43 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 		return added;
 	};
 
-	// 每眼的像素尺寸(按像素定宽的粗线要知道画布多大)
-	const setResolution = (w, h)=>{
-		if(!(w > 0 && h > 0) || (resolution.x === w && resolution.y === h)){
-			return;
-		}
-		resolution.set(w, h);
-		fat.forEach((e)=>e.mat.resolution.set(w, h));
+	// 桌面版自己的粗线:太细的加宽、太淡的托亮。模块随时会重写线宽与透明度,写过的就以它的新值为准再托一次
+	const syncWide = (list)=>{
+		const seen = new Set();
+		const walked = each(list, (o)=>{
+			const m = (o.isLineSegments2 || o.isLine2) && !(o.userData && o.userData.questFat) ? o.material : null;
+			if(!m || seen.has(m)){
+				return;
+			}
+			seen.add(m);
+			let e = wide.get(m);
+			if(!e){ e = { width: m.linewidth, opacity: m.opacity, w: NaN, o: NaN, vert: noCaps(m) }; wide.set(m, e); }
+			if(m.linewidth !== e.w){ e.width = m.linewidth; }
+			if(m.opacity !== e.o){ e.opacity = m.opacity; }
+			const data = m.userData || {};
+			m.linewidth = Math.max(Number(e.width) || 0, widthPx * (data.xrWidth || 1));
+			m.opacity = fatOpacity(e.opacity, data.base, opacityFloor);
+			e.w = m.linewidth;      // 读回来的:材质里存的可能与写进去的差一点点
+			e.o = m.opacity;
+		});
+		if(walked){ wide.forEach((e, m)=>{ if(!seen.has(m)){ wide.delete(m); } }); }
+		return wide.size;
 	};
 
-	const syncSprites = (eye)=>{
-		if(!root || !eye || typeof root.traverse !== 'function'){
+	const syncSprites = (eye, list)=>{
+		if(!eye){
 			return 0;
 		}
 		let n = 0;
 		const wp = new THREE.Vector3();
 		const ws = new THREE.Vector3();
-		root.traverse((o)=>{
-			if(!o.isSprite || !o.scale || !o.visible){
+		const seen = new Set();
+		const walked = each(list, (o)=>{
+			if(!o.isSprite || !o.scale){
+				return;
+			}
+			seen.add(o);
+			if(!o.visible){
 				return;
 			}
 			let e = sprites.get(o);
@@ -215,7 +265,7 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 			e.applied = { x: nx, y: ny };
 			if(k > 1){ n += 1; }
 		});
-		sprites.forEach((e, o)=>{ if(!o.parent){ sprites.delete(o); } });
+		if(walked){ sprites.forEach((e, o)=>{ if(!seen.has(o)){ sprites.delete(o); } }); }
 		return n;
 	};
 
@@ -228,7 +278,13 @@ export function createLegibility(root, { widthPx = 3, opacityFloor = 0.5, minDeg
 			}
 		});
 		sprites.clear();
+		wide.forEach((e, m)=>{
+			if(m.linewidth === e.w){ m.linewidth = e.width; }
+			if(m.opacity === e.o){ m.opacity = e.opacity; }
+			if(e.vert){ m.vertexShader = e.vert; m.needsUpdate = true; }
+		});
+		wide.clear();
 	};
 
-	return { syncLines, syncSprites, setResolution, restore, get count(){ return fat.size; } };
+	return { syncLines, syncWide, syncSprites, restore, get count(){ return fat.size; } };
 }

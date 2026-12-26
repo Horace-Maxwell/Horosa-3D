@@ -1,44 +1,61 @@
-// 天文馆的第一片天空:提前发的请求与天文馆自己发的逐键相同(答案才对得上);放进它的缓存后它直接用,星表不另抄
-class Color3{ constructor(r, g, b){ Object.assign(this, { r, g, b }); } }
-window.BABYLON = { Color3, Color4: Color3, Vector3: class { constructor(x, y, z){ Object.assign(this, { x, y, z }); } } };
-const scene = require('../../components/planetarium/babylon/sceneParams');
-const { skyRequest, askSky } = require('../panes/skyFirst');
-const { profileToFields, patchFields } = require('../questProfile');
+// 天文馆露面之前先备好:页面、星表缺一不可(取不到就整个重来),星历取不到不挡路;要的就是这一盘那几天。
+import { registerLocalComputeRoute } from '../../utils/localCompute';
+import { profileToFields } from '../questProfile';
+import { ephemerisOf, skyFiles } from './helpers/skyPage';
 
-const place = { name: '北京', region: '中国', lat: '39n54', lon: '116e24', gpsLat: 39.9042, gpsLon: 116.4074 };
-const profiles = [
-	{ id: 'a', name: '甲', date: '1990-01-01', time: '12:00:00', zone: '+08:00', place },
-	{ id: 'b', name: '', date: '2026-02-28', time: '23:59:59', zone: '-05:30', place: { ...place, name: '', lat: '33s52', lon: '151w12', gpsLat: -33.87, gpsLon: -151.2 } },
-	{ id: 'c', name: 'Q', date: '1200-03-01', time: '00:00:00', zone: '+00:00', place },
-];
+let mockPage = ()=>Promise.resolve({ default: ()=>null });
+jest.mock('../../components/planetarium/sky/warm', ()=>({ loadPage: ()=>mockPage(), loadedPage: ()=>null }));
 
-test.each(profiles)('$date $time:与天文馆的整场请求逐键相同', (p)=>{
-	const fields = profileToFields(p);
-	const theirs = scene.buildRequestParams(fields, scene.buildObservationTime(fields), { includeRiseSet: 1, starLimit: 9000 });
-	expect(skyRequest(fields)).toEqual(theirs);
+const { preload } = require('../panes/skyFirst');
+const { sharedCatalog } = require('../../components/planetarium/sky/catalog');
+
+const place = { name: '北京', lat: '39n54', lon: '116e24', gpsLat: 39.9042, gpsLon: 116.4074 };
+const fieldsOf = (date)=>profileToFields({ id: 'a', name: '甲', date, time: '12:00:00', zone: '+08:00', place });
+const deferred = ()=>{ let go; const p = new Promise((r)=>{ go = r; }); return { p, go }; };
+let asked, off, answer;
+beforeEach(()=>{
+	asked = [];
+	answer = async (b)=>ephemerisOf(b);
+	off = registerLocalComputeRoute('/planetarium/ephem', (b)=>{ asked.push(b); return answer(b); });
+	mockPage = ()=>Promise.resolve({});
+	global.fetch = jest.fn(skyFiles);
+});
+afterEach(()=>{ off(); });
+
+test('星表断在半路:这一回不算备好,下一回重新取得到', async ()=>{
+	global.fetch = jest.fn(()=>Promise.reject(new Error('断网')));
+	await expect(preload(fieldsOf('1990-01-01'))).rejects.toThrow('断网');
+	global.fetch = jest.fn(skyFiles);
+	await preload(fieldsOf('1990-01-01'));
+	expect(sharedCatalog().tiers[0].count).toBeGreaterThan(1000);
 });
 
-test('放进天文馆的缓存:它认这份就是当前时刻地点的,星表各份共用、其余互不相干', ()=>{
-	const fields = profileToFields(profiles[0]);
-	const time = scene.buildObservationTime(fields);
-	const catalog = [{ id: 'bsc5-1', ra: 1, decl: 2, mag: 0 }];
-	const data = { observer: { jd: time.jdn || time.calcJdn(), lat: '39n54', lon: '116e24', gpsLat: 39.9042, gpsLon: 116.4074 }, bodies: [{ id: 'Sun' }], stars: { catalog, fixed: [] }, meta: { renderedCatalogCount: 8404 } };
-	scene.cachePlanetariumState(data);
-	const got = scene.getCachedPlanetariumState();
-	expect(got).toEqual(data);
-	expect(got.stars.catalog).toBe(catalog);
-	expect(got.bodies[0]).not.toBe(data.bodies[0]);
-	expect(data.stars.catalog).toBe(catalog);
-	expect(scene.cachedStateMatches(got, time, fields)).toBe(true);
-	const later = patchFields ? profileToFields({ ...profiles[0], time: '12:05:00' }) : fields;
-	expect(scene.cachedStateMatches(got, scene.buildObservationTime(later), later)).toBe(false);
+test('等命盘定下来再要它那几天的星历;要到了才算备好,同一段不再要', async ()=>{
+	const later = deferred(), data = deferred();
+	let done = false;
+	answer = async (b)=>{ await data.p; return ephemerisOf(b); };
+	const ready = preload(later.p).then(()=>{ done = true; });
+	await new Promise((r)=>setTimeout(r, 20));
+	expect(asked).toHaveLength(0);
+	const fields = fieldsOf('1884-05-06');
+	later.go(fields);
+	await new Promise((r)=>setTimeout(r, 20));
+	const jd = fields.time.value.jdn;
+	expect(asked).toHaveLength(1);
+	expect(asked[0].from).toBeLessThan(jd);
+	expect(asked[0].to).toBeGreaterThan(jd);
+	expect(done).toBe(false);
+	data.go();
+	await ready;
+	await preload(fields);
+	expect(asked).toHaveLength(1);
 });
 
-test('算不出来就给 null,不拦着天文馆自己来', async ()=>{
-	const fields = profileToFields(profiles[0]);
-	expect(await askSky(fields, ()=>null)).toBeNull();
-	expect(await askSky(fields, ()=>async ()=>{ throw new Error('x'); })).toBeNull();
-	const handler = jest.fn(async ()=>({ ok: 1 }));
-	expect(await askSky(fields, ()=>handler)).toEqual({ ok: 1 });
-	expect(handler.mock.calls[0][0]).toEqual(skyRequest(fields));
+test('星历算不出来、命盘没等到:都不挡着页面露面;页面脚本取不到才算没成', async ()=>{
+	answer = async ()=>{ throw new Error('x'); };
+	await preload(fieldsOf('1500-01-01'));
+	await preload(Promise.reject(new Error('没定下来')));
+	await preload();
+	mockPage = ()=>Promise.reject(new Error('没下载下来'));
+	await expect(preload(fieldsOf('1990-01-01'))).rejects.toThrow('没下载下来');
 });

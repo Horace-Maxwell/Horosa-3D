@@ -116,8 +116,36 @@ test('清晰度降到底还不到 60 帧:请画面换省的画法;到得了 60�
 		return ask.mock.calls.length;
 	};
 	expect(at([40, 44, 48, 52], 40000)).toBeGreaterThan(0);     // 降了有用但不够
-	expect(at([50, 50, 50, 50], 40000)).toBeGreaterThan(0);     // 降了没用(放回原档):也不到底线
+	expect(at([50, 50, 50, 50], 20000)).toBe(0);                // 降了没用:头一回不算数(也许正在建场景)
+	expect(at([50, 50, 50, 50], 60000)).toBeGreaterThan(0);     // 从头再降一遍还是没用
 	expect(at([50, 55, 60, 64], 60000)).toBe(0);                // 降到底够了底线
 	expect(at([64, 64, 64, 64], 60000)).toBe(0);                // 赶不上 72,但够底线
 	expect(at([40, 44, 48, 52], FLOOR_WINDOWS * WINDOW_MS)).toBe(0);   // 刚开始:先降清晰度
+});
+
+// 跑到一路降到底、又放回原档为止
+const fail = (g, fps)=>{ let t = 0; let deep = false; while(t < 60000 && !(deep && g.level === 0)){ t = run(g, t, 500, fps); deep = deep || g.level === LEVELS.length - 1; } return t; };
+test('上一个模块「降了没用」不带到下一个:换了画面先降清晰度,够了就不换画法', ()=>{
+	const session = { frameRate: 72 };
+	const first = createQualityGovernor({ session, setFoveation: ()=>{}, tier: { level: 0 } });
+	const start = fail(first, 60);                               // 慢在处理器:一路降到底没好转,放回原档
+	expect(first.level).toBe(0);
+	first.dispose();
+	const ask = jest.fn();
+	const g = createQualityGovernor({ session, setFoveation: ()=>{}, onStruggle: ask, tier: { level: 0 } });
+	let t = start;
+	const seen = new Set();
+	for(let i = 0; i < 80; i += 1){ t = run(g, t, 500, g.level ? 72 : 56); seen.add(g.level); }
+	expect([...seen].sort()).toEqual([0, 1]);      // 降一档就够;稳了半分钟再试着升,是平常的事
+	expect(ask).not.toHaveBeenCalled();
+});
+test('建场景那一阵慢:降了没用、放回原档;之后只是略低于底线的,先再降一遍,够了就不换画法', ()=>{
+	const ask = jest.fn();
+	const g = createQualityGovernor({ session: { frameRate: 72 }, setFoveation: ()=>{}, onStruggle: ask, tier: { level: 0 } });
+	let t = fail(g, 40);
+	expect(g.level).toBe(0);
+	const seen = new Set();
+	for(let i = 0; i < 80; i += 1){ t = run(g, t, 500, g.level ? 72 : 56); seen.add(g.level); }
+	expect([...seen].sort()).toEqual([0, 1]);      // 降一档就够;稳了半分钟再试着升,是平常的事
+	expect(ask).not.toHaveBeenCalled();
 });

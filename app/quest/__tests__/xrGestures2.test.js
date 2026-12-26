@@ -107,7 +107,7 @@ describe('把星星摘下来', ()=>{
 		expect(p.holding(r.hand)).toBe(false);
 	});
 
-	test('拿着星伸手去点信息卡(这只手的射线落在卡片 / 面板上):伸得再快也不算往外抛', ()=>{
+	test('拿着星伸手去点信息卡(这只手的射线落在卡片 / 面板上):照平常的快慢伸过去不算往外抛;真的抛出去才算', ()=>{
 		const r = rig();
 		const p = createPluck({ session: r.session });
 		const star = { key: 'b:Sun' };
@@ -119,12 +119,15 @@ describe('把星星摘下来', ()=>{
 		r.on.selectend({ inputSource: r.hand });
 		const onUi = ()=>true;
 		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 - PUSH_M * 2 };
-		expect(p.frame(r.frame, {}, { now: 1.1, onUi })).toEqual([]);
+		expect(p.frame(r.frame, {}, { now: 1.4, onUi })).toEqual([]);
 		expect(p.holding(r.hand)).toBe(true);
 		// 点完把手收回来,射线离开卡片:从这里重新量
 		r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 - PUSH_M * 2.2 };
-		expect(p.frame(r.frame, {}, { now: 1.2 })).toEqual([]);
+		expect(p.frame(r.frame, {}, { now: 1.5 })).toEqual([]);
 		expect(p.holding(r.hand)).toBe(true);
+		// 真的抛出去:射线扫过满是按钮的卡片也算
+		for(let i = 1; i <= 8; i += 1){ r.hand.gripSpace.p = { x: 0, y: 1.3, z: -0.3 - PUSH_M * 2.2 - 0.03 * i }; p.frame(r.frame, {}, { now: 2 + i / 72, onUi }); }
+		expect(p.holding(r.hand)).toBe(false);
 	});
 	test('卡片上的「放回天上」按 key 放回;没拿着的 key 不动', ()=>{
 		const r = rig();
@@ -346,6 +349,26 @@ describe('拨响相位线', ()=>{
 		expect(aspectBetween(a.chartObj, 'Moon', 'Sun')).toBe(180);
 		expect(nearestAspect(350, 52)).toBe(60);
 	});
+	test('粗线(Line2):两端在 instanceStart / instanceEnd 里,position 是画线用的小方片,不能拿它当端点;组上记着是哪两颗就照它', ()=>{
+		const at = (list)=>({ count: list.length, getX: (i)=>list[i][0], getY: (i)=>list[i][1], getZ: (i)=>list[i][2] });
+		const line = { isLine2: true, visible: true, geometry: { attributes: { position: at([[-1, 2, 0], [1, 2, 0]]), instanceStart: at([[100, 0, 0]]), instanceEnd: at([[0, 0, -100]]) } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.6, 0, 1] } };
+		const mark = { isSprite: true, visible: true };
+		const g = { visible: true, children: [line, mark], userData: { pair: ['Venus', 'Mars'] } }, grp = { visible: true, children: [g] };
+		line.parent = g; g.parent = grp;
+		const a = { radius: 100, aspectGroup: grp, planetMap: new Map(), chartObj: { aspects: { normalAsp: { Mars: { Exact: [{ id: 'Venus', asp: 60 }] } } } } };
+		const [s] = chartAspects(a);
+		expect([s.ids, s.asp]).toEqual([['Venus', 'Mars'], 60]);
+		expect(s.a).toEqual({ x: 100, y: 1.6, z: 0 }); expect(s.b).toEqual({ x: 0, y: 1.6, z: -100 });
+		mark.visible = false; g.visible = false;
+		expect(chartAspects(a)).toEqual([]);
+	});
+	test('换了中心:拨的是那一套相位线,相位从那一套里查', ()=>{
+		const at = (list)=>({ count: list.length, getX: (i)=>list[i][0], getY: (i)=>list[i][1], getZ: (i)=>list[i][2] });
+		const line = { isLine: true, visible: true, geometry: { attributes: { position: at([[10, 0, 0], [0, 0, 30]]) } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } }, grp = { visible: true, children: [line] };
+		line.parent = grp;
+		const a = { radius: 100, chartMode: 'helio', aspectGroup: { visible: true, children: [{}] }, chartObj: {}, pctrMode: { aspectGroup: grp, bodyMap: new Map([['Earth', { position: { x: 10, y: 0, z: 0 } }], ['Mars', { position: { x: 0, y: 0, z: 30 } }]]), state: { bodies: [{ id: 'Earth', lon: 0 }, { id: 'Mars', lon: 91 }], aspects: [{ a: 'Mars', b: 'Earth', aspect: 90 }] } } };
+		expect(chartAspects(a).map((s)=>[s.ids, s.asp])).toEqual([[['Earth', 'Mars'], 90]]);
+	});
 	test('弦的抖动:两端不动、中间抖得最多、随时间衰减;抖的方向垂直于线与视线', ()=>{
 		const A = { x: 0, y: 0, z: -2 };
 		const B = { x: 1, y: 0, z: -2 };
@@ -429,37 +452,6 @@ describe('与已有手势的衔接', ()=>{
 		delete line.userData.questStrum;   // 真被关掉的线:不拨
 		expect(chartAspects(a).length).toBe(0);
 	});
-	test('拖太阳作废(系统菜单 / 退出 / 没挪动):画面回原时刻、原来在播的接着播;落定了就停在新时刻', ()=>{
-		// 天文馆的常量模块载入时要用 Babylon:借真的那份
-		const had = window.BABYLON;
-		// eslint-disable-next-line global-require
-		window.BABYLON = window.BABYLON || require(require('path').resolve(__dirname, '../../../node_modules/babylonjs/babylon.max.js'));
-		// eslint-disable-next-line global-require
-		const { planetariumSky } = require('../xr/planetariumSky');
-		window.BABYLON = had;
-		const time = { clone(){ return { ...this, add: jest.fn(), format: ()=>'2024-01-01 00:00' }; } };
-		const inst = {
-			state: { speed: 60, time, data: {} },
-			renderer: { updateProjectedTime: jest.fn(), _readoutJd: 2460000, _readoutObserver: { lat: 0, lon: 0 } },
-			changeSpeed: jest.fn((v)=>{ inst.state.speed = v; }),
-			stepTime: jest.fn(),
-			getEffectiveFields: ()=>({}),
-		};
-		const sky = planetariumSky(inst);
-		sky.clock.begin();
-		expect(inst.changeSpeed).toHaveBeenLastCalledWith(0);
-		sky.clock.cancel();
-		expect(inst.changeSpeed).toHaveBeenLastCalledWith(60);
-		sky.clock.begin();
-		expect(sky.clock.commit(0)).toBe(false);   // 没挪:同作废
-		expect(inst.changeSpeed).toHaveBeenLastCalledWith(60);
-		inst.changeSpeed.mockClear();
-		sky.clock.begin();
-		expect(sky.clock.commit(2)).toBe(true);
-		expect(inst.stepTime).toHaveBeenCalledWith(2, 'h');
-		sky.clock.cancel();
-		expect(inst.changeSpeed).toHaveBeenCalledTimes(1);   // 只有开头那次停播
-	});
 	test('信息卡直接打开某一颗(摘星):不切换锁定;已经开着的同一颗不重开', ()=>{
 		const ins = createInspector({ pick: ()=>null, label: (t)=>t.key, detail: ()=>[], position: ()=>({ x: 0, y: 0, z: -1 }) });
 		expect(ins.show(null)).toBe('none');
@@ -476,9 +468,44 @@ describe('与已有手势的衔接', ()=>{
 		['zh', 'en'].forEach((lang)=>{
 			setLang(lang);
 			['planetarium', 'chart3d', ''].forEach((m)=>{
-				hintLines(moreHintText(m), 38, HINT_W - 80).forEach((ln)=>expect(textWidth(ln, 38)).toBeLessThanOrEqual(HINT_W - 64));
+				[true, false].forEach((hands)=>{
+					hintLines(moreHintText(m, hands), 38, HINT_W - 80).forEach((ln)=>expect(textWidth(ln, 38)).toBeLessThanOrEqual(HINT_W - 64));
+					expect(/捏|[Pp]inch/.test(moreHintText(m, hands)) && !hands).toBe(false);      // 手柄没有「捏」
+				});
 			});
 		});
 		setLang('en');
+	});
+});
+
+describe('拽星:往哪边收都算', ()=>{
+	const star = { key: 'b:Venus' };
+	const UP = { x: 0, y: Math.SQRT1_2, z: -Math.SQRT1_2 };      // 星在四十五度高
+	const start = (dir = null)=>{ const r = rig(), p = createPluck({ session: r.session }); r.hand.gripSpace.p = { x: 0, y: 1.65, z: -0.45 }; p.begin(r.hand, star, dir); p.frame(r.frame, {}); return { r, p, go(x, y, z){ r.hand.gripSpace.p = { x, y, z }; return p.frame(r.frame, {}).map((e)=>e.type); } }; };
+	test('星在高处,手往胸口拽八厘米:离头几乎没近,也摘得下来', ()=>{
+		const { go } = start();
+		expect(go(0, 1.59, -0.4)).toEqual(['pluck']);
+	});
+	test('顺着射线往回收也算;横着划过去不算(那是在拖)', ()=>{
+		expect(start(UP).go(0, 1.6, -0.4)).toEqual(['pluck']);
+		expect(start(UP).go(0.2, 1.66, -0.44)).toEqual([]);
+		expect(start().go(0.2, 1.66, -0.47)).toEqual([]);
+	});
+	test('快快一拽,拽到一半手指就松了:也算;捏着没动、往外送的不算', ()=>{
+		const a = start(); expect(a.go(0, 1.61, -0.43)).toEqual([]); expect(a.p.armed(a.r.hand).k).toBeGreaterThan(0.5);
+		a.r.on.selectend({ inputSource: a.r.hand }); expect(a.p.frame(a.r.frame, {}).map((e)=>e.type)).toEqual(['pluck']); expect(a.p.suppressed(a.r.hand)).toBe(true);
+		const b = start(); b.go(0, 1.65, -0.47); b.r.on.selectend({ inputSource: b.r.hand }); expect(b.p.frame(b.r.frame, {})).toEqual([]); expect(b.p.armed(b.r.hand)).toBeNull();
+		// 拽了一半又送回去:人不想要了
+		const c = start(); c.go(0, 1.61, -0.43); c.go(0, 1.63, -0.44); c.r.on.selectend({ inputSource: c.r.hand }); expect(c.p.frame(c.r.frame, {})).toEqual([]);
+	});
+	test('手柄:握把键直接到手上;拿着别的先放回;同一颗不重来', ()=>{
+		const { r, p } = start();
+		expect(p.take(r.hand, star)).toBe(true);
+		expect(p.frame(r.frame, {}).map((e)=>[e.type, e.target.key])).toEqual([['pluck', 'b:Venus']]);
+		expect(p.take(r.hand, star)).toBe(false);
+		expect(p.take(r.hand, { key: 'b:Mars' })).toBe(true);
+		expect(p.frame(r.frame, {}).map((e)=>[e.type, e.target.key])).toEqual([['drop', 'b:Venus'], ['pluck', 'b:Mars']]);
+		expect(p.begin(r.hand, null)).toBe('return');
+		expect(p.take(null, star)).toBe(false);
 	});
 });

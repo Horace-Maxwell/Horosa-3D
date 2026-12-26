@@ -1,125 +1,102 @@
-// 天文馆交给头显的「天空几何与时钟」(拖太阳 / 月亮改时间、描二十八宿用),只读天文馆组件已有的东西:
-//   · 当前显示时刻与观测点(渲染器每次投影时记下的读数上下文 _readoutJd / _readoutObserver,与「点空白处读坐标」同一套)
-//   · 坐标换算一律用天文馆自己的函数(skyMath / planetariumProjection),不另写一份
-//   · 拖动中的预览 = 天文馆播放时用的本地投影(updateProjectedTime,只挪画面、不发请求);松手按单步(stepTime)落定
-// 场景坐标就是 Babylon 世界坐标(天球心在原点;头显那边挪的是人,不挪天)。
-import { skyDirectionFromVector, horizontalToEquatorial, equatorialToEcliptic, toSkyVector } from '../../components/planetarium/babylon/skyMath';
-import { projectedEquatorialItem, riseTransitSet } from '../../components/planetarium/planetariumProjection';
-import { LINE_RADIUS, BODY_RADIUS } from '../../components/planetarium/babylon/constants';
-import { skyStepArgs } from '../questXrBridge';
+// 天文馆交给头显的「天空几何与时钟」(拖太阳 / 月亮改时间、描二十八宿、找星时说几点升起用)。
+//   方向一律是主仓的地平坐标数组 [东, 北, 天顶](画出来的样子,带折射);换算全用主仓的函数,不另写一份。
+//   拖动中的预览 = 引擎照平常挪时刻(星历在手上,只算不取);松手按页面自己的「去某一刻」落定,没松手就作废的回到原处接着播。
+import { computeScene, starDirection } from '../../components/planetarium/sky/scene';
+import { HORIZON_REFRACTION } from '../../components/planetarium/sky/almanac';
+import { timeAt } from '../../components/planetarium/sky/observer';
+import { apply, applyT, clamp, fromSpherical, horizonAngles, norm360, refractVector, toSpherical, unrefractVector, D2R, R2D } from '../../components/planetarium/sky/vec';
+import { momentInRange } from '../questProfile';
 
-export const TRACE_RADIUS = LINE_RADIUS + 26;   // 描星宿的星与线:与天文馆画星官的那层同一半径
-export const SKY_BODY_RADIUS = BODY_RADIUS;
+const TURN_H = 24 / 1.00273791;       // 恒星转一圈多少小时
+const LEAST_H = 1 / 120;              // 挪得比半分钟还少 = 没挪
 
-export function planetariumSky(inst){
-	const R = ()=>(inst && !inst._isUnmounted ? inst.renderer : null);
-	const BAB = ()=>(typeof window !== 'undefined' && window.BABYLON) || null;
-	const fields = ()=>(typeof inst.getEffectiveFields === 'function' ? inst.getEffectiveFields() : inst.props && inst.props.fields);
-	let restoreTo = null;
-	let restoreSpeed = 0;   // 拖之前在播的那一档:作废时接着播
+// 页面那边的桥:sky.bridge 可能是那个引用,也可能就是里面的东西
+export const pageOf = (sky, bridge = sky.bridge)=>(bridge && 'current' in bridge ? bridge.current : bridge) || {};
+// 某一刻的天象(不动引擎的时刻);星历不在手上 = null
+export function sceneAt(sky, jd){
+	const { engine, scn } = sky;
+	if(scn && Math.abs(scn.jd - jd) < 1e-9){ return scn; }
+	const s = engine.store ? engine.store.at(jd) : null;
+	return s ? computeScene(s, engine.observer) : null;
+}
+
+export function planetariumClock(sky){
+	const page = ()=>pageOf(sky);
+	const e = sky.engine;
+	let back = null;          // 开始拖那一刻:{ jd, play }
+	const base = ()=>page().base || null;
+	const inRange = (jd)=>Number.isFinite(jd) && momentInRange(timeAt(jd, base()));
+	const text = (jd, form = 'YYYY-MM-DD HH:mm')=>timeAt(jd, base()).format(form);
+	// 去某一刻,停在那里。出了头显版的年代 = 不去
+	const go = (jd)=>{
+		const b = sky.bridge;
+		if(!inRange(jd)){ if(b && b.allow){ b.allow(jd, base()); } return false; }
+		if(page().goTo){ page().goTo(jd); }else{ e.setRate(0); e.setTime(jd); }
+		return true;
+	};
+	const replay = (speed)=>{ if(!speed){ return; } if(page().play){ page().play(speed); }else{ e.setRate(speed / 86400); } };
+	const dirIn = (star, scn)=>{
+		const s = star.hip && !star.ofDate && sky.catalog && sky.catalog.starByHip ? sky.catalog.starByHip(star.hip) : null;
+		return s ? starDirection(s.pos, s.move, scn) : fromSpherical(Number(star.ra), Number(star.decl));
+	};
+
 	return {
-		bodyRadius: SKY_BODY_RADIUS,
-		// 此刻画面上的时刻与观测点:{ jd, obs, refr };还没投影过返回 null
+		// 此刻画面上的时刻与观测点;还没算出天来 = null
 		frame(){
-			const r = R();
-			if(!r || !Number.isFinite(Number(r._readoutJd)) || !r._readoutObserver){
-				return null;
-			}
-			return { jd: Number(r._readoutJd), obs: r._readoutObserver, refr: typeof r.refractionActive === 'function' ? !!r.refractionActive() : true };
+			const { scn } = sky;
+			return scn ? { jd: scn.jd, obs: scn.observer, refr: scn.observer.refraction !== false && sky.view !== 'outside', scn } : null;
 		},
-		// 一颗星(J2000 赤经赤纬;ofDate = 当日历元的)在 f 那一刻的场景位置(半径 radius)与视高度
-		project(star, f, radius = TRACE_RADIUS){
-			if(!f || !BAB()){
-				return null;
-			}
-			const p = projectedEquatorialItem({ ra: star.ra, decl: star.decl, ...(star.ofDate ? {} : { epoch: 'J2000' }) }, f.jd, f.obs, f.refr);
-			const v = toSkyVector(p, radius);
-			return { x: v.x, y: v.y, z: v.z, alt: Number(p.altitudeAppa) };
+		// 一颗星(J2000 赤经赤纬;ofDate = 当日的;给了 hip 就用星表里那一颗,连自行带光行差)在 f 那一刻在哪:{ h, alt, az }
+		project(star, f){
+			const scn = f ? (f.scn && f.scn.jd === f.jd ? f.scn : sceneAt(sky, f.jd)) : null;
+			if(!scn || !star){ return null; }
+			const hor = apply(star.ofDate ? scn.eqToHor : scn.toHor, dirIn(star, scn)), h = f.refr === false ? hor : refractVector(hor), [az, alt] = horizonAngles(h);
+			return { h, alt, az };
 		},
-		// 赤经赤纬(当日历元)在 f 那一刻之后:几小时后升起、几小时后最高、最高多少度;never = 在这个纬度升不起来
+		// 赤经赤纬(当日)在 f 之后:几小时后升起、几小时后最高、最高多少度;never = 在这个纬度升不起来,rise 为 null 又不是 never = 不落
 		risings(ra, decl, f){
-			const day = 24 / 1.00273791;   // 恒星转一圈
-			const r = riseTransitSet(ra, decl, f.jd, f.obs);
-			const ahead = (jd)=>(((jd - f.jd) * 24) % day + day) % day;
-			return {
-				never: !!r.neverRises,
-				rise: Number.isFinite(r.riseJd) ? ahead(r.riseJd) : null,
-				top: ahead(r.transitJd),
-				topAlt: 90 - Math.abs(Number(f.obs.lat) - decl),
-			};
+			const lat = Number(f.obs.lat), top = norm360(ra - f.scn.lst) / 360 * TURN_H;
+			const cos = (Math.sin(HORIZON_REFRACTION * D2R) - Math.sin(lat * D2R) * Math.sin(decl * D2R)) / Math.max(1e-9, Math.cos(lat * D2R) * Math.cos(decl * D2R));
+			const half = Math.acos(clamp(cos, -1, 1)) * R2D / 360 * TURN_H;
+			return { never: cos > 1, rise: Math.abs(cos) > 1 ? null : (top - half + TURN_H) % TURN_H, top, topAlt: 90 - Math.abs(lat - decl) };
 		},
-		// 场景里的一个方向,按 f 那一刻换成赤经、赤纬与黄经(度)
-		angles(dir, f){
-			const B = BAB();
-			if(!B || !f || !dir){
-				return null;
-			}
-			const h = skyDirectionFromVector(new B.Vector3(dir.x, dir.y, dir.z));
-			const eq = h ? horizontalToEquatorial(h.altitudeAppa, h.azimuth, f.jd, f.obs, f.refr) : null;
-			if(!eq){
-				return null;
-			}
-			const ec = equatorialToEcliptic(eq.ra, eq.decl, f.jd);
-			return { ra: eq.ra, decl: eq.decl, lon: ec ? ec.lon : null };
+		// 天上的一个方向(看上去的),按 f 那一刻换成赤经、赤纬与黄经(度,当日)
+		angles(h, f){
+			if(!h || !f || !f.scn){ return null; }
+			const eq = applyT(f.scn.eqToHor, f.refr === false ? h : unrefractVector(h)), [ra, decl] = toSpherical(eq), [lon, lat] = toSpherical(applyT(f.scn.eclToEq, eq));
+			return { ra, decl, lon, lat };
 		},
 		clock: {
-			// 开始拖:在播就先停下;返回起点时刻(画面上这一帧)
+			// 开始拖:在播就先停下;返回起点
 			begin(){
-				if(!inst || inst._isUnmounted || !inst.state){
-					return null;
-				}
-				const t = inst.playbackLastFrameTime || inst.state.time;
-				restoreSpeed = Number(inst.state.speed || 0);
-				if(restoreSpeed !== 0 && typeof inst.changeSpeed === 'function'){
-					try{ inst.changeSpeed(0); }catch(e){ /* 停不下也照样拖 */ }
-				}
-				restoreTo = t && t.clone ? t.clone() : null;
-				return restoreTo ? restoreTo.clone() : null;
+				if(e.jd === null || e.jd === undefined){ return null; }
+				const p = page(), play = p.playValue ? p.playValue() : e.rate * 86400;
+				if(play){ if(p.play){ p.play(0); }else{ e.setRate(0); } }
+				back = { jd: e.jd, play };
+				return { jd: back.jd };
 			},
-			// 预览挪了 hours 小时的天空(只投影,不改状态);返回那一刻的钟面文字
-			preview(base, hours){
-				const r = R();
-				if(!r || !base || typeof base.clone !== 'function' || !inst.state || !inst.state.data){
-					return '';
-				}
-				const t = base.clone();
-				t.add(hours, 'h');   // 在儒略日轴上加,jdn 随之更新
-				try{
-					r.updateProjectedTime(t, fields());
-				}catch(e){
-					return '';
-				}
-				return t.format ? t.format('YYYY-MM-DD HH:mm') : '';
+			// 预览挪了 hours 小时的天空;返回那一刻的钟面文字
+			preview(from, hours){
+				if(!from || !Number.isFinite(from.jd) || !Number.isFinite(hours)){ return ''; }
+				const jd = from.jd + hours / 24;
+				if(!inRange(jd)){ return ''; }
+				e.setTime(jd);
+				return text(jd);
 			},
-			// 落定:从起点挪 hours 小时(与面板「+1 时」同一个单步方法:停播、本地外推、再校准落地)
 			commit(hours){
-				if(!inst || inst._isUnmounted || !Number.isFinite(hours)){
-					return false;
-				}
-				const args = Math.abs(hours) < 1 / 120 ? null : skyStepArgs(inst.playbackLastFrameTime || inst.state.time, hours, 'h');
-				if(args){
-					restoreTo = null;
-					restoreSpeed = 0;   // 落定了新时刻:停在那里(与面板单步一样)
-					inst.stepTime(args[0], args[1]);
-					return true;
-				}
-				this.cancel();   // 没挪(或挪出可排年代):画面回到原来的时刻、接着播
+				if(!back || !Number.isFinite(hours)){ return false; }
+				if(Math.abs(hours) >= LEAST_H && go(back.jd + hours / 24)){ back = null; return true; }
+				this.cancel();        // 没挪、或挪出了可看的年代:回到原来的时刻、接着播
 				return false;
 			},
-			// 作废(系统菜单盖上来、沉浸结束):画面回到起点
 			cancel(){
-				const r = R();
-				const t = restoreTo || (inst && inst.state && inst.state.time);
-				const speed = restoreSpeed;
-				restoreTo = null;
-				restoreSpeed = 0;
-				if(r && t){
-					try{ r.updateProjectedTime(t, fields()); }catch(e){ /* 已卸载 */ }
-				}
-				if(speed !== 0 && inst && !inst._isUnmounted && typeof inst.changeSpeed === 'function'){
-					try{ inst.changeSpeed(speed); }catch(e){ /* 播不起来就停着 */ }
-				}
+				if(!back){ return; }
+				const was = back;
+				back = null;
+				e.setTime(was.jd);
+				replay(was.play);
 			},
+			go, text, inRange,
 		},
 	};
 }

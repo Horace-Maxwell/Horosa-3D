@@ -50,6 +50,19 @@ describe('音效', ()=>{
 		createSounds({ makeContext: ()=>ctx }).prime();
 		expect(ctx.resume).toHaveBeenCalled();
 	});
+	test('头显摘下:整个停住,回来再接着;还没建过上下文的不建', ()=>{
+		const { ctx } = fakeAudio();
+		ctx.suspend = jest.fn(()=>Promise.resolve());
+		const make = jest.fn(()=>ctx);
+		const s = createSounds({ makeContext: make });
+		s.hush(true);
+		expect(make).not.toHaveBeenCalled();
+		s.prime();
+		s.hush(true);
+		expect(ctx.suspend).toHaveBeenCalledTimes(1);
+		s.hush(false);
+		expect(ctx.resume).toHaveBeenCalled();
+	});
 	test('开关存在头显本机、缺省开;键登记在头显版存储键表里', ()=>{
 		window.localStorage.removeItem(SOUND_KEY);
 		expect(readSoundPref()).toBe(true);

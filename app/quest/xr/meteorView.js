@@ -1,19 +1,24 @@
 // 流星雨:在天上真的划起来。点了「天象」里的一场,时刻又在它极大前后一天里、天黑着、辐射点在地平线上,就一颗颗地划。
 // 每颗的路线都从辐射点往外(倒着延长都交在辐射点上),快慢与长短按入大气的速度和离辐射点的远近算
 // (在约一百公里高处发光,角速度 = 速度 × sin 离辐射点的角度 ÷ 到它的距离)。真实的疏密要半分钟一颗甚至更久,
-// 画面里放快,面板上写明放快了几倍。辐射点画一个小圈、写上名字。
-// 全部流星共用一个网格,一次绘制;没有流星在划时整个关掉。
-import { openLayer, eraseLayer, layerGone } from './skyLayer';
+// 画面里放快,面板上写明放快了几倍。辐射点画一个往外放光的记号、写上名字。
+// 全部流星共用一个网格,一次绘制:路上每一处亮多少,由着色器按「流星几时经过这里」算,出生时传一次数据,此后只走钟。
+import * as THREE from 'three';
+import { fromSpherical } from '../../components/planetarium/sky/vec';
+import { PROJECT } from './sky/glsl';
+import { KIND, compileAhead, createMarks, createTags } from './skyMarks';
 
-export const METEOR_GROUP = 'quest-meteor-layer';
+export const METEOR_TAGS = 'meteors';
 export const POOL = 8;             // 同时最多几颗
-const SEGS = 14;                   // 一颗分几段画(头亮尾淡)
+const SEGS = 20;                   // 一颗分几段画(头亮尾淡)
 const DAYS = 1;                    // 离极大多远还划
 const SUN_DARK = -6;               // 太阳低过这么多才划
 const BURN_KM = 100;               // 发光的高度
 const MIN_ALT = 6;                 // 整段都要高出地平线这么多
-const TAIL_S = 0.28;               // 尾巴拖这么多秒的路
-const RING_DEG = 1;
+const TAIL_S = 0.60;               // 尾巴拖这么多秒的路
+const TRAIN_S = 1.3;               // 又快又亮的留一道余迹,这么多秒才散尽
+const RADIANT_PX = 34;             // 辐射点的记号半径(格)
+const ORDER = -884;                // 星点之后、星体之前
 const RAD = Math.PI / 180;
 
 // 平均几秒一颗:多的(一小时 150 颗)三秒左右,少的(一小时 5 颗)十来秒
@@ -47,189 +52,218 @@ export function makeMeteor(R, speed, rnd = Math.random){
 	return null;
 }
 
-//   inst = 天文馆组件;sky = planetariumSky(inst);label(ev) → 辐射点旁写的字
-export function createMeteors(B, inst, sky, { label = ()=>'', rnd = Math.random } = {}){
-	const R = ()=>(inst && !inst._isUnmounted ? inst.renderer : null);
-	const first = R();
-	const scene = first && first.scene;
+// 一颗 = 一条带子(沿着路分 SEGS 段,头里另有一团光)。position = (沿路 0–1 或 2 = 头上那团光, 左右 ±1, 前后 ±1)
+const VERT = `precision highp float;
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 a_from;     // 辐射点(地平方向)
+layout(location=2) in vec3 a_way;      // 往哪边走(与它垂直)
+layout(location=3) in vec4 a_go;       // 起、止(弧度)、每秒几弧度、出生的时刻
+layout(location=4) in vec3 a_look;     // 用几秒、多亮、余迹多浓
+uniform float u_now;
+uniform vec2 u_res;
+uniform float u_dpr;
+out vec4 v_state;
+out vec2 v_q;
+out float v_head;
+${PROJECT}
+vec3 on(float a){ return a_from * cos(a) + a_way * sin(a); }
+void main(){
+	float age = u_now - a_go.w, head = min(a_go.y, a_go.x + a_go.z * max(age, 0.0));
+	float keep = ${TRAIN_S.toFixed(2)} * step(0.01, a_look.z) + ${TAIL_S.toFixed(2)};
+	float tail = clamp(a_go.x + a_go.z * (age - keep), a_go.x, head);
+	bool ball = position.x > 1.5;
+	float a = ball ? head : mix(tail, head, position.x);
+	vec4 p = projectSeen(on(a)), n = projectSeen(on(a - 0.004));
+	if(a_look.x <= 0.0 || age < 0.0 || age > a_look.x + keep || p.z < 0.0 || n.z < 0.0){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+	vec2 along = normalize((p.xy - n.xy) * u_res + vec2(1e-6, 0.0)), side = vec2(-along.y, along.x);
+	float passed = (a - a_go.x) / a_go.z, since = age - passed, life = clamp(passed / a_look.x, 0.0, 1.0);
+	// 亮度沿路先升后降,末了一闪:发光的高度在中段偏后最旺
+	float burn = smoothstep(0.0, 0.35, life) * (1.0 - 0.55 * smoothstep(0.86, 1.0, life)) + 0.35 * exp(-pow((life - 0.82) * 14.0, 2.0));
+	v_state = vec4(max(since, 0.0), burn * a_look.y, a_look.z * a_look.y, a_go.z);
+	v_head = ball ? 1.0 : 0.0;
+	v_q = position.yz;
+	float dead = age > a_look.x ? 0.0 : 1.0;
+	float wide = (ball ? (8.0 + 16.0 * a_look.y) * dead : 2.6 + 4.2 * a_look.y + 5.0 * min(max(since, 0.0), 1.0)) * u_dpr;
+	vec2 at = p.xy * u_res * 0.5 + side * position.y * wide + (ball ? along * position.z * wide : vec2(0.0));
+	gl_Position = ball && dead < 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(at / (u_res * 0.5), g_depth, 1.0);
+}`;
+// 头是青白的,刚过去的一截偏绿(高空的氧),再往后是暖色的余温。余迹淡淡一道,慢慢散开
+const FRAG = `precision highp float;
+in vec4 v_state;
+in vec2 v_q;
+in float v_head;
+uniform float u_dpr;
+out vec4 o;
+void main(){
+	float since = v_state.x;
+	vec3 c;
+	float a;
+	if(v_head > 0.5){
+		float r = length(v_q);
+		float g = clamp(1.0 - r, 0.0, 1.0);
+		a = (exp(-r * r * 30.0) * 1.4 + g * g * g * 0.62) * v_state.y;
+		c = mix(vec3(0.72, 0.95, 1.0), vec3(1.0), exp(-r * r * 16.0));
+	}else{
+		float across = abs(v_q.x), soft = 1.0 - across;
+		float core = exp(-across * across * 14.0), hot = exp(-since * 9.0), warm = exp(-since * 4.2) * (1.0 - smoothstep(0.35, 0.58, since));
+		float train = v_state.z * 0.26 * exp(-since * 2.6) * smoothstep(0.02, 0.2, since);
+		a = (core * (hot * 1.25 + warm * 0.55) + soft * soft * (hot * 0.45 + warm * 0.12)) * v_state.y + soft * soft * train;
+		c = mix(mix(vec3(1.0, 0.62, 0.36), vec3(0.62, 1.0, 0.84), clamp(hot * 2.2, 0.0, 1.0)), vec3(1.0), hot * hot);
+		c = mix(c, vec3(0.66, 0.92, 0.84), clamp(train / max(a, 1e-3), 0.0, 1.0));
+	}
+	a = clamp(a, 0.0, 1.0);
+	if(a < 0.002){ discard; }
+	o = vec4(c * a, 0.0);
+}`;
+const PUT = { a_from: 3, a_way: 3, a_go: 4, a_look: 3 };
+
+//   sky = 天空(合同 B);label(ev) → 辐射点旁写的字;每帧由宿主叫一次 tick(秒)
+export function createMeteors(sky, { label = ()=>'', rnd = Math.random } = {}){
 	let ev = null;
-	let layer = null;       // 辐射点的小圈与名牌
+	let mark = null;        // 辐射点的记号
+	let marked = false;
+	const name = createTags(sky, METEOR_TAGS);
 	let mesh = null;
-	let mat = null;
-	let pos = null;
-	let col = null;
+	let ready = null;       // 着色器编好了没有(见 skyMarks)
+	let spent = false;      // 八个位子里有没有留着划过的
 	let live = [];
 	let wait = 0;
 	let made = 0;
+	let still = false;
+	let now = 0;            // 自己的钟:系统菜单盖着时停住;天上空了就归零(显卡只有单精度,走久了会一格一格地跳)
+	let beat = 0;           // 辐射点记号的钟
 
 	const build = ()=>{
-		const verts = POOL * (SEGS + 1) * 2;
-		pos = new Float32Array(verts * 3);
-		col = new Float32Array(verts * 4);
+		const { stage } = sky;
+		const pos = [];
 		const idx = [];
-		for(let k = 0; k < POOL; k += 1){
-			const o = k * (SEGS + 1) * 2;
-			for(let i = 0; i < SEGS; i += 1){ const a = o + i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-		}
-		mesh = new B.Mesh('quest-meteors', scene);
-		const vd = new B.VertexData();
-		vd.positions = pos;
-		vd.colors = col;
-		vd.indices = idx;
-		vd.applyToMesh(mesh, true);
-		mat = new B.StandardMaterial('quest-meteors', scene);
-		mat.disableLighting = true;
-		mat.emissiveColor = new B.Color3(1, 1, 1);
-		mat.diffuseColor = new B.Color3(0, 0, 0);
-		mat.specularColor = new B.Color3(0, 0, 0);
-		mat.backFaceCulling = false;
-		mat.disableDepthWrite = true;
-		mat.alphaMode = B.Constants.ALPHA_ADD;
-		mesh.material = mat;
-		mesh.hasVertexAlpha = true;
-		mesh.isPickable = false;
-		mesh.alwaysSelectAsActiveMesh = true;
-		mesh.renderingGroupId = 1;
-		mesh.metadata = { questMeteors: true };
-		mesh.setEnabled(false);
+		for(let i = 0; i <= SEGS; i += 1){ pos.push(i / SEGS, -1, 0, i / SEGS, 1, 0); }
+		for(let i = 0; i < SEGS; i += 1){ const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+		const o = pos.length / 3;
+		pos.push(2, -1, -1, 2, 1, -1, 2, -1, 1, 2, 1, 1);
+		idx.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
+		const geo = new THREE.InstancedBufferGeometry();
+		geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+		Object.keys(PUT).forEach((k)=>geo.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(POOL * PUT[k]), PUT[k]).setUsage(THREE.DynamicDrawUsage)));
+		geo.setIndex(idx);
+		geo.instanceCount = POOL;
+		const mat = stage.glaze(VERT, FRAG, { ...stage.view, u_enu: { value: new THREE.Matrix3() }, u_proj: { value: new THREE.Vector4(1, 1, 0, 0) }, u_now: { value: 0 } });
+		mesh = stage.mesh(geo, mat, ORDER);
+		mesh.name = 'quest-meteors';
+		ready = compileAhead(stage.renderer, mesh);
+		mesh.visible = false;
 	};
-	const paint = ()=>{
-		col.fill(0);
-		const rad = sky.bodyRadius;
-		live.forEach((m, k)=>{
-			const o = k * (SEGS + 1) * 2;
-			const head = Math.min(m.to, m.from + m.rate * m.age);
-			const tail = Math.min(head, Math.max(m.from, m.from + m.rate * (m.age - TAIL_S)));
-			const t = m.age / m.life;
-			const glow = m.bright * Math.min(1, t * 5) * (t > 0.8 ? Math.max(0, (1.25 - t) / 0.45) : 1);
-			for(let i = 0; i <= SEGS; i += 1){
-				const s = i / SEGS;                     // 0 = 尾,1 = 头
-				const a = tail + (head - tail) * s;
-				const p = mix(m.R, Math.cos(a), m.U, Math.sin(a));
-				const across = unit(cross(p, mix(m.R, -Math.sin(a), m.U, Math.cos(a))));
-				const w = rad * (0.03 + 0.12 * s * m.bright) * RAD * (i === SEGS ? 0.35 : 1);
-				for(let e = 0; e < 2; e += 1){
-					const v = (o + i * 2 + e) * 3;
-					const q = e ? w : -w;
-					pos[v] = p.x * rad + across.x * q;
-					pos[v + 1] = p.y * rad + across.y * q;
-					pos[v + 2] = p.z * rad + across.z * q;
-					const c = (o + i * 2 + e) * 4;
-					col[c] = 0.8 + 0.2 * s; col[c + 1] = 0.95; col[c + 2] = 1; col[c + 3] = glow * s * s;
-				}
-			}
-		});
-		mesh.updateVerticesData(B.VertexBuffer.PositionKind, pos);
-		mesh.updateVerticesData(B.VertexBuffer.ColorKind, col);
+	// 出生时把这一颗交给显卡;slot = 八个位子里空着的那个
+	const launch = (m)=>{
+		if(!mesh){ build(); }
+		const { a_from, a_way, a_go, a_look } = mesh.geometry.attributes;
+		const used = new Set(live.map((x)=>x.slot));
+		m.slot = Array.from({ length: POOL }, (_, i)=>i).find((i)=>!used.has(i));
+		m.born = now;
+		m.train = ev.speed >= 50 && m.bright > 0.6 ? 1 : (m.bright > 0.85 ? 0.6 : 0);
+		const enu = (p)=>[p.x, -p.z, p.y];
+		a_from.setXYZ(m.slot, ...enu(m.R));
+		a_way.setXYZ(m.slot, ...enu(m.U));
+		a_go.setXYZW(m.slot, m.from, m.to, m.rate, now);
+		a_look.setXYZ(m.slot, m.life, m.bright, m.train);
+		[a_from, a_way, a_go, a_look].forEach((a)=>{ a.needsUpdate = true; });
+		live.push(m);
+		spent = true;
+		made += 1;
 	};
-	const mark = (r, f)=>{
-		eraseLayer(layer);
-		layer = openLayer(r, METEOR_GROUP);
-		const eq = (ra, decl)=>({ ra, decl, epoch: 'J2000' });
-		const at = (s, rad)=>{ const p = sky.project(s, f, rad); return new B.Vector3(p.x, p.y, p.z); };
-		const ring = [];
-		for(let i = 0; i <= 32; i += 1){
-			const a = i / 32 * 2 * Math.PI;
-			ring.push(eq(ev.ra + RING_DEG * Math.cos(a) / Math.max(0.05, Math.cos(ev.decl * RAD)), ev.decl + RING_DEG * Math.sin(a)));
-		}
-		const line = B.MeshBuilder.CreateLines('quest-radiant', { points: ring.map((s)=>at(s, sky.bodyRadius)), updatable: true }, r.scene);
-		line.color = new B.Color3(0.75, 0.95, 1);
-		line.alpha = 0.8;
-		line.parent = layer.group;
-		line.isPickable = false;
-		line.metadata = { questMeteors: true };
-		r.registerProjectableLine(line, ring, sky.bodyRadius);
-		const mine = ev;
-		const spot = eq(ev.ra, Math.max(-89.9, ev.decl - 2.6));
-		const name = r.createTextPlane(()=>label(mine), 28, '#d6f4ff', 'rgba(0,0,0,0)');
-		name.position = at(spot, sky.bodyRadius);
-		name.parent = layer.group;
-		name.billboardMode = B.Mesh.BILLBOARDMODE_ALL;
-		name.metadata = { labelKind: 'starName', questMeteors: true };
-		r.registerProjectableMesh(name, spot, sky.bodyRadius);
+	const unmark = ()=>{
+		if(!marked){ return; }
+		marked = false;
+		mark.visible = false;
+		name.clear();
+	};
+	const setMark = ()=>{
+		if(!mark){ mark = createMarks(sky, { order: ORDER - 1 }); }
+		const dir = fromSpherical(ev.ra, ev.decl);
+		mark.reset();
+		mark.add(dir, { color: [0.75, 0.95, 1], alpha: 0.85, size: RADIANT_PX, kind: KIND.radiant });
+		mark.commit();
+		mark.visible = true;
+		name.set([{ id: 'radiant', dir, text: label(ev), size: 14, color: [214, 244, 255], pr: 1, dy: RADIANT_PX + 10, keep: true }]);
+		marked = true;
 	};
 	const rest = ()=>{
+		// 钟要归零:八个位子里还记着旧的出生时刻,不清掉的话,钟再走到那一刻旧流星会原样重划一遍
+		if(spent){ spent = false; const { a_look } = mesh.geometry.attributes; a_look.array.fill(0); a_look.needsUpdate = true; }
 		live = [];
-		if(mesh && mesh.isEnabled()){ mesh.setEnabled(false); }
+		now = 0;
+		if(mesh){ mesh.visible = false; }
 	};
-	// 此刻划不划:{ R(辐射点方向)};不划 = null
-	const sight = (r, f)=>{
-		if(Math.abs(f.jd - ev.jd) > DAYS || r._questDeep){ return null; }      // 走进星空时地面和天都收起了
-		const p = sky.project({ ra: ev.ra, decl: ev.decl, epoch: 'J2000' }, f);
-		const sun = r.bodyMeshes ? r.bodyMeshes.Sun : null;
-		const s = sun ? sun.getAbsolutePosition() : null;
-		if(!p || (s && s.y / (s.length() || 1) > Math.sin(SUN_DARK * RAD))){ return null; }
-		const u = unit(p);
-		return u.y > 0.02 ? u : null;
+	// 辐射点此刻在哪(场景里没转过的那副坐标:x 东、y 上、z 南);不该划 = null
+	const sight = ()=>{
+		const scn = sky.scn;
+		if(!ev || !scn || Math.abs(scn.jd - ev.jd) > DAYS || (sky.deep && sky.deep.active)){ return null; }      // 走进星空时地面和天都收起了
+		const sun = scn.bodies.Sun;
+		if(sun && sun.seen[2] > Math.sin(SUN_DARK * RAD)){ return null; }
+		const h = sky.seenOfJ2000(fromSpherical(ev.ra, ev.decl));
+		return h[2] > 0.02 ? { x: h[0], y: h[2], z: -h[1] } : null;
 	};
-	const tick = ()=>{
-		if(!ev){ return; }
-		const r = R();
-		const f = r && r.scene === scene ? sky.frame() : null;
-		if(!f){ return; }
-		if(Math.abs(f.jd - ev.jd) > DAYS){
-			if(layer){ eraseLayer(layer); layer = null; }
-		}else if(layerGone(layer, r)){
-			mark(r, f);
-		}
-		const dt = Math.min(0.1, Math.max(0, scene.getEngine().getDeltaTime() / 1000));
-		const here = sight(r, f);
-		live.forEach((m)=>{ m.age += dt; });
-		live = live.filter((m)=>m.age < m.life + TAIL_S);
-		wait -= dt;
-		if(here && wait <= 0){
-			// 一小时几颗随辐射点的高低变
-			const m = live.length < POOL ? makeMeteor(here, ev.speed, rnd) : null;
-			if(m){ live.push(m); made += 1; }
-			wait = -Math.log(1 - Math.min(0.98, rnd())) * meteorGap(ev.zhr * here.y);
-		}
-		if(!live.length){
-			rest();
-			return;
-		}
-		if(!mesh){ build(); }
-		paint();
-		mesh.setEnabled(true);
-	};
-	const obs = scene && scene.onBeforeRenderObservable ? scene.onBeforeRenderObservable.add(tick) : null;
 	const clear = ()=>{
 		ev = null;
-		eraseLayer(layer);
-		layer = null;
+		unmark();
 		rest();
 	};
 	return {
+		hold: (on)=>{ still = !!on; },
 		get event(){ return ev; },
 		show(next){
-			if(ev && next && ev.shower === next.shower && Math.abs(ev.jd - next.jd) < DAYS){ ev = next; return; }
+			if(ev && next && ev.shower === next.shower && Math.abs(ev.jd - next.jd) < DAYS){ ev = next; if(marked){ setMark(); } return; }
 			clear();
-			if(!next || !obs){ return; }
+			if(!next){ return; }
 			ev = next;
 			wait = 0.8;
 		},
 		clear,
+		tick(real = 0){
+			if(!ev || !sky.scn){ return; }
+			const near = Math.abs(sky.scn.jd - ev.jd) <= DAYS && !(sky.deep && sky.deep.active);
+			if(!near){ unmark(); }else if(!marked){ setMark(); }
+			const dt = still ? 0 : Math.min(0.1, Math.max(0, real));
+			now += dt;
+			beat = (beat + dt) % 200;
+			if(marked){ mark.clock(beat); name.tick(dt); }
+			const here = sight();
+			live.forEach((m)=>{ m.age += dt; });
+			live = live.filter((m)=>m.age < m.life + TAIL_S + (m.train ? TRAIN_S : 0));
+			wait -= dt;
+			if(here && wait <= 0){
+				// 一小时几颗随辐射点的高低变
+				const m = live.length < POOL ? makeMeteor(here, ev.speed, rnd) : null;
+				if(m){ launch(m); }
+				wait = -Math.log(1 - Math.min(0.98, rnd())) * meteorGap(ev.zhr * here.y);
+			}
+			if(!live.length){ rest(); return; }
+			mesh.material.uniforms.u_now.value = now;
+			mesh.visible = ready();
+		},
+		// 换了语言、简繁:名字按新写法重给
+		repaint(){ if(marked){ setMark(); } },
 		// 此刻一小时约几颗、放快几倍(不在划 = null)
 		rate(){
-			const r = R();
-			const f = ev && r && r.scene === scene ? sky.frame() : null;
-			const here = f ? sight(r, f) : null;
+			const here = sight();
 			const n = here ? Math.round(ev.zhr * here.y) : 0;
 			return n > 0 ? { perHour: n, times: speedUp(n) } : null;
 		},
-		// 模拟头显核对用:划过几颗;正在划的每一颗,按网格上画着的头尾两处连成大圆,离辐射点多远(度,该近于 0)
-		check: ()=>({ shower: ev ? ev.shower : null, made, live: live.length, on: !!(mesh && mesh.isEnabled()), marked: !!layer,
-			off: live.reduce((worst, m, k)=>{
-				const f = ev ? sky.frame() : null;
-				const p = f ? sky.project({ ra: ev.ra, decl: ev.decl, epoch: 'J2000' }, f) : null;
-				const end = (i)=>{ const v = (k * (SEGS + 1) + i) * 6; return unit({ x: pos[v] + pos[v + 3], y: pos[v + 1] + pos[v + 4], z: pos[v + 2] + pos[v + 5] }); };
-				if(!p || !pos || m.age < 0.1){ return worst; }
-				return Math.max(worst, Math.abs(Math.asin(dot(unit(cross(end(0), end(SEGS))), unit(p)))) / RAD);
+		// 模拟头显核对用:划过几颗;正在划的每一颗,按交给显卡的数把头尾连成大圆,离辐射点多远(度,该近于 0)
+		check: ()=>({ shower: ev ? ev.shower : null, made, live: live.length, on: !!(mesh && mesh.visible), marked,
+			off: live.reduce((worst, m)=>{
+				if(m.age < 0.1 || !sky.scn || !ev){ return worst; }
+				const { a_from, a_way, a_go } = mesh.geometry.attributes;
+				const i = m.slot;
+				const at = (t)=>{ const c = Math.cos(t); const s = Math.sin(t); return { x: a_from.getX(i) * c + a_way.getX(i) * s, y: a_from.getY(i) * c + a_way.getY(i) * s, z: a_from.getZ(i) * c + a_way.getZ(i) * s }; };
+				const head = Math.min(a_go.getY(i), a_go.getX(i) + a_go.getZ(i) * m.age);
+				const h = sky.seenOfJ2000(fromSpherical(ev.ra, ev.decl));
+				return Math.max(worst, Math.abs(Math.asin(dot(unit(cross(at(a_go.getX(i)), at(head))), { x: h[0], y: h[1], z: h[2] }))) / RAD);
 			}, 0) }),
 		dispose(){
 			clear();
-			if(obs){ scene.onBeforeRenderObservable.remove(obs); }
-			if(mesh){ try{ mesh.dispose(); mat.dispose(); }catch(e){ /* 已随场景释放 */ } }
-			mesh = null;
+			if(mark){ mark.dispose(); mark = null; }
+			if(mesh){ mesh.geometry.dispose(); mesh.material.dispose(); if(mesh.parent){ mesh.parent.remove(mesh); } mesh = null; spent = false; }
 		},
 	};
 }

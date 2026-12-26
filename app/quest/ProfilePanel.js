@@ -4,11 +4,15 @@ import React, { useEffect, useRef, useState } from 'react';   // jest 用经典 
 import { XQButton, XQPopconfirm } from '../components/xq-ui';
 import XQIcon from '../components/xq-icons';
 import {
-	QUEST_YEAR_MIN, QUEST_YEAR_MAX, validateProfile, normalizeTime, deviceNowProfile,
-	searchPlaces, zoneForPlace, profileSummary, placeName,
+	QUEST_DATE_MIN, QUEST_YEAR_MAX, NOW_NAMES, validateProfile, normalizeTime, deviceNowProfile,
+	searchPlaces, zoneForPlace, profileSummary, profileDisplayName, autoProfileName, isAutoName, followName, placeName, placeRecord, sameReading, withReading,
 } from './questProfile';
 import { newProfileId } from './questStore';
+import { sameMoment } from './xr/chartPage';
 import { L } from './questI18n';
+
+// 自动起的名字按现在的界面语言写
+const shownDraft = (p)=>(p && p.id !== 'now' && p.name && isAutoName(p) ? { ...p, name: autoProfileName(p) } : p);
 
 function FieldError({ text }){
 	return text ? <div className="quest-field-error" role="alert">{text}</div> : null;
@@ -28,10 +32,12 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 	const profileRef = useRef(profile);
 	profileRef.current = profile;
 	const editedRef = useRef(false);   // 这次打开后用户改过任何一项(update 里置位)
+	const editSeq = useRef(0);         // 改过几回:「换成此刻」要等认出城市,等的时候又改了别的、关了重开,就不再填上去
 	useEffect(()=>{
 		if(open){
 			editedRef.current = false;
-			setDraft(profileRef.current);
+			editSeq.current += 1;
+			setDraft(shownDraft(profileRef.current));
 			setQuery('');
 			setResults([]);
 			setTouched(false);
@@ -40,21 +46,21 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 	}, [open]);
 	useEffect(()=>{
 		if(open && !editedRef.current){
-			setDraft(profile);
+			setDraft(shownDraft(profile));
 		}
 	}, [profile]);   // eslint-disable-line react-hooks/exhaustive-deps
 
 	useEffect(()=>{
 		const q = query.trim();
+		const seq = ++searchSeq.current;      // 清空了也算换了词:上一个词查出来的不再填上来
 		if(!q){
 			setResults([]);
 			setSearching(false);
 			return undefined;
 		}
-		const seq = ++searchSeq.current;
 		setSearching(true);
 		const t = setTimeout(()=>{
-			searchPlaces(q, { date: draft.date }).then((list)=>{
+			searchPlaces(q, { date: draft.date, gone: ()=>seq !== searchSeq.current }).then((list)=>{
 				if(seq === searchSeq.current){
 					setResults(list);
 					setSearching(false);
@@ -84,22 +90,35 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 
 	const { errors } = validateProfile(draft);
 	const showErr = (k)=>(touched ? errors[k] : null);
-	const update = (patch)=>{ editedRef.current = true; setDraft((d)=>{
-		const next = { ...d, ...patch };
+	const touch = ()=>{ editedRef.current = true; editSeq.current += 1; return editSeq.current; };
+	const update = (patch)=>{ touch(); setDraft((d)=>{
+		const next = patch.name === undefined ? followName(d, { ...d, ...patch }) : { ...d, ...patch };
 		// 日期变了、时区按地点自动:重新推该日期的时区(夏令时随日期变)
 		if(next.zoneAuto !== false && next.place && (patch.date || patch.place)){
 			const z = zoneForPlace(next.place, next.date);
 			if(z){ next.zone = z; }
 		}
-		return next;
+		return patch.place ? withReading(next, next.southchart) : next;      // 换到北半球:南半球星座那一项不再有用
 	}); };
 
 	const pickPlace = (place)=>{
-		update({ place, zoneAuto: true });
+		update({ place: placeRecord(place), zoneAuto: true });      // 候选上还带着时区、所在地的说明:不存进命盘
 		setQuery('');
 		setResults([]);
 	};
 
+	const useNow = ()=>{
+		const at = touch();
+		deviceNowProfile().then((p)=>{
+			if(at !== editSeq.current){ return; }
+			setDraft((d)=>followName(d, { ...p, id: d.id, name: d.name }));
+			setTouched(false);
+		});
+	};
+
+	// 存着的日期、时刻、地点只有点「覆盖原来的」才会变:和存着的对不上时(在这里改的,或正看着的挪过时刻),排盘这一个键换成两个,由人说清楚
+	const stored = draft.id ? profiles.find((p)=>p.id === draft.id) : null;
+	const moved = !!stored && (!sameMoment(stored, draft) || !sameReading(stored, draft));
 	const apply = (asNew)=>{
 		setTouched(true);
 		const fixed = { ...draft, time: normalizeTime(draft.time) };
@@ -107,7 +126,8 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 			return;
 		}
 		const id = asNew || !fixed.id || fixed.id === 'now' ? newProfileId() : fixed.id;
-		onApply({ ...fixed, id, name: (fixed.name || '').trim() || L('未命名', 'Untitled') }, { save: true });
+		const name = (fixed.name || '').trim(), unnamed = !name || (fixed.id === 'now' && NOW_NAMES.includes(name));      // 没起名字:用日期和地点
+		onApply({ ...fixed, id, name: unnamed ? autoProfileName(fixed) : name }, { save: true });
 	};
 
 	return (
@@ -123,7 +143,7 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 					<section className="quest-sheet-section">
 						<div className="quest-sheet-section-head">
 							<h3 className="quest-sheet-subtitle">{L('编辑这一盘', 'Edit this chart')}</h3>
-							<XQButton size="large" iconName="clock" onClick={()=>{ editedRef.current = true; deviceNowProfile().then((p)=>{ setDraft((d)=>({ ...p, id: d.id, name: d.name })); setTouched(false); }); }}>
+							<XQButton size="large" iconName="clock" onClick={useNow}>
 								{L('换成此刻', 'Use current time')}
 							</XQButton>
 						</div>
@@ -142,7 +162,7 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 								<span className="quest-field-label">{L('日期', 'Date')}</span>
 								<input
 									className="quest-input" type="date" value={draft.date || ''}
-									min={`${QUEST_YEAR_MIN}-01-01`} max={`${QUEST_YEAR_MAX}-12-31`}
+									min={QUEST_DATE_MIN} max={`${QUEST_YEAR_MAX}-12-31`}
 									onChange={(e)=>update({ date: e.target.value })}
 								/>
 								<FieldError text={showErr('date')} />
@@ -176,8 +196,8 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 									{results.map((r)=>(
 										<li key={`${r.gpsLat},${r.gpsLon},${r.name}`}>
 											<button type="button" className="quest-place-option" onClick={()=>pickPlace(r)}>
-												<span className="quest-place-option-name">{r.name}</span>
-												<span className="quest-place-option-region">{[r.region, r.en].filter(Boolean).join(' · ')}</span>
+												<span className="quest-place-option-name">{L(r.name, r.en || r.name)}</span>
+												<span className="quest-place-option-region">{L([r.area.zh, r.en], [r.area.en, r.en && r.en !== r.name ? r.name : '']).filter(Boolean).join(' · ')}</span>
 												<span className="quest-place-option-zone">{r.zone || ''}</span>
 											</button>
 										</li>
@@ -215,11 +235,13 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 							<FieldError text={showErr('zone')} />
 						</div>
 
+						{moved ? <div className="quest-field-hint">{L('日期、时间或地点和存着的那一盘不一样了', 'The date, time or place differs from the saved chart.')}</div> : null}
 						<div className="quest-sheet-actions">
-							<XQButton type="primary" size="large" onClick={()=>apply(false)}>{L('排盘', 'Cast chart')}</XQButton>
+							{moved ? null : <XQButton type="primary" size="large" onClick={()=>apply(false)}>{L('排盘', 'Cast chart')}</XQButton>}
 							{draft.id && draft.id !== 'now' ? (
-								<XQButton size="large" onClick={()=>apply(true)}>{L('另存为新命盘', 'Save as new chart')}</XQButton>
+								<XQButton type={moved ? 'primary' : undefined} size="large" onClick={()=>apply(true)}>{L('另存为新命盘', 'Save as new chart')}</XQButton>
 							) : null}
+							{moved ? <XQButton size="large" onClick={()=>apply(false)}>{L('覆盖原来的', 'Replace saved')}</XQButton> : null}
 						</div>
 					</section>
 
@@ -232,16 +254,16 @@ export default function ProfilePanel({ open, profile, profiles, onApply, onDelet
 								{profiles.map((p)=>(
 									<li key={p.id} className={`quest-profile-item${p.id === profile.id ? ' is-current' : ''}`}>
 										<button type="button" className="quest-profile-open" onClick={()=>onApply(p, { save: false })}>
-											<span className="quest-profile-name">{p.name}</span>
+											<span className="quest-profile-name">{profileDisplayName(p)}</span>
 											<span className="quest-profile-summary">{profileSummary(p)}</span>
 										</button>
 										<XQPopconfirm
-											title={L(`删除「${p.name}」?`, `Delete “${p.name}”?`)}
+											title={L(`删除「${profileDisplayName(p)}」?`, `Delete “${profileDisplayName(p)}”?`)}
 											description={L('只删这台头显上存的这一条,删了找不回', 'Only this saved chart on this headset is deleted. This can’t be undone.')}
 											okText={L('删除', 'Delete')} cancelText={L('留着', 'Keep')}
 											onConfirm={()=>onDelete(p.id)}
 										>
-											<XQButton size="large" iconName="delete" aria-label={L(`删除 ${p.name}`, `Delete ${p.name}`)} />
+											<XQButton size="large" iconName="delete" aria-label={L(`删除 ${profileDisplayName(p)}`, `Delete ${profileDisplayName(p)}`)} />
 										</XQPopconfirm>
 									</li>
 								))}

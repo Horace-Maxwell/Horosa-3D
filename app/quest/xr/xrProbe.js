@@ -1,6 +1,7 @@
-// 测试探针:离屏模拟头显(scripts/xr_sim.mjs)在页面加载前放一个 window.__horosaXRProbe = {},沉浸时两种引擎往里挂几个读数与瞄准用的函数;
+// 测试探针:离屏模拟头显(scripts/xr_sim.mjs)在页面加载前放一个 window.__horosaXRProbe = {},沉浸时往里挂几个读数与瞄准用的函数;
 // 平时(头显、网页)没有这个对象,什么都不挂、不多算一次。挂上的只读不改,除了 sounds 记一笔放过的音效名。
 // 方向一律在会话参考空间里(右手系、米;与模拟头显摆手的坐标同一套)。
+import { cardPhoto } from './holo';
 
 export function xrProbe(){
 	const p = typeof window !== 'undefined' ? window.__horosaXRProbe : null;
@@ -12,7 +13,7 @@ const unit = (v)=>{
 	return l > 0 ? { x: v.x / l, y: v.y / l, z: v.z / l } : null;
 };
 
-// engine:'three' | 'babylon';read() → 状态快照;adapter:模块的「指向与查看」接口(inspector.js);
+// engine:引擎名;read() → 状态快照;adapter:模块的「指向与查看」接口(inspector.js);
 // toWorldRay(dir) → 从头出发、沿参考空间方向 dir 的世界射线;toRefPos(world) → 世界里这一点在参考空间的位置;head() → 头在参考空间的位置;
 // sounds:createSounds 的对象(放音时记一笔);extra:模块另给的读数函数(同样挂在探针上)
 export function attachProbe(probe, { engine, read, adapter, toWorldRay, toRefPos, head, sounds, extra = {} }){
@@ -73,7 +74,7 @@ export function attachProbe(probe, { engine, read, adapter, toWorldRay, toRefPos
 	};
 }
 
-// 信息卡的快照(两种引擎共用):摘在手上没有、有哪些按钮、名单看到第几页、这页各条的正文与日期行
+// 信息卡的快照:摘在手上没有、有哪些按钮、名单看到第几页、这页各条的正文与日期行
 export function cardProbe(ins){
 	const lay = ins && ins.layout;
 	if(!lay){
@@ -87,6 +88,7 @@ export function cardProbe(ins){
 		title: ins.card ? ins.card.title : '',
 		buttons: lay.buttons.map((b)=>b.id),
 		overflow: !!lay.overflow,
+		photo: ins.card && ins.card.photo ? { ready: !!cardPhoto(ins.card.photo.url), note: ins.card.photo.note || ins.card.photo.credit || '' } : null,
 		list: ls ? {
 			page: ls.page,
 			pages: ls.pages,

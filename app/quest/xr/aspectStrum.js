@@ -1,6 +1,7 @@
 // 拨响相位线(3D 星盘):射线对着一条相位线捏下去(或扣扳机)= 拨一下,线抖起来、响出这个相位的音程;
 // 捏着扫过别的相位线,扫到一条响一条(像扫弦)。音程按开普勒的弦长分法(见 xrFx.js 的 aspectRatio)。
-// 这里只读星盘已经画好的相位线(不改它):线的两端对回行星、查出是哪种相位;判定与抖动的形状与引擎无关。
+// 这里只读星盘已经画好的相位线(不改它):查出是哪两颗、哪种相位;判定与抖动的形状与引擎无关。
+// 一条相位 = { key, ids, asp, freqs, a, b(世界坐标) } 加上 line(three 的线对象)或 { color, ends(), hide(on) }(线是合批画的,没有各自的对象)。
 import { aspectRatio, STRING_BASE_HZ } from './xrFx';
 
 const DEG = Math.PI / 180;
@@ -24,22 +25,27 @@ function shown(o){
 	return true;
 }
 
-// 一条线(两个顶点)此刻两端的世界坐标
-export function lineEnds(line){
-	const pos = line && line.geometry && line.geometry.attributes && line.geometry.attributes.position;
-	if(!pos || pos.count < 2){
+// 线两端在它自己坐标里的位置。粗线(Line2)的两端在 instanceStart / instanceEnd 里:它的 position 是画线用的小方片,不是端点
+function localEnds(line){
+	const at = line && line.geometry && line.geometry.attributes;
+	if(!at){
 		return null;
 	}
+	const p = (attr, i)=>({ x: attr.getX(i), y: attr.getY(i), z: attr.getZ(i) });
+	if(at.instanceStart && at.instanceEnd){
+		return at.instanceStart.count ? { a: p(at.instanceStart, 0), b: p(at.instanceEnd, at.instanceEnd.count - 1) } : null;
+	}
+	return at.position && at.position.count >= 2 ? { a: p(at.position, 0), b: p(at.position, 1) } : null;
+}
+
+function toWorld(line, ends){
 	if(typeof line.updateWorldMatrix === 'function'){ line.updateWorldMatrix(true, false); }
 	const e = line.matrixWorld && line.matrixWorld.elements;
-	if(!e){
-		return null;
-	}
-	return {
-		a: applyMatrix(e, pos.getX(0), pos.getY(0), pos.getZ(0)),
-		b: applyMatrix(e, pos.getX(1), pos.getY(1), pos.getZ(1)),
-	};
+	return e && ends ? { a: applyMatrix(e, ends.a.x, ends.a.y, ends.a.z), b: applyMatrix(e, ends.b.x, ends.b.y, ends.b.z) } : null;
 }
+
+// 一条线此刻两端的世界坐标
+export const lineEnds = (line)=>toWorld(line, localEnds(line));
 
 // 星盘相位表里 a、b 两颗之间是哪种相位(度);查不到返回 null
 export function aspectBetween(chartObj, a, b){
@@ -69,70 +75,67 @@ export function nearestAspect(lonA, lonB){
 	return best;
 }
 
-// 星盘上此刻画着的相位线:[{ key, line, ids: [a, b], asp, freqs, a: 世界坐标, b: 世界坐标 }]
-// a = Astro3D 实例(aspectGroup 里每组 = 一条线 + 一个相位符号;线的两端就是两颗行星的位置)
+// 拨这条相位线响哪两个音。合相:同音(加一个高八度让它亮一点)
+export function aspectFreqs(asp){
+	const r = aspectRatio(asp);
+	return [STRING_BASE_HZ, STRING_BASE_HZ * (r === 1 ? 2 : r)];
+}
+
+const isLine = (o)=>!!(o && (o.isLine2 || o.isLineSegments2 || o.isLine));
+
+// 星盘(简洁画法)上此刻画着的相位线:[{ key, line, ids: [a, b], asp, freqs, a: 世界坐标, b: 世界坐标 }]
+// a = Astro3D 实例。地心:aspectGroup 里每组 = 一条线 + 一个相位符号,组上记着是哪两颗;换了中心:另一组,只有线,按端点对回星体
 export function chartAspects(a){
-	const grp = a && a.aspectGroup;
+	const away = a && a.chartMode && a.chartMode !== 'geo' ? a.pctrMode : null;
+	const grp = away ? away.aspectGroup : (a && a.aspectGroup);
 	if(!grp || !grp.children || !shown(grp)){
 		return [];
 	}
 	const planets = [];
-	if(a.planetMap && typeof a.planetMap.forEach === 'function'){
-		a.planetMap.forEach((mesh, id)=>{ if(mesh && mesh.position){ planets.push([id, mesh.position]); } });
+	const bodies = away ? away.bodyMap : a.planetMap;
+	if(bodies && typeof bodies.forEach === 'function'){
+		bodies.forEach((mesh, id)=>{ if(mesh && mesh.position){ planets.push([id, mesh.position]); } });
 	}
 	const objects = (a.chartObj && a.chartObj.chart && a.chartObj.chart.objects) || [];
 	const lonOf = (id)=>{
-		const o = objects.find((x)=>x && x.id === id);
+		const o = away ? ((away.state && away.state.bodies) || []).find((x)=>x && x.id === id) : objects.find((x)=>x && x.id === id);
 		return o ? Number(o.lon) : NaN;
 	};
-	const idAt = (x, y, z)=>{
+	const idAt = (q)=>{
 		let best = null;
 		let bd = Infinity;
 		planets.forEach(([id, p])=>{
-			const d = Math.hypot(p.x - x, p.y - y, p.z - z);
+			const d = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
 			if(d < bd){ bd = d; best = id; }
 		});
 		return bd < 1e-3 * Math.max(1, Number(a.radius) || 100) ? best : null;
 	};
+	const table = (x, y)=>{
+		if(!away){ return aspectBetween(a.chartObj, x, y); }
+		const hit = ((away.state && away.state.aspects) || []).find((it)=>(it.a === x && it.b === y) || (it.a === y && it.b === x));
+		return hit && Number.isFinite(Number(hit.aspect)) ? Number(hit.aspect) : null;
+	};
 	const out = [];
 	grp.children.forEach((g, gi)=>{
-		const line = g && g.isLine ? g : (g && g.children ? g.children.find((c)=>c && c.isLine) : null);
-		const pos = line && line.geometry && line.geometry.attributes && line.geometry.attributes.position;
+		const line = isLine(g) ? g : (g && g.children ? g.children.find(isLine) : null);
+		const ends = localEnds(line);
 		// 正抖着的那条(原线被 strings3 暂时藏起)照样算在内:抖着也能再拨、扫回来也响
 		const lineShown = line && (line.visible !== false || !!(line.userData && line.userData.questStrum)) && shown(line.parent);
-		if(!pos || pos.count < 2 || !lineShown){
+		if(!ends || !lineShown){
 			return;
 		}
-		const ax = pos.getX(0);
-		const ay = pos.getY(0);
-		const az = pos.getZ(0);
-		const bx = pos.getX(1);
-		const by = pos.getY(1);
-		const bz = pos.getZ(1);
-		const ida = idAt(ax, ay, az);
-		const idb = idAt(bx, by, bz);
-		let asp = ida && idb ? aspectBetween(a.chartObj, ida, idb) : null;
+		const pair = g.userData && g.userData.pair;
+		const ida = pair ? pair[0] : idAt(ends.a);
+		const idb = pair ? pair[1] : idAt(ends.b);
+		let asp = ida && idb ? table(ida, idb) : null;
 		if(asp === null && ida && idb && Number.isFinite(lonOf(ida)) && Number.isFinite(lonOf(idb))){
 			asp = nearestAspect(lonOf(ida), lonOf(idb));
 		}
-		if(asp === null){
+		const at = asp === null ? null : toWorld(line, ends);
+		if(!at){
 			return;
 		}
-		if(typeof line.updateWorldMatrix === 'function'){ line.updateWorldMatrix(true, false); }
-		const e = line.matrixWorld && line.matrixWorld.elements;
-		if(!e){
-			return;
-		}
-		const r = aspectRatio(asp);
-		out.push({
-			key: `${ida}-${idb}-${gi}`,
-			line,
-			ids: [ida, idb],
-			asp,
-			freqs: r === 1 ? [STRING_BASE_HZ, STRING_BASE_HZ * 2] : [STRING_BASE_HZ, STRING_BASE_HZ * r],   // 合相:同音(加一个高八度让它亮一点)
-			a: applyMatrix(e, ax, ay, az),
-			b: applyMatrix(e, bx, by, bz),
-		});
+		out.push({ key: `${ida}-${idb}-${gi}`, line, ids: [ida, idb], asp, freqs: aspectFreqs(asp), a: at.a, b: at.b });
 	});
 	return out;
 }

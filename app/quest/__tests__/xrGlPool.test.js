@@ -1,4 +1,5 @@
 import { createGlPool, installGlPool, resetGlState } from '../xr/glPool';
+import { contextOf } from '../xr/releaseGl';
 
 // 假的 WebGL 2:记下建了什么、删了什么
 let made;
@@ -12,7 +13,11 @@ class FakeGL {
 	getParameter(){ return 2; }
 	getError(){ return 0; }
 	getExtension(n){ return n === 'WEBGL_lose_context' ? { loseContext: ()=>{ this.lost = true; } } : { name: n }; }
+	getProgramParameter(){ return 'linked'; }
 	useProgram(p){ this.calls.push(['useProgram', p]); }
+	bufferData(...a){ this.calls.push(['bufferData', ...a]); }
+	uniform1f(...a){ this.calls.push(['uniform1f', ...a]); }
+	drawArrays(...a){ this.calls.push(['drawArrays', ...a]); }
 }
 Object.assign(FakeGL.prototype, { TEXTURE0: 100, FRAMEBUFFER_UNSUPPORTED: 36061 });
 ['Buffer', 'Texture', 'Framebuffer', 'Renderbuffer', 'Program', 'Shader', 'VertexArray', 'Sampler', 'Query', 'TransformFeedback'].forEach((k)=>{
@@ -53,6 +58,20 @@ describe('上下文与图层的回收池', ()=>{
 		}
 		expect(made.length).toBe(1);
 		expect(layers).toBe(1);
+	});
+
+	test('要到过上下文没有:没要过的画布问一句就知道,不会因此现建一个', ()=>{
+		const pool = make(), never = cv(), leased = cv(), flat = cv();
+		never.getContext = jest.fn(()=>new FakeGL(never)); leased.getContext = jest.fn(()=>'租约');
+		pool.acquire(leased, ATTRS, real);
+		expect([pool.has(never), pool.has(leased), pool.has(flat)]).toEqual([false, true, false]);
+		window.__horosaGlPool = pool;
+		try{
+			expect(contextOf(never)).toBe(null); expect(never.getContext).not.toHaveBeenCalled();
+			expect(contextOf(leased)).toBe('租约');
+			expect(contextOf(null)).toBe(null);
+			delete window.__horosaGlPool; flat.getContext = jest.fn(()=>'真的'); expect(contextOf(flat)).toBe('真的');      // 没有回收池(平面页面):照旧直接问
+		}finally{ delete window.__horosaGlPool; }
 	});
 
 	test('两份同时用着:各拿各的,不共用', ()=>{
@@ -154,6 +173,20 @@ describe('上下文与图层的回收池', ()=>{
 		expect(made.length).toBe(2);
 	});
 
+	test('沉浸里正用着的上下文真丢了:结束会话,不留一片停住的黑;没人用的、平面窗口里的不管', ()=>{
+		const pool = make(), end = jest.fn(()=>Promise.reject(new Error('已经结束')));
+		session = { id: 1, end };
+		const gl = pool.acquire(cv(), ATTRS, real);
+		lose(gl);                                                       // 换模块时的「丢」是还回来,不是真丢
+		expect(end).not.toHaveBeenCalled();
+		made[0]._c.dispatchEvent(new Event('webglcontextlost'));        // 没人用着
+		expect(end).not.toHaveBeenCalled();
+		pool.acquire(cv(), ATTRS, real);
+		const own = made[made.length - 1];
+		own.lost = true; own._c.dispatchEvent(new Event('webglcontextlost'));
+		expect(end).toHaveBeenCalledTimes(1);
+	});
+
 	test('换了会话:图层重建(旧的随会话没了)', ()=>{
 		const pool = make();
 		const a = pool.acquire(cv(), ATTRS, real);
@@ -184,6 +217,100 @@ describe('上下文与图层的回收池', ()=>{
 		expect(pool.onPage()).toBe(false);
 		c.remove();
 	});
+});
+
+describe('睡下与叫醒(换走的模块留着渲染器与贴图)', ()=>{
+	const lend = (pool, c = cv())=>pool.acquire(c, ATTRS, real);
+
+	test('启动时的加载画面交进来:换下来以后,下一份加载画面用的还是那一套,不多建;换了会话、丢了上下文、重复交的不收', ()=>{
+		const pool = make(), P = { xrCompatible: true, antialias: false }, init = { colorFormat: 1, depthFormat: 0, scaleFactor: 1 };
+		const c = cv(), gl = new FakeGL(c, P), layer = { n: 'boot', opacity: 0.1 }, other = session = { id: 1, renderState: { layers: ['E', null] } }, binding = { s: session, g: gl }, give = (more = {})=>pool.take({ gl, attrs: P, session, binding, layer, init, ...more });
+		expect(give({ session: { id: 2 } })).toBe(false);
+		expect(give({ gl: null })).toBe(false);
+		expect(give({ gl: Object.assign(new FakeGL(cv(), P), { lost: true }) })).toBe(false);
+		expect(give()).toBe(true);
+		const n = made.length, next = ()=>{ const g = pool.acquire(cv(), { antialias: false, xrCompatible: true }, real), b = pool.bindingFor(session, g, ()=>'另建'); return { g, b, l: pool.layerFor(b, 'createProjectionLayer', { ...init }, ()=>({ n: '另建' })) }; };
+		other.renderState.layers[1] = layer;
+		const early = next();      // 还挂在会话上:图层不能给别人
+		expect([made.length, early.b === binding, early.l.n]).toEqual([n, true, '另建']);
+		pool.layerBack(early.l); lose(early.g);
+		other.renderState = { layers: ['E'] };      // 一换下来就能用,不等会话管家两秒后的清扫
+		const later = next();
+		expect([made.length, later.l === layer, layer.opacity]).toEqual([n, true, 1]);
+		expect(pool.take({ gl: later.g, attrs: P, session, binding, layer, init })).toBe(false);
+	});
+
+	test('睡下:建过的都还在显卡上,上下文与投影层让给下一个;轮回来叫醒,方法照旧管用', ()=>{
+		const pool = make(), a = lend(pool), tex = a.createTexture(), layer = proj(pool, bind(pool, a));
+		expect(pool.sleep(a)).toBe(true); expect(pool.sleep(a)).toBe(false);
+		expect(made[0].live.has(tex)).toBe(true); expect(a.isContextLost()).toBe(false); expect(a.getProgramParameter({})).toBe('linked');
+		const b = lend(pool);
+		expect(made.length).toBe(1); expect(proj(pool, bind(pool, b))).toBe(layer); expect(layers).toBe(1);
+		expect(pool.wake(a)).toBe(false);                       // 别人正用着
+		b.createBuffer(); expect(pool.sleep(b)).toBe(true);
+		expect(pool.stats()[0]).toMatchObject({ used: false, made: 0, sleepers: [{ made: 1, dirty: '' }, { made: 1, dirty: '' }] });
+		expect(pool.wake(a)).toBe(true); expect(pool.sound(a)).toBe(true);
+		expect(proj(pool, bind(pool, a))).toBe(layer);
+		const n = made[0].calls.length; a.useProgram(null); a.bufferData(1, 2); expect(made[0].calls.length).toBe(n + 2);
+		expect(a.createTexture()).toBeTruthy(); expect(pool.stats()[0].made).toBe(2);
+	});
+
+	test('来回换四十五次:上下文、投影层各一份,资源不见多', ()=>{
+		const pool = make(), all = [lend(pool)]; all[0].createTexture(); pool.sleep(all[0]);
+		for(let k = 1; k < 3; k += 1){ all.push(lend(pool)); all[k].createTexture(); pool.sleep(all[k]); }
+		for(let i = 0; i < 45; i += 1){
+			const gl = all[i % 3]; expect(pool.wake(gl)).toBe(true);
+			proj(pool, bind(pool, gl)); const rt = gl.createFramebuffer(); gl.deleteFramebuffer(rt); expect(pool.sleep(gl)).toBe(true);
+		}
+		expect([made.length, layers, made[0].live.size]).toEqual([1, 1, 3]);
+	});
+
+	test('睡着时:绑定、开关悄悄不做;写过一笔(建、传、改参数、画)就叫不醒;删自己的照删', ()=>{
+		const writes = { createTexture: null, bufferData: undefined, uniform1f: undefined, drawArrays: undefined };
+		Object.keys(writes).forEach((name)=>{
+			const pool = make(), a = lend(pool), tex = a.createTexture(), own = made[made.length - 1];
+			pool.sleep(a); const n = own.calls.length;
+			a.useProgram({}); a.bindTexture(1, tex); a.enable(1); expect(pool.sound(a)).toBe(true);
+			a.deleteTexture(tex); expect(own.live.size).toBe(0);
+			expect(a[name](1)).toEqual(writes[name]); expect(own.calls.filter((c)=>c[0] === name)).toHaveLength(0); expect(own.calls.length).toBe(n + 1);
+			expect(pool.sound(a)).toBe(false); expect(pool.wake(a)).toBe(false); expect(pool.stats()[0].sleepers[0].dirty).toBe(name);
+		});
+	});
+
+	test('睡着时真的还掉:只删自己的,正用着的那一家的状态与图层不碰', ()=>{
+		const pool = make(), a = lend(pool); a.createTexture(); pool.sleep(a);
+		const b = lend(pool), mine = b.createTexture(), layer = proj(pool, bind(pool, b)), touched = jest.spyOn(made[0], 'enable');
+		lose(a);
+		expect(Array.from(made[0].live)).toEqual([mine]); expect(touched).not.toHaveBeenCalled(); expect(a.isContextLost()).toBe(true);
+		expect(pool.stats()[0]).toMatchObject({ used: true, sleepers: [] }); expect(pool.stats()[0].layers).toHaveLength(1); expect(proj(pool, bind(pool, b))).not.toBe(layer);      // 那张还占着
+		expect(pool.wake(a)).toBe(false); expect(pool.sleep(a)).toBe(false); expect(b.isContextLost()).toBe(false);
+	});
+
+	test('上一家正在退场、还没来得及还:叫醒时替它还;还在页面上的不收', ()=>{
+		const pool = make(), a = lend(pool); pool.sleep(a);
+		const c = cv(); document.body.appendChild(c); const b = lend(pool, c); pool.leaving(c);
+		expect(pool.wake(a)).toBe(false); expect(b.isContextLost()).toBe(false);
+		c.remove(); expect(pool.wake(a)).toBe(true); expect(b.isContextLost()).toBe(true); expect(pool.stats()[0]).toMatchObject({ used: true, sleepers: [] });
+	});
+
+	test('上下文真的丢了:睡着的一起作废;没人正用着就不结束会话', ()=>{
+		const end = jest.fn(()=>Promise.resolve()); session = { id: 1, end };
+		const pool = make(), a = lend(pool), onLost = jest.fn(), gone = ()=>{ made[0].lost = true; made[0]._c.dispatchEvent(new Event('webglcontextlost')); };
+		a.canvas.addEventListener('webglcontextlost', onLost); pool.sleep(a); gone();
+		expect(onLost).toHaveBeenCalledTimes(1); expect(end).not.toHaveBeenCalled(); expect(pool.sound(a)).toBe(false); expect(pool.wake(a)).toBe(false);
+		lend(pool); expect(made.length).toBe(2);
+		const two = make(); made = []; const x = lend(two); two.sleep(x); const y = lend(two); gone();
+		expect([x.isContextLost(), y.isContextLost()]).toEqual([true, true]); expect(end).toHaveBeenCalledTimes(1);
+	});
+
+	test('会话没了:睡着的随闲着的上下文一起丢;平面上还挂着的画布说得出来', ()=>{
+		const pool = make(), c = cv(), a = lend(pool, c); document.body.appendChild(c); pool.sleep(a);
+		expect(pool.onPage()).toBe(true); c.remove(); expect(pool.onPage()).toBe(false);
+		session = null; lend(pool);
+		expect(made[0].lost).toBe(true); expect(pool.sound(a)).toBe(false); expect(pool.stats()).toEqual([]);
+	});
+
+	test('不是池里的上下文:睡不下、叫不醒', ()=>{ const pool = make(), gl = new FakeGL(cv(), {}); expect([pool.sleep(gl), pool.wake(gl), pool.sound(gl)]).toEqual([false, false, false]); });
 });
 
 describe('接到浏览器接口上', ()=>{

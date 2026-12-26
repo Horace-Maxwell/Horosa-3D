@@ -9,7 +9,7 @@ export default {
 	// 产物落到头显版仓库自己的 build/app(由构建脚本经 HOROSA_QUEST_APP_OUT 传入)。
 	// 给相对路径:umi 3 用 path.join(cwd, outputPath) 拼,绝对路径会被拼成源码树里的 Users/… 子目录(产物白白落错地方)
 	outputPath: process.env.HOROSA_QUEST_APP_OUT ? path.relative(__dirname, process.env.HOROSA_QUEST_APP_OUT) : 'dist-quest',
-	title: '星阙 3D',
+	title: 'Horosa 3D',
 	routes: [
 		{ path: '/', component: '@/quest/QuestApp' },
 	],
@@ -26,11 +26,39 @@ export default {
 			[/utils\/aiCaseShapeMigration$/, 'aiCaseShapeMigration'],
 			[/\/idleWarmQueue$/, 'idleWarmQueue'],
 			[/\/rsahelper$/, 'rsahelper'],
-			[/^node-forge$/, 'nodeForge'],
+			[/\/forgeLite$/, 'nodeForge'],
+			// 天文馆页与三维页里只有桌面版才有的几处:谁的天空、化成盘、经纬度地图、整页截图
+			[/\/SkySubject$/, 'skySubject'],
+			[/^\.\.\/(\.\.\/)*projection$/, 'projection'],
+			[/\/projection\/FlattenMenu$/, 'flattenMenu'],
+			[/\/skyMoment$/, 'skyMoment'],
+			[/\/GeoCoordModal$/, 'geoCoordModal'],
+			[/\/pageScreenshot$/, 'pageScreenshot'],
+			[/\/pageOwnExport$/, 'pageOwnExport'],
+			[/^\.\/skyExport$/, 'skyExport'],
 			[/\/backendIdentity$/, 'backendIdentity'],
 			[/scriptConvert\/(hantConverter|enConverter|jaConverter|en\/help\.json|ja\/help\.json)$/, 'uiConverter'],
+			// 平面盘(xr/flat)借桌面版的盘面画法:用不到的三分主星推运
+			[/\/utils\/triplicityRulers$/, 'triplicityRulers'],
 		].forEach(([request, stub])=>{
 			config.plugin(`quest-stub-${stub}`).use(webpack.NormalModuleReplacementPlugin, [request, path.join(__dirname, `src/quest/stubs/${stub}.js`)]);
+		});
+		// 这一版脚本里打进了哪些文件(前端源文件与依赖包):第三方声明按它列(scripts/notices.py),组装站点时读完就拿掉
+		config.plugin('quest-modules').use(class {
+			apply(compiler) {
+				compiler.hooks.emit.tap('quest-modules', (compilation)=>{
+					const files = new Set();
+					const add = (m)=>{
+						const f = (typeof m.nameForCondition === 'function' && m.nameForCondition()) || '';
+						const at = f.indexOf('/node_modules/');
+						if (at >= 0) { files.add(f.slice(at + 1)); } else if (f.startsWith(`${__dirname}/`)) { files.add(f.slice(__dirname.length + 1)); }
+						(m.modules || []).forEach(add);
+					};
+					compilation.chunks.forEach((c)=>c.getModules().forEach(add));
+					const text = JSON.stringify([...files].sort());
+					compilation.assets['modules.json'] = { source: ()=>text, size: ()=>text.length };
+				});
+			}
 		});
 		// 看分包里装了什么、谁带进来的:HOROSA_QUEST_STATS=<输出 json> 时写一份(平时不写)
 		if (process.env.HOROSA_QUEST_STATS) {

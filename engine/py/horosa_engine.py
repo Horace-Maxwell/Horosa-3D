@@ -11,22 +11,25 @@ import json
 import time
 
 import cherrypy  # 替身
+import serial_pool
+
+serial_pool.install()   # 赶在计算源码导入之前:线程池换成挨个做的(头显里起不了线程)
 
 # 接口路径 → (模块, 类, 方法)。路径与桌面版计算服务的挂载点一致。
 _SPEC = {
     '/': ('websrv.webchartsrv', 'WebChartSrv', 'index'),
     '/planetarium/state': ('websrv.webplanetariumsrv', 'PlanetariumSrv', 'state'),
+    '/planetarium/ephem': ('websrv.webplanetariumsrv', 'PlanetariumSrv', 'ephem'),
+    '/planetarium/events': ('websrv.webplanetariumsrv', 'PlanetariumSrv', 'events'),
     '/chart3d/state': ('websrv.webchart3dsrv', 'Chart3DSrv', 'state'),
     '/predict/pd3d': ('websrv.webpredictsrv', 'PredictSrv', 'pd3d'),
-    '/sky/events': ('sky_events', 'SkyEventsSrv', 'index'),   # 这三条是头显版自己的(桌面版没有)
+    '/qizhengelection/pan': ('websrv.webqizhengelectionsrv', 'QiZhengElectionSrv', 'pan'),
+    '/planetarium/cusps': ('house_cusps', 'HouseCuspsSrv', 'index'),   # 以下五条是头显版自己的(桌面版没有)
+    '/india/board': ('india_board', 'IndiaBoardSrv', 'index'),
+    '/sky/events': ('sky_events', 'SkyEventsSrv', 'index'),
     '/sky/eclipse': ('sky_events', 'SkyEventsSrv', 'eclipse'),
     '/sky/path': ('sky_events', 'SkyEventsSrv', 'path'),
 }
-
-# 纯数据、与时刻地点无关、头一次用到才读的表:做内存快照时先读好(亮星星表八千多颗,头显上要三四百毫秒)
-_TABLES = (
-    ('websrv.webplanetariumsrv', '_base_star_catalog'),
-)
 
 _HANDLERS = {}
 _IMPORT_MS = {}
@@ -64,30 +67,6 @@ def warm(path):
     """预先 import 某条路径的处理模块(不计算)。返回耗时毫秒。"""
     _handler(path)
     return _IMPORT_MS.get(path, 0)
-
-
-def load_tables():
-    """把上面那些表读进来(各自模块里有缓存,读过就不再读)。返回各表条数。"""
-    return [len(getattr(__import__(m, fromlist=[f]), f)()) for m, f in _TABLES]
-
-
-def export_stars():
-    """亮星星表(与时刻地点无关,坐标固定在 J2000)按列导出:构建时存成 stars.json,前端直接读,
-    天文馆每次取天象就不必把八千多颗星再传一遍(见 app/quest/engine/starCatalog.js)。"""
-    srv = __import__('websrv.webplanetariumsrv', fromlist=['PlanetariumSrv'])
-    rows = srv._base_star_catalog()
-    fields = list(rows[0])
-    if any(list(r) != fields for r in rows):
-        raise RuntimeError('star catalogue rows differ in shape')
-    return json.dumps({
-        'fields': fields,
-        'columns': [[r[f] for r in rows] for f in fields],
-        'counts': {
-            'catalogCount': len(rows),
-            'bsc5CatalogCount': len(srv._read_bsc5_catalog()),
-            'swissFixedStarCount': len(srv._read_star_catalog()),
-        },
-    }, ensure_ascii=False, separators=(',', ':'))
 
 
 def call(path, body_json):

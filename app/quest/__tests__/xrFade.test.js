@@ -1,5 +1,5 @@
 // 换模块的渐暗 / 新会话的渐亮(fade.js 计时;两种引擎各自套一个黑色小球)
-import { createFade, FADE_IN, FADE_OUT, HOLD_FRAMES } from '../xr/fade';
+import { createFade, DIP_IN, DIP_OUT, FADE_IN, FADE_OUT, HOLD_FRAMES, WARM_HOLD, WARM_IN, WARM_OUT, skipBlack } from '../xr/fade';
 
 const timers = ()=>{
 	const list = [];
@@ -19,14 +19,24 @@ test('新会话先全黑,画满几帧(场景稳了)才在 FADE_IN 秒里渐亮�
 	expect(f.mode).toBe('idle');
 });
 
+test('加载画面上画的已经是同一片天:下一次不从全黑开始,只管一次', ()=>{
+	skipBlack();
+	expect(createFade().dark).toBe(false); expect(createFade().dark).toBe(true);
+	skipBlack(); skipBlack(false);
+	expect(createFade().dark).toBe(true);
+});
+
 test('换模块:FADE_OUT 秒里渐暗,暗透了才退出(只退一次);卡一下(dt 很大)也不跳过整段渐变', ()=>{
 	const tm = timers();
 	const f = createFade({ startBlack: false, ...tm });
 	const done = jest.fn();
 	f.out(done);
-	f.step(5);   // 卡了 5 秒:按 0.1 秒算
-	expect(f.alpha).toBeCloseTo(0.1 / FADE_OUT, 6);
+	f.step(1 / 72);
+	expect(f.alpha).toBeCloseTo(1 / 72 / FADE_OUT, 6);
 	expect(done).not.toHaveBeenCalled();
+	const slow = createFade({ startBlack: false, fadeOut: 0.5, ...timers() });
+	slow.out(()=>{}); slow.step(5);   // 卡了 5 秒:按 0.1 秒算
+	expect(slow.alpha).toBeCloseTo(0.2, 6);
 	for(let i = 0; i < 100 && f.alpha < 1; i++){ f.step(1 / 72); }
 	expect(done).toHaveBeenCalledTimes(1);
 	expect(tm.list.length).toBe(0);   // 兜底的定时器撤掉
@@ -74,23 +84,44 @@ test('暗透了却没退出去:reveal 立即渐亮回来(不再等那几帧),兜
 	expect(done).toHaveBeenCalledTimes(1);
 });
 
-test('Babylon 黑幕(真 Babylon 7.54.3):挂在头显相机下、单独最后一组(射线那组之后)、深度测试恒通过、按透明件画、不可拾取、放大镜不画', ()=>{
-	// eslint-disable-next-line global-require
-	const path = require('path');
-	// eslint-disable-next-line global-require
-	const B = require(path.resolve(__dirname, '../../../node_modules/babylonjs/babylon.max.js'));
-	global.window.BABYLON = B;
-	// eslint-disable-next-line global-require
-	const { createFadeMesh } = require('../xr/babylonXR');
-	const scene = new B.Scene(new B.NullEngine());
-	const cam = new B.FreeCamera('xr-cam', new B.Vector3(0, 1.6, 0), scene);
-	const m = createFadeMesh(B, scene, cam, 1);
-	expect(m.parent).toBe(cam);
-	expect(m.renderingGroupId).toBe(6);
-	expect(m.material.depthFunction).toBe(B.Constants.ALWAYS);
-	expect(m.material.transparencyMode).toBe(B.Material.MATERIAL_ALPHABLEND);
-	expect(m.isPickable).toBe(false);
-	expect(m.metadata.questXR).toBe(true);
-	expect(createFadeMesh(B, scene, null)).toBeNull();
-	delete global.window.BABYLON;
+test('转之前暗一下:有人要就往下暗,没人再要马上往回亮;不挡着进出的渐变', ()=>{
+	const tm = timers();
+	const f = createFade({ startBlack: false, ...tm });
+	const go = (want)=>{ let n = 0, a = 0; do{ a = f.step(1 / 72, want); n += 1; }while((want ? a < 1 : a > 0) && n < 500); return n / 72; };
+	expect(f.dark).toBe(false);
+	expect(Math.abs(go(true) - DIP_OUT)).toBeLessThan(0.02);
+	expect([f.dark, f.alpha]).toEqual([true, 0]);
+	expect(Math.abs(go(false) - DIP_IN)).toBeLessThan(0.02);
+	expect(f.dark).toBe(false);
+	f.step(0.05, true);
+	const half = f.step(0.05, true);
+	expect(half).toBeGreaterThan(0.5);
+	expect(f.step(1 / 72)).toBeLessThan(half);      // 没再要:这一帧就开始亮
+	const dim = f.step(1 / 72, true);
+	const done = jest.fn();
+	f.out(done);      // 正暗着就要退出:接着往下暗,还要不要暗都一样
+	let was = dim;
+	for(let i = 0; i < 60 && !done.mock.calls.length; i += 1){ const a = f.step(1 / 72, i % 2 === 0); expect(a).toBeGreaterThanOrEqual(was); was = a; }
+	expect(done).toHaveBeenCalledTimes(1);
+	f.reveal();
+	for(let i = 0; i < 80; i += 1){ was = f.step(1 / 72); }
+	expect(was).toBe(0);
 });
+
+test('开场还黑着:算已经全黑(趁黑转,不必再暗一次)', ()=>{
+	const f = createFade();
+	expect(f.dark).toBe(true);
+	for(let i = 0; i < HOLD_FRAMES + 2; i += 1){ f.step(1 / 72); }
+	expect(f.dark).toBe(false);
+});
+
+test('换去的那一页还留着:五帧暗透,头位一量到、再黑一帧就亮,不到一成二秒亮完', ()=>{
+	const f = createFade({ startBlack: false, ...timers() }), done = jest.fn(); f.out(done, WARM_OUT);
+	let n = 0; while(!done.mock.calls.length && n < 50){ f.step(1 / 72); n += 1; }
+	expect(n).toBe(5);
+	const g = createFade({ hold: WARM_HOLD, fadeIn: WARM_IN }); let k = 0;
+	for(let i = 0; i < 3; i += 1){ g.step(1 / 72, false, false); } expect(g.alpha).toBe(1);      // 头位没量到:不算
+	while(g.alpha > 0 && k < 60){ g.step(1 / 72, false, true); k += 1; } expect(k).toBe(WARM_HOLD + Math.ceil(WARM_IN * 72));
+	const slow = timers(), h = createFade({ startBlack: false, ...slow }); h.out(()=>{}, WARM_OUT); expect(slow.list[0].ms).toBe(Math.round((WARM_OUT + 0.3) * 1000));
+});
+test('头位一直量不到:最多多黑十帧就照亮', ()=>{ const f = createFade({ hold: WARM_HOLD, fadeIn: WARM_IN }); let n = 0; while(f.alpha === 1 && n < 50){ f.step(1 / 72, false, false); n += 1; } expect(n).toBe(10 + WARM_HOLD + 1); });
