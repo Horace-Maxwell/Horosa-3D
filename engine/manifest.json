@@ -1,0 +1,45 @@
+{
+ "files": {
+  "boot.mjs": {
+   "bytes": 4833,
+   "sha256": "7c1567c41837384a650d159c5b1a8d62653f50786b2bfd16d17ecdde5433ebe7"
+  },
+  "horosa.pack.gz": {
+   "bytes": 9027482,
+   "sha256": "046d521f856bbd6ca877fd7f7bb54e24c9f7aa587fd8e329e69ba848fc99e20e"
+  },
+  "pyodide/pyodide-lock.json": {
+   "bytes": 119077,
+   "sha256": "5dc2fc119108bc148c7457dc86e7675b5c87e1cafd420b9c34c1eaef7b36c010"
+  },
+  "pyodide/pyodide.asm.mjs": {
+   "bytes": 1250310,
+   "sha256": "a15dda10b292b249e13142a09e9a58f4d438b9686314d7abb6132d782b21131b"
+  },
+  "pyodide/pyodide.asm.wasm": {
+   "bytes": 9597892,
+   "sha256": "e14d49ceca9b4a0e274ea918f3a898de2d3880b6e5573a6cfe1a2267ecc70329"
+  },
+  "pyodide/pyodide.mjs": {
+   "bytes": 17758,
+   "sha256": "1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70"
+  },
+  "pyodide/python_stdlib.zip": {
+   "bytes": 4464379,
+   "sha256": "35ef8f598c8a95184c435a9f37e418dd49ee23bbc4735c795b79cf85e071e9b6"
+  },
+  "snapshot-834e6d1c6396.bin.gz": {
+   "bytes": 6139530,
+   "sha256": "e6950b7e3def68a0c1e7fd9524af18a2c983fc94e2e7813ed113d11dd7722ad2"
+  },
+  "worker.mjs": {
+   "bytes": 5148,
+   "sha256": "bb1b189e2e7513ca0992fc428f5318bdd8fe4f64e34cc837dded7c2c4bab3a23"
+  }
+ },
+ "inputs": "0655181c3129d976ece1badccd4831f892f2107ba59c60ae87fe3af2be69e0ff",
+ "pyodide": "314.0.8",
+ "snapshot": "snapshot-834e6d1c6396.bin",
+ "source": "horosa.pack.gz",
+ "version": "0.2.0"
+}
