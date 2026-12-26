@@ -127,6 +127,16 @@ def published(quest, ref):
     return any(b.startswith(r + '/') for b in held for r in remotes)
 
 
+def queued(quest, ref):
+    """还没推上去,但确实是公开仓自己的下一份:这个检出的远端全是公开仓,提交接在已经推上去的后面、也在本地分支上。
+    只有这一种不拦:公开仓推不推不归头显版管,不等它;别处来的提交照样拦。"""
+    repo = host_repo(quest)
+    urls = [git(repo, 'remote', 'get-url', r) or '' for r in (git(repo, 'remote') or '').split()]
+    if not urls or not all(PUBLIC.search(u) for u in urls) or not git(repo, 'branch', '--contains', ref, '--format=%(refname:lstrip=2)'):
+        return False
+    return any(git(repo, 'merge-base', '--is-ancestor', b, ref) is not None for b in (git(repo, 'branch', '-r', '--format=%(refname:lstrip=2)') or '').split() if '/' in b)
+
+
 def quest_faults(quest):
     dirty = git(quest, 'status', '--porcelain')
     return ['本仓查不出状态'] if dirty is None else ['本仓有未提交的改动:' + few([x[3:] for x in dirty.split('\n')])] if dirty else []
@@ -156,11 +166,13 @@ def stamp(quest, site, src):
     key = read(os.path.join(src, '.horosa-ref')).split()
     ref = key[0] if key and re.match(r'[0-9a-f]{40}$', key[0]) else 'snapshot'
     cfg = json.loads(read(os.path.join(quest, 'config', 'quest_release.json')))
-    blocked = quest_faults(quest)
+    blocked, notes = quest_faults(quest), []
     if ref == 'snapshot':
         blocked.append('主仓源码是一份快照(HOROSA_WORKTREE),不是公开提交')
     else:
-        if not published(quest, ref):
+        if not published(quest, ref) and queued(quest, ref):
+            notes.append('主仓提交 %s 还没推到 GitHub:推上去之前,别人照公开源码构建不出这一份' % ref[:9])
+        elif not published(quest, ref):
             blocked.append('主仓提交 %s 不在公开仓里(刚推上去的,先到 %s 跑 git fetch)' % (ref[:9], host_repo(quest)))
         blocked += pin_faults(quest, ref) + source_faults(quest, src, ref) + package_faults(os.path.join(src, UI), os.path.join(os.path.dirname(site), 'app', 'modules.json'))
     engine = os.path.join(site, 'engine')
@@ -169,7 +181,7 @@ def stamp(quest, site, src):
         inputs = build_engine.inputs_of(tree, cfg)
     if build_engine.flaws(engine) or json.loads(read(os.path.join(engine, 'manifest.json'))).get('inputs') != inputs:
         blocked.append('计算引擎包不是从这一份源码做的')
-    return {'horosa': ref, 'quest': git(quest, 'rev-parse', 'HEAD') or '', 'version': cfg['version'], 'blocked': blocked, 'files': digests(site)}
+    return {'horosa': ref, 'quest': git(quest, 'rev-parse', 'HEAD') or '', 'version': cfg['version'], 'blocked': blocked, 'notes': notes, 'files': digests(site)}
 
 
 def faults(quest, site, source):
@@ -214,6 +226,8 @@ def main():
         with open(source, 'w', encoding='utf-8') as fh:
             json.dump(made, fh, ensure_ascii=False, indent=1, sort_keys=True)
         print('这一份可以发布' if not made['blocked'] else '这一份只能试用,不能发布:\n  ' + '\n  '.join(made['blocked']))
+        for n in made['notes']:
+            print('  提醒:' + n)
         return
     bad = faults(quest, site, source)
     if bad:

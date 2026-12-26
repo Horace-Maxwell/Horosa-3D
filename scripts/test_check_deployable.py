@@ -164,11 +164,13 @@ class Deployable(unittest.TestCase):
         self.src = self.expand(HOROSA_REF=ref)
         self.make()
         self.refuses('不是 HOROSA_REF 钉住的那个')
-        self.refuses('不在公开仓里')
         put(self.quest, 'HOROSA_REF', ref)
         commit(self.quest)
         self.make()
-        self.refuses('不在公开仓里')
+        code, said, pushed = self.deploy()                   # 公开仓自己的下一份,只是还没推:不等它,记一句提醒
+        self.assertEqual(code, 0, said)
+        self.assertIn('还没推到 GitHub', json.loads(chk.read(self.site + '.source'))['notes'][0])
+        os.remove(self.pushed)
         git(self.host, 'remote', 'add', 'inner', 'https://example.test/Horosa-MacOS.git')      # 别的远端上有,不算
         git(self.host, 'update-ref', 'refs/remotes/inner/main', ref)
         self.make()
@@ -176,6 +178,17 @@ class Deployable(unittest.TestCase):
         git(self.host, 'update-ref', 'refs/remotes/origin/main', ref)
         self.make()
         self.assertEqual(self.deploy()[0], 0)
+        self.assertEqual(json.loads(chk.read(self.site + '.source'))['notes'], [])
+
+    def test_commit_from_elsewhere(self):
+        git(self.host, 'checkout', '-q', '--orphan', 'stray')          # 不接在公开历史后面的提交:远端全是公开仓也不算
+        put(self.host, 'Horosa-Web/astropy/websrv/a.py', 'X = 3\n')
+        ref = commit(self.host)
+        put(self.quest, 'HOROSA_REF', ref)
+        commit(self.quest)
+        self.src = self.expand(HOROSA_REF=ref)
+        self.make()
+        self.refuses('不在公开仓里')
 
     def test_quest_changes(self):
         put(self.quest, 'app/quest/QuestApp.js', 'edited')

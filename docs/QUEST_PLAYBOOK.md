@@ -9,7 +9,7 @@
 > **头显版需要的主仓改动不进星阙仓**:写成补丁放 `app/host/horosa-hooks.patch`(现为天文馆页面的桥与「换画法」口子、星历块的取法、
 > 3D 星盘 / 主限天球的拾取与详情出口、浑天仪恒星黄道盘的宫位),展开源码后由 `horosa_src.sh` 打上;打不上(主仓同一处改过)就当场报错,在新底稿上重做补丁。
 > 挪 `HOROSA_REF` 只为跟进星阙公开版本身的更新;主仓还没发布的改动用 `scripts/host_snapshot.sh` 抄一份快照(只读主仓),再 `HOROSA_WORKTREE=build/host-snapshot HOROSA_SRC_DIR=build/horosa-next` 构建 / 测试;
-> 每次构建最后由 `scripts/check_deployable.py --stamp` 写 `build/site.source`(JSON:主仓提交、本仓提交、版本、不能发的原因、文件摘要),当场打印这一份能不能发;`deploy_pages.sh` 发之前拿要发的那一份再对一遍。快照、没提交的改动都不肯发 —— 发版只认 `HOROSA_REF`。
+> 每次构建最后由 `scripts/check_deployable.py --stamp` 写 `build/site.source`(JSON:主仓提交、本仓提交、版本、不能发的原因、文件摘要),当场打印这一份能不能发;`deploy_pages.sh` 发之前拿要发的那一份再对一遍。快照、没提交的改动都不肯发 —— 发版只认 `HOROSA_REF`。钉住的提交是公开仓自己的、只是还没推上去时不拦,打印一句提醒(公开仓推不推不归头显版管,不等它);别处来的提交照样拦。
 > `export_public.sh` 在补丁打不上 `HOROSA_REF` 时也不导出。
 > **不随发布走的文件**:主仓里有一批标了记号的,展开快照时由 `engine/release_filter.py --strip` 整份或整段去掉,构建前 `--check` 再查一遍,引擎包也过一遍。
 > **改完构建树里的主仓文件,先 `scripts/make_host_patch.sh` 重做补丁,再跑任何会调 `horosa_src.sh` 的脚本**,否则改动会被重新展开盖掉。
