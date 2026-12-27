@@ -54,7 +54,7 @@ test('整站对照表:桌面版还是只在切语言档时按需载入;英文档
 	});
 	const m = require('../stubs/uiConverter');
 	expect(m.default).toBeNull();                              // 繁体 / 日文档:没有对照表,原样显示
-	expect(m.toEn('天体清单', 'planetarium')).toBe('Body List');
+	expect(m.toEn('天体清单', 'planetarium')).toBe('Object List');
 	['toHant', 'toJa', 'setHelpTable'].forEach((k)=>expect(m[k]).toBeUndefined());
 	// 桌面版的语言设置(它自己的存储键)头显版从不写
 	const mine = walk(path.join(SRC, 'quest')).map((f)=>fs.readFileSync(f, 'utf8')).join('\n');

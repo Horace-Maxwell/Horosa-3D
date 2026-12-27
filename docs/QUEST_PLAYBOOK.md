@@ -66,7 +66,7 @@ bash engine/verify/verify_engine.sh <输出目录>/engine [工作目录]
 - **线程池替身**(`py/serial_pool.py`):排宫位的 `perchart_parts/houses.py` 在南半球用涵义星座时叫 `multiprocessing.dummy.Pool`,Pyodide 里起不了线程,换成挨个算,只在头显里换。桌面版源码别处新用了线程或进程,`verify/pool_selftest.py` 会报。
 - **比较器**许排盘接口的主限表里弧相等的几行先后不同;同一位置上的弧仍要相等,反例在 `compare_selftest.py`。
 - 新加一条引擎接口:`horosa_engine.py` 的 `_SPEC`、`app/quest/engine/routes.js`、`engine/verify/cases.py` 三处一起(缺用例时打包当场失败)。
-- 星历只带 1200–2999 年(`sepl/semo/seas` 的 `_12/_18/_24` 九个文件):头显版日期选择器的范围就是这段。**加年代必须三类文件一起加**(只加行星文件 → 月亮 / 小行星缺表 → 凯龙等取不到 → 计算服务报 `param error`;12-08 实测踩过)。
+- 星历只带 1200–2999 年(`sepl/semo/seas` 的 `_12/_18/_24` 九个文件):头显版日期选择器的范围就是这段。**加年代必须三类文件一起加**(只加行星文件 → 月亮 / 小行星缺表 → 凯龙等取不到 → 计算服务报 `param error`;12-08 实测踩过)。3000 年以前起头的一段借着手上那份文件能伸到约 3003 年,再远整段不给;快放一次要七年,所以要之前由 `engine/ephemEdge.js` 收进起讫(装在 `EphemerisStore` 上,拆引擎接口时一起拆)。一整年的轨迹不收短:短了会画到数据外面去,2999 年下半年起不画。
 
 ### 2.1 「数值等价」合同(为什么不是逐字节)
 
@@ -155,7 +155,7 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
   - **时间走着时一秒至多重画两回**:指纹比的是排好的版面(`panelSignature(layout)`),走着的钟点只写在首页与时间页上,别的页写快慢。走没走、多快以 `state.speed`(引擎真的倍数)为准,不看哪一颗亮着:平面页面的 360、1000 倍不在头显的单子里。
   - **3D 星盘换画法的那几拍**(`state.swapping`):首页与「时间」页照旧摆着原来那几颗、都点不着。两种画法的「加一小时」在同一个位置,一个转天、一个改出生时间,换到一半绝不能换成另一件事。
   - 画布拿不到时不进沉浸(用手时没有 B 键,进去了也出不来)。
-- **「命盘」页**(`xr/chartPage.js`,动作 `chart:*`):装好的应用从头到尾在头显里,看不到平面那一页,所以录生日、敲城市名、选时区、宫制与黄道、起盘、保存、载入、删除都在这里。「起盘」只是看,「保存」才存;名字自动取「日期 地点」、跟着语言与改动走;满 200 个就不收新的(平面那一页也一样),读不懂的旧记录原样留着。敲到一半的在 `QuestApp` 里记着,收起面板、换语言都不丢;换模块、回首页时小页收起,真改过的草稿留着(`isEdited`),点了「新建」一格没动的不留。**存着的生日、时刻、地点只有「保存」「覆盖原来的」「删除」动得了**:改名只改名字,挪时间只是看。
+- **「命盘」页**(`xr/chartPage.js`,动作 `chart:*`):装好的应用从头到尾在头显里,看不到平面那一页,所以录生日、敲城市名、选时区、宫制与黄道、起盘、保存、载入、删除都在这里。「起盘」只是看,「保存」才存;名字自动取「日期 地点」、跟着语言与改动走;满 200 个就不收新的(平面那一页也一样),读不懂的旧记录原样留着。敲到一半的在 `QuestApp` 里记着,收起面板、换语言都不丢;换模块、回首页时小页收起,真改过的草稿留着(`isEdited`),点了「新建」一格没动的不留。草稿另存一份在本机(`questStore.draftShelf`):系统手势一捏就退出应用,再打开还在;起了盘、存下、点「不改了」或删掉它照着的那盘就没了。多存一样东西就要改 `site/privacy.html` 的清单。**存着的生日、时刻、地点只有「保存」「覆盖原来的」「删除」动得了**:改名只改名字,挪时间只是看。
 - **「关于」**(「更多」页里,`xr/aboutPage.js`):版本、隐私、AGPL 声明、源代码地址、第三方清单。许可那段话要与 `AboutPanel.js` 一字不差(测试对着)。
 - **「命盘时刻」与「此刻」**:天文馆的「命盘时刻」只回时间、不动看天的地方,点一下正看着的那一盘则连地点一起回;浑天仪的「此刻」挪的是天,不改命盘。
 - **替人转**(找星、天象、带着看、锁定、解锁后摆正):站在里头、要转 30° 以上时先暗下去(0.08 秒),全黑那一帧一步转到,再亮回来(0.14 秒);30° 以内平着转。从外面看时转的是面前的球、看得见房间时,都不暗。卡片、面板、手不罩住。「暗着」要每帧重新要(`fade.step(dt, dip)`):人自己转了、换看法、系统菜单盖上来都会自己亮回来。`lookAt(at, done)` 的 `done` 一定只叫一次。快放时(`target.still()`)锁着也先不跟着转,停下来再转回去 —— 不然锁着月亮看一天一步,每两三秒就黑一次。
@@ -408,7 +408,8 @@ node scripts/site_check.mjs <playwright-core 目录> <chrome-headless-shell> htt
 - 浑天仪上「选中的那颗」总会画,一开场就算选中太阳:去掉一颗星时先把它放开,不然点了没有动静。
 - 容许度:命盘的那一套松手后重新排盘,只交与缺省不同的几颗;浑天仪挪了时刻以后按默认的容许度(与桌面版同)。容许度表是抄的,单测对着桌面版 AstroOrbSetting 比,桌面版改了会报。
 - 简洁画法在沉浸期间改设置不整场重建(plainLight.js):只动变了的那几样,字图一帧最多画 2 毫秒;换了时刻、地点、配色仍交给桌面版重建。单测拿真的 Astro3D 从头搭一台对着比;桌面版给 applyOption 添了新选项,要在 EFFECT 表里补一行,没补的照旧整场重建,只是慢。
-- 简洁画法的恒星光点合成一次画(plainStars.js):原来的精灵留在场景里不画,退出时放回。桌面版若改 makeStarSprite 的浓淡,这里的着色器要跟着改。
+- 简洁画法的恒星光点合成一次画(plainStars.js):原来的精灵留在场景里不画,退出时放回。桌面版若改 makeStarSprite 的浓淡,这里的着色器要跟着改。星名在这里排(`names()`):行星名牌先占位置,二十八宿、北斗、北极其次,别的从亮到暗,会压着已经写了的就不写;行星名牌重画完、换语言以后都要重排。
+- 星盘上的恒星名由计算服务给(flatlib 的 `STAR_NAMES`),界面源码里没有:英文表由 `make_ui_en.mjs` 另外从那张表收;桌面版加了星,重做表就跟上,缺英文单测会报。
 - 写测试要用真的粗线类时,在 jest.mock('three') 里并进 helpers/fatLines.js 给的那几样。
 
 **3D 星盘:解盘与信息卡**
@@ -657,7 +658,9 @@ node scripts/quest_boot.mjs 'http://localhost:8814/?xr' /tmp/old.json hot=5 cold
 - App metadata → Name:Manage languages 里加 Simplified Chinese (China),加完会自动切到中文页;名称、短描述、长描述、五个关键词中英各填一遍。
 - Specs:舒适度 **Comfort: Moderate**(握拳转天、飞过星星都算画面在动;0.1.3 报的是 Comfortable);Purchase-blocked devices 是 Quest、Quest 2、Quest Pro;输入 Touch controller and Hands;语言 English and Chinese (China)。
 - Assets:中英两页各传四张封面与五张截图;图标只在英文页有,中文页不传。截图要**一张一张按顺序传**:五张一起传,先传完的排在前面,而且拖不动。
-- Build:草稿一开始勾着 Use Live binary(线上那个旧包),新包传到正式渠道以后去掉勾、选新包。
+- 传包:Distribution → Builds → Upload new build,渠道选 LIVE、**Release option 留在 Draft**(选 Publish 就直接发出去了),更新说明中英各一段;机型默认 Quest 3 family + Future devices。传完回到提审草稿的 Build 页,去掉 Use Live binary、选新包、Save changes(只有正式渠道里的草稿包能选)。
+- 新包传完 Meta 会自动跑恶意软件与安全两项检查,跑完之前 Submit for Review 是灰的(鼠标停在上面会写原因);结果在那个包的 Test results 页。0.1.3 那回有一条黄色提醒「Application allows backup of private data」,照样过审。
+- 用工具往页面里塞文件时,安装包的类型要标成 `application/vnd.android.package-archive`,标成别的会报「Incorrect file format」。
 - Submission:给审核员的说明写清先卸旧版、只支持 Quest 3 / 3S、首次要联网、怎么操作、实测帧率。
 - 审核通过以后不会自己上线,由账号持有人在后台点发布或定日子。
 

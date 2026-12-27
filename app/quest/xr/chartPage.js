@@ -3,6 +3,7 @@
 //   reduceChart(st, 键, env) → { st, fx }     点一下以后的状态,和要应用去办的事(纯函数)
 //   chartRows(st, env)       → 面板的行(版面见 xrPanel.js 的 layoutRows)
 //   createChartPage()        记着状态、替 reduceChart 办事(查城市隔一会儿才查)。整个应用一份:收起面板、换语言都还在;换模块、菜单回首页时小页收起,改过的草稿留着(fresh)
+//                            退出应用再打开,改过的草稿也还在(shelf = questStore 的 draftShelf;系统手势一捏就退出,敲到一半的生日不能没了)
 // env = { profile, profiles, options:{ hsys, zodiacal, siderealAyanamsa }, computing, failure, now(毫秒),
 //         apply(命盘), save(命盘, 要不要重算, 正看着的改成什么样:不给就是存的那份) → 存进去没有, remove(id), setOptions(值) }
 // 存着的日期、时刻、地点只有点「保存 / 覆盖原来的」才会变
@@ -34,11 +35,11 @@ export const sameMoment = (a, b)=>a.date === b.date && normalizeTime(a.time) ===
 
 // ---------- 改到一半的命盘 ----------
 /** 真改过的草稿(刚点「新建」、一格没动的不算) */
-export const isEdited = (st)=>!!st && !!st.draft && st.draft !== st.blank;
-// 退回来时草稿与正看着的是一回事:不留,不然一直挂着一张没起的盘
+export const isEdited = (st)=>!!st && !!st.draft && (!!st.held || st.draft !== st.blank);
+// 退回来时草稿与正看着的是一回事:不留,不然一直挂着一张没起的盘。没存成的那一份(held)例外:本机上只有这一份草稿
 const idle = (st, env)=>{
 	const a = st.draft, b = env.profile;
-	return !!a && (!isEdited(st) || (sameMoment(a, b) && sameReading(a, b) && (a.zoneAuto !== false) === (b.zoneAuto !== false) && (!a.name || a.name === b.name)));
+	return !!a && !st.held && (!isEdited(st) || (sameMoment(a, b) && sameReading(a, b) && (a.zoneAuto !== false) === (b.zoneAuto !== false) && (!a.name || a.name === b.name)));
 };
 function edit(st, env, patch){
 	const was = here(st, env), next = { ...was, ...patch };
@@ -66,7 +67,7 @@ export function reduceChart(was, key, env){
 	switch(verb){
 	case 'back': return st.view === 'coords' ? { st: go(st, 'place', CLEAN), fx: [{ do: 'warm' }] } : none(go(idle(st, env) ? { ...st, draft: null } : st, 'main', CLEAN));
 	// 换到哪一小页
-	case 'new': { const draft = { ...p, id: null, name: '' }; return none(go({ ...st, draft, blank: isEdited(st) ? null : draft }, 'when', { field: 'year' })); }
+	case 'new': { const draft = { ...p, id: null, name: '' }; return none(go({ ...st, draft, held: false, blank: isEdited(st) ? null : draft }, 'when', { field: 'year' })); }
 	case 'when': return none(go(st, 'when', { field: 'year' }));
 	case 'place': return { st: go(st, 'place', CLEAN), fx: [{ do: 'warm' }] };
 	case 'coords': return none(go(st, 'coords', { ...CLEAN, field: 'lat', geo: geoOf(p.place) }));
@@ -98,7 +99,7 @@ export function reduceChart(was, key, env){
 	}
 	// 存过的命盘
 	case 'load': { const hit = (env.profiles || []).find((x)=>x.id === arg); return hit ? { st: go({ ...st, draft: null }, 'main'), fx: [{ do: 'apply', p: hit }] } : none(st); }
-	case 'drop': return armedAt(st, env) === arg ? { st: { ...st, armed: null }, fx: [{ do: 'remove', id: arg }] } : none({ ...st, armed: { id: arg, at: env.now } });
+	case 'drop': return armedAt(st, env) === arg ? { st: { ...st, armed: null, draft: st.draft && st.draft.id === arg ? null : st.draft }, fx: [{ do: 'remove', id: arg }] } : none({ ...st, armed: { id: arg, at: env.now } });
 	// 起盘 / 保存
 	case 'undo': return none(go({ ...st, draft: null }, 'main'));
 	case 'cast': case 'save': case 'save-new': {
@@ -220,16 +221,17 @@ const VIEWS = {
 };
 export const chartRows = (st, env)=>(VIEWS[st.view] || VIEWS.main)(st, env);
 
-export function createChartPage({ search = searchPlaces, warm = warmPlaces } = {}){
-	let st = freshChart();
+export function createChartPage({ search = searchPlaces, warm = warmPlaces, shelf = null } = {}){
+	let st = { ...freshChart(), draft: shelf ? shelf.read() : null }, kept = st.draft;
+	const keep = (env)=>{ if(st.held && !st.draft){ st = { ...st, held: false }; } const d = !st.draft || (env && idle(st, env)) ? null : st.draft; if(shelf && d !== kept){ kept = d; shelf.write(d); } };      // 改了又改回去的不算
 	const finder = createFinder({ search, warm, put: (found)=>{ st = { ...st, found, finding: false, page: 0 }; } });
-	const run = (f, env)=>{
+	const run = (f, env, had)=>{
 		if(f.do === 'find'){ finder.find(f.q, here(st, env).date); }
 		else if(f.do === 'warm'){ finder.warm(); }
 		else if(f.do === 'apply'){ env.apply(f.p); }
 		else if(f.do === 'remove'){ env.remove(f.id); }
 		else if(f.do === 'options'){ env.setOptions(f.values); }
-		else if(f.do === 'save' && !env.save(f.p, f.recalc, f.shown)){ st = { ...st, said: { k: 'nosave' } }; }
+		else if(f.do === 'save' && !env.save(f.p, f.recalc, f.shown)){ st = { ...st, draft: st.draft || had, held: !!(st.draft || had), said: { k: 'nosave' } }; }      // 没存成:改的那份还在手里,也还留在本机
 	};
 	return {
 		get state(){ return st; },
@@ -239,10 +241,13 @@ export function createChartPage({ search = searchPlaces, warm = warmPlaces } = {
 		// 敲过字还没办:日期、地点敲到一半,名字改了还没点「好」
 		typing: ()=>!!st.typed || (st.view === 'place' && !!st.query) || (st.view === 'name' && st.text !== st.was),
 		act(key, env){
-			const out = reduceChart(st, key, env);
+			const out = reduceChart(st, key, env), had = st.draft;
 			st = out.st;      // 先记下,再让应用去办:办的当口面板可能就来读
 			if(st.view !== 'place'){ finder.stop(); }
-			out.fx.forEach((f)=>run(f, env));
+			out.fx.forEach((f)=>run(f, env, had));
+			keep(env);
 		},
+		// 这一盘在别处删掉了:照着它改到一半的那份也不留
+		forget(id){ if(st.draft && st.draft.id === id){ st = { ...st, draft: null }; keep(); } },
 	};
 }

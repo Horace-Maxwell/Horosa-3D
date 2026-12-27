@@ -93,6 +93,6 @@ export function plainTarget(a, alive, onBack = null){
 		legible: { widthPx: 2.6, opacityFloor: 0.5 },
 		insideHide: ()=>chart3dInsideHide(a),
 		// 沉浸里换语言:窗口的逐帧回调可能不走(经事件的重画要等退出),当场重画名牌
-		repaintLabels: ()=>repaintTextSprites(),
+		repaintLabels: ()=>{ repaintTextSprites(); light.stars.names(); },
 	};
 }

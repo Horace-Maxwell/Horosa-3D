@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import * as AstroConst from '../../constants/AstroConst';
 import { ChartOptKey, STYLE_PLAIN, defaultChartOpt } from '../../components/astro3d/astro3dMain/sceneConst';
 import { plainTarget } from '../xr/skyball/plainLook';
+import { nameBox } from '../xr/skyball/plainStars';
 import { sameSky } from '../xr/skyball/plainLight';
 import { createLegibility } from '../xr/legible3';
 import { heldFigures } from '../xr/three/heldFigures';
@@ -171,6 +172,31 @@ describe('恒星合成一次画', ()=>{
 		// 哪几层露着:简洁画法缺省收起其它恒星与摇光起宿那一套
 		expect(s.u.u_on.value).toEqual([0, 1, 1, 1, 0]);
 		w.a.applyOption('隐藏其它恒星', false); expect(s.u.u_on.value).toEqual([1, 1, 1, 1, 0]);
+	});
+	test('星名:写出来的两两不相叠;北斗、二十八宿一个不少,挤在一起的只留亮的;收起的层不占位置;天顶朝上、收起再放出来都跟从头搭的一样;退出后平面上全在', async ()=>{
+		const on = { '星名': true, '隐藏其它恒星': false }, w = world({ opt: on }), s = w.light.stars, dir = new THREE.Vector3();
+		const box = (x)=>nameBox(x.tag, dir.copy(x.grp.position).transformDirection(w.a.group.matrixWorld), x.grp.position.length()), named = ()=>s.items.filter((x)=>x.tag && x.tag.visible && w.a.starGroups()[x.k].visible);
+		const clear = ()=>{ const list = named().map(box); for(let i = 0; i < list.length; i += 1){ for(let j = 0; j < i; j += 1){ const a = list[i], b = list[j], turn = Math.abs(((a.yaw - b.yaw) % 360 + 540) % 360 - 180) * Math.cos((a.alt + b.alt) / 2 * Math.PI / 180); if(turn < a.w + b.w && Math.abs(a.alt - b.alt) < a.h + b.h){ return false; } } } return true; };
+		const hidden = s.items.filter((x)=>x.tag && !x.tag.visible && w.a.starGroups()[x.k].visible);
+		expect(clear()).toBe(true); expect(hidden.length).toBeGreaterThan(0); expect(named().length).toBeGreaterThan(70); expect(hidden.every((x)=>x.k !== 1)).toBe(true);
+		// 行星名牌也占着位置;换了要显示的行星,星名跟着重排
+		const free = ()=>{ const list = s.taken(); return list.length > 5 && named().every((x)=>{ const b = box(x); return list.every((t)=>Math.abs(((t.yaw - b.yaw) % 360 + 540) % 360 - 180) * Math.cos((t.alt + b.alt) / 2 * Math.PI / 180) >= t.w + b.w || Math.abs(t.alt - b.alt) >= t.h + b.h); }); };
+		expect(free()).toBe(true); w.a.setParams(setup({ planets: ALL })); expect(free()).toBe(true); expect(clear()).toBe(true); w.a.setParams(setup()); expect(free()).toBe(true);
+		const of = (id)=>s.items.find((x)=>x.grp.planet.id === id && x.k === 0);
+		expect([of('Shaula').tag.visible, of('Lesath').tag.visible]).toEqual([true, false]);
+		w.a.applyOption('天顶朝上', true); expect(clear()).toBe(true); await alike(w, { opt: { ...on, '天顶朝上': true } });
+		w.a.applyOption('隐藏28宿距星', true); await alike(w, { opt: { ...on, '天顶朝上': true, '隐藏28宿距星': true } });
+		// 立着的时候换一盘:整场重建,照立好的朝向排
+		const shown = ()=>s.items.filter((x)=>x.tag).map((x)=>x.tag.visible), settled = ()=>{ const was = shown(); s.names(); expect(shown()).toEqual(was); };
+		w.a.setParams(setup({ chart: CHARTS.south })); expect(clear()).toBe(true); expect(free()).toBe(true); settled();
+		// 四轴的字牌归连线那一组时,也让开
+		expect(w.a.axesGroup.children.filter((o)=>o.isSprite).length).toBe(4); expect(s.taken().length).toBe(w.a.planetMap.size + 4);
+		// 每帧来问的时候:只撤不添,让出来的地方当场补上;球歪过去、停稳了才重排
+		const runs = jest.spyOn(s, 'names'); w.light.step(); w.a.setParams(setup({ chart: CHARTS.south, planets: [] })); expect(w.light.todo.length).toBe(0); expect(runs).toHaveBeenCalled(); expect(s.taken().length).toBe(4); settled();
+		runs.mockClear(); w.light.step(); w.light.step(); expect(runs).not.toHaveBeenCalled();
+		w.shell.rotation.x = 0.6; w.shell.updateMatrixWorld(true); w.light.step(); expect(runs).not.toHaveBeenCalled(); w.light.step(); expect(runs).toHaveBeenCalledTimes(1); w.light.step(); expect(runs).toHaveBeenCalledTimes(1); expect(clear()).toBe(true);
+		w.shell.rotation.y = 1; w.shell.rotation.x = 0; w.shell.updateMatrixWorld(true); w.light.step(); w.light.step(); expect(runs).toHaveBeenCalledTimes(2); w.shell.rotation.y = 2; w.shell.updateMatrixWorld(true); w.light.step(); w.light.step(); expect(runs).toHaveBeenCalledTimes(2);
+		const tags = s.items.map((x)=>x.tag); w.close(); expect(tags.every((x)=>!x || x.visible)).toBe(true);
 	});
 	test('拖着杆只改几个数:不重建、不存、精灵不动;松手才落到精灵上', ()=>{
 		const w = world(), s = w.light.stars, d = dots(w.a)[0], was = [d.scale.x, d.parent.position.length()], built = s.mesh, ver = s.mesh.geometry.attributes.a_at.data.version, put = jest.spyOn(Storage.prototype, 'setItem');

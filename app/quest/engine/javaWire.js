@@ -18,7 +18,7 @@ import { PD_SYNC_REV as PD_WIRE_REV } from '../../utils/primaryDirectionSync';
 
 // 与服务层常量同值(测试从源码核对);主限法协议代次直接用主仓前端那一个
 export { PD_WIRE_REV };
-export const RUNTIME_VERSION = '3.17.0-runtime1';
+export const RUNTIME_VERSION = '3.18.0-runtime1';
 export const GUOLAO_LIFE_REV = 'life_cotrans_v5_gumao_custom';
 export const SU28_MODE_ZHENG_SIDEREAL = 4;
 

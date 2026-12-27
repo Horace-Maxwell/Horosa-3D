@@ -2,6 +2,7 @@
 // 「恒星大小」拖来拖去几乎看不出变化。这里把光点合成一次画,大小、远近、亮度、颜色都只是几个数:拖着杆也不重建。
 // 精灵留在场景里、只是不画(也就不必隔几帧替一百多颗量一遍大小);大小与位置照旧写在精灵与组上,退出后平面接着用。
 // 缺省大小时与原来一样(该放大的照样放大),拖杆在这个大小上按比例变。
+// 星名:挨得近的两颗名字会叠在一起(桌面版可以拉近看,头显里不行)。行星名牌先占着位置;二十八宿、北斗、北极先写,别的从亮到暗写,压着已经写了的就不写;指着它时信息卡照样有名字。
 import * as THREE from 'three';
 import { RING, AMBIENT_INTENSITY_DEFAULT, colorToHex } from '../../../components/astro3d/astro3dMain/sceneConst';
 
@@ -49,7 +50,19 @@ export const starScale = (opt)=>Math.max(0.3, (Number(opt['恒星半径']) || RA
 /** 「恒星距离行星圈」→ 恒星壳的半径(桌面版 starRadius) */
 export const starShell = (a, opt)=>a.radius * RING.star + (Number(opt['恒星距离行星圈']) || 0) - 50;
 const groupsOf = (a)=>(typeof a.starGroups === 'function' ? a.starGroups() : []);
+const RAD = Math.PI / 180, GAP = 0.15, TRIM = 0.84;      // 两个名字之间至少空这么多度;行星名牌的字占整块的几成
+const magOf = (s)=>{ const m = s && (Array.isArray(s.mag) ? Number(s.mag[0]) : Number(s.mag)); return Number.isFinite(m) ? m : 3; };
 const dotOf = (grp)=>grp.children.find((o)=>o.isSprite && o.material && o.material.mtype === 'StarSpriteMesh');
+
+/** 站在球心看,名字各占多大一块(度):[左右, 上下, 半宽, 半高];小于 LOOK_DEG 的会被放大,照放大后的算 */
+export function nameBox(tag, dir, r){
+	const h = Math.max(1e-6, tag.scale.y / r / RAD), k = h < LOOK_DEG ? Math.min(MOST, LOOK_DEG / h) : 1, alt = Math.asin(Math.max(-1, Math.min(1, dir.y))) / RAD;
+	return { yaw: Math.atan2(dir.x, -dir.z) / RAD, alt, w: tag.scale.x / r / RAD * k / 2, h: h * k / 2 };
+}
+const hits = (a, b)=>{
+	const turn = Math.abs(((a.yaw - b.yaw) % 360 + 540) % 360 - 180) * Math.cos((a.alt + b.alt) / 2 * RAD);
+	return turn < a.w + b.w + GAP && Math.abs(a.alt - b.alt) < a.h + b.h + GAP;
+};
 
 export class PlainStars{
 	constructor(a){ this.a = a; this.items = []; this.mesh = null; this.from = null; }
@@ -68,7 +81,7 @@ export class PlainStars{
 		this.drop();
 		this.from = now;
 		const { a } = this, opt = a.chartOpt || {}, items = [];
-		groupsOf(a).forEach((g, k)=>g.children.forEach((grp)=>{ const dot = dotOf(grp); if(dot){ items.push({ grp, dot, k }); } }));
+		groupsOf(a).forEach((g, k)=>g.children.forEach((grp)=>{ const dot = dotOf(grp); if(dot){ items.push({ grp, dot, k, tag: grp.children.find((o)=>o.isSprite && o !== dot) || null }); } }));
 		if(!items.length || !a.group){ return; }
 		const scale = starScale(opt), r = starShell(a, opt), pal = a.pal || {}, tones = [pal.star, pal.dipper, pal.star, pal.mansion, pal.mansion].map(srgb), polar = srgb(pal.polar);
 		const data = new Float32Array(items.length * STRIDE), at = new THREE.Vector3();
@@ -104,6 +117,48 @@ export class PlainStars{
 		let any = false;
 		groupsOf(this.a).forEach((g, i)=>{ const on = g.visible !== false; u.u_on.value[i] = on ? 1 : 0; any = any || on; });
 		this.mesh.visible = any && u.u_light.value > 0;
+		this.names();
+	}
+
+	/** 行星、四轴的名牌占着的几块(字牌四周留了白边,照桌面版排版的口径收一点) */
+	taken(){
+		const { a } = this;
+		a.group.updateWorldMatrix(true, false);
+		const mid = new THREE.Vector3().setFromMatrixPosition(a.group.matrixWorld), unit = new THREE.Vector3().setFromMatrixColumn(a.group.matrixWorld, 0).length(), at = new THREE.Vector3(), out = [];
+		const tags = Array.from((a.planetMap || new Map()).values()).filter((g)=>g.visible !== false && g.userData.tag && g.userData.tag.badge).map((g)=>g.userData.tag.badge);
+		// 开着四角连线时,四轴的字牌归连线那一组
+		tags.concat(a.axesGroup ? a.axesGroup.children.filter((o)=>o.isSprite && o.visible !== false) : []).forEach((o)=>{
+			o.updateWorldMatrix(true, false);
+			at.setFromMatrixPosition(o.matrixWorld).sub(mid);
+			const r = at.length() / unit;
+			if(r > 0){ const b = nameBox(o, at.normalize(), r); out.push({ ...b, w: b.w * TRIM, h: b.h * TRIM }); }
+		});
+		return out;
+	}
+
+	// 头顶在这颗球上是哪一点:左右转不影响谁压着谁,歪了才要重排
+	tilt(){ const e = this.a.group.matrixWorld.elements, d = Math.hypot(e[1], e[5], e[9]) || 1; return [e[1] / d, e[5] / d, e[9] / d]; }
+
+	/** 每帧问一声:球立起来、放平、换了朝向,等它停稳了重排星名 */
+	settle(){
+		if(!this.a.group || !this.up || !this.mesh){ return; }
+		const now = this.tilt(), near = (p, q)=>!!p && Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 2e-3, still = near(this.last, now);
+		this.last = now;
+		if(still && !near(this.up, now)){ this.names(); }
+	}
+
+	/** 哪几颗写名字。看得见的才占位置;行星名牌重画、换语言以后字宽变了,要重排 */
+	names(){
+		const { a } = this, on = groupsOf(a).map((g)=>g.visible !== false), rank = (x)=>(x.k === 0 ? 10 : 0) + magOf(x.grp.planet), dir = new THREE.Vector3();
+		if(!a.group || !this.items.some((x)=>x.tag)){ return; }
+		const put = this.taken();
+		this.up = this.tilt();
+		this.items.filter((x)=>x.tag).sort((p, q)=>rank(p) - rank(q)).forEach((x)=>{
+			if(!on[x.k]){ x.tag.visible = true; return; }
+			const b = nameBox(x.tag, dir.copy(x.grp.position).transformDirection(a.group.matrixWorld), x.grp.position.length());
+			x.tag.visible = !put.some((o)=>hits(o, b));
+			if(x.tag.visible){ put.push(b); }
+		});
 	}
 
 	/** 大小、远近落到精灵与组上:星名、信息卡、摘星、斗柄连线都跟着挪,退出后平面看到的也是这样 */
@@ -127,8 +182,8 @@ export class PlainStars{
 	}
 
 	drop(){
-		this.items.forEach((x)=>{ x.dot.visible = true; });
-		this.items = []; this.from = null;
+		this.items.forEach((x)=>{ x.dot.visible = true; if(x.tag){ x.tag.visible = true; } });
+		this.items = []; this.from = null; this.up = null; this.last = null;
 		if(this.mesh){ if(this.mesh.parent){ this.mesh.parent.remove(this.mesh); } this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null; }
 	}
 }

@@ -1,6 +1,7 @@
 // 沉浸里的天空 · 快放时的星历。主仓一次取一长段(最长两千八百天),新的一段和手上那段大半重叠,每隔三四秒就解一大块、扔一大块,画面跟着一顿;
 // 刚按下快放时手上只有前后几天,还得先等一段。这里按固定的格子取:每格 720 天,点距两天,一次一格,用不着的丢掉;人刚进来、停下来时先把眼前这格备好。
 import { decodeBlock } from '../../../components/planetarium/sky/ephemeris';
+import { fitPlan } from '../../engine/ephemEdge';
 
 export const SPAN = 720, STEP = 2;
 const ORIGIN = 2451545, KEEP = 6, AHEAD_S = 4, AGAIN_S = [5, 10, 20, 40, 60];
@@ -22,9 +23,10 @@ export class FarAhead{
 		if(this.dead || this.busy !== null || this.cells.has(k)){ return null; }
 		const sorry = this.sorry.get(k);
 		if(sorry && this.clock() < sorry.at){ return null; }
+		const from = ORIGIN + k * SPAN, fit = fitPlan({ from, to: from + SPAN, step: STEP });
+		if(!fit){ return null; }       // 整格都在星历外头
 		this.busy = k; this.failed = null;
-		const from = ORIGIN + k * SPAN;
-		return this.store.fetcher(from, from + SPAN, STEP).then((d)=>{
+		return this.store.fetcher(fit.from, fit.to, STEP).then((d)=>{
 			this.busy = null;
 			if(this.dead){ return; }
 			this.cells.set(k, decodeBlock(d)); this.sorry.delete(k); this.failed = null;

@@ -168,12 +168,12 @@ describe('播放时续取', ()=>{
 	});
 	it('取不成(引擎正歇着,当场退回来):隔一小会儿再要一次,不是每一帧;好了接着播', async ()=>{
 		let now = 1000, down = true, asked = 0;
-		const clock = jest.spyOn(Date, 'now').mockImplementation(()=>now);
+		const clock = jest.spyOn(performance, 'now').mockImplementation(()=>now);
 		try{
 			const store = new EphemerisStore((from, to, step)=>{ asked += 1; return down ? Promise.reject(new Error('resting')) : Promise.resolve(fakeBlock({ from, to, step })); });
 			const frames = async (n)=>{ for(let i = 0; i < n; i += 1){ now += 1000 / 72; store.ensure(2461000, 365); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); } };      // eslint-disable-line no-await-in-loop
-			await frames(144); expect(asked).toBeGreaterThan(4); expect(asked).toBeLessThanOrEqual(9);
-			down = false; await frames(24); expect(store.failed).toBe(null); expect(store.find(2461000)).toBeTruthy();
+			await frames(432); expect(asked).toBeGreaterThanOrEqual(3); expect(asked).toBeLessThanOrEqual(5);      // 六秒
+			down = false; await frames(110); expect(store.failed).toBe(null); expect(store.find(2461000)).toBeTruthy();
 		}finally{ clock.mockRestore(); }
 	});
 	it('停着不续取', async ()=>{ expect((await play(0, { wait: 0.1, seconds: 2 })).asked).toBe(0); });

@@ -12,6 +12,8 @@ let host, got;
 beforeEach(()=>{ setLang('zh'); got = []; host = document.createElement('div'); host.className = 'quest-app'; document.body.appendChild(host); });
 afterEach(()=>{ act(()=>{ ReactDOM.unmountComponentAtNode(host); }); host.remove(); setLang('en'); });
 const wait = (ms)=>act(async ()=>{ await new Promise((r)=>setTimeout(r, ms)); });
+// 等到出现为止(机器忙时查一次要好几秒);一直没有就交给后面的断言报
+const until = async (f)=>{ for(let i = 0; i < 100 && !f(); i += 1){ await wait(60); } return f(); };      // eslint-disable-line no-await-in-loop
 const open = (props = {})=>{
 	act(()=>{ ReactDOM.render(<ConfigProvider autoInsertSpaceInButton={false}><GeoCoordModal lat={39.9042} lng={116.4074} onOk={(r)=>got.push(r)} {...props}><button type="button" className="opener">北京</button></GeoCoordModal></ConfigProvider>, host); });
 	act(()=>{ host.querySelector('.opener').click(); });
@@ -62,8 +64,7 @@ test('离线查城市:选中就填好坐标与地名(按界面语言),再改坐�
 	open();
 	const search = ()=>dialog().querySelector('input[type=search]');
 	type(search(), '上海');
-	await wait(900);
-	const row = Array.from(dialog().querySelectorAll('.quest-place-option')).find((b)=>b.querySelector('.quest-place-option-name').textContent === '上海');
+	const row = await until(()=>Array.from(dialog().querySelectorAll('.quest-place-option')).find((b)=>b.querySelector('.quest-place-option-name').textContent === '上海'));
 	expect(!!row).toBe(true);
 	act(()=>{ row.click(); });
 	expect(dialog().querySelector('.quest-place-name').textContent).toBe('上海');
@@ -73,13 +74,13 @@ test('离线查城市:选中就填好坐标与地名(按界面语言),再改坐�
 	setLang('en');
 	open();
 	type(search(), 'Shanghai');
-	await wait(900);
-	act(()=>{ Array.from(dialog().querySelectorAll('.quest-place-option')).find((b)=>/^Shanghai/.test(b.textContent)).click(); });
+	const hit = await until(()=>Array.from(dialog().querySelectorAll('.quest-place-option')).find((b)=>/^Shanghai/.test(b.textContent)));
+	act(()=>{ hit.click(); });
 	press('Use this place');
 	expect(got[1].name).toBe('Shanghai');
 	open();
 	type(search(), 'zzqqxxyy');
-	await wait(900);
+	await until(()=>/No match/.test((dialog().querySelector('.quest-place-empty') || {}).textContent));
 	expect(dialog().querySelector('.quest-place-empty').textContent).toMatch(/No match/);
 	expect(global.fetch.mock.calls.map((c)=>`${c[0]}`)).toEqual([]);
 });

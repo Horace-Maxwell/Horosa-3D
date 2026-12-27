@@ -48,7 +48,7 @@ const ask = (s, scope)=>{ const e = converter.toEn(s, scope || undefined); retur
 
 // 桌面版译得不对的(分区 → 原文 → 英文)。skykind = 资料卡与搜索结果里「这是什么」那一格:说的是一个天体,图层名说的是一类
 const FIX = {
-	planetarium: { 东: 'E', 西: 'W', 星座: 'Constellation', 星官: 'Chinese constellation', 年: 'Year', 月: 'Month', 日: 'Day', 时: 'Hour', 分: 'Minute', 秒: 'Second' },
+	planetarium: { 东: 'E', 西: 'W', 南: 'S', 北: 'N', 星座: 'Constellation', 星官: 'Chinese constellation', 年: 'Year', 月: 'Month', 日: 'Day', 时: 'Hour', 分: 'Minute', 秒: 'Second' },
 	skykind: { 恒星: 'Star', 小行星: 'Asteroid', 行星: 'Planet', 内行星: 'Inner planet', 外行星: 'Outer planet', 星座: 'Constellation' },
 	astrochart3D: { 东: 'E', 西: 'W', 内行星: 'Inner planet', 外行星: 'Outer planet', 头顶: 'Overhead' },
 	// 句式给 null = 不要这条(逐段译更准:「星宿 3°」会译成 Planet 3°)
@@ -59,21 +59,23 @@ const FIX = {
 		北极: 'North Pole', '东点 · 升': 'East Point · Rising', '西点 · 落': 'West Point · Setting',
 		'小限 {0} 年': 'Least: {0} years', '中限 {0} 年': 'Mean: {0} years', '大限 {0} 年': 'Greatest: {0} years',
 		'预测寿数 ≈ {0} 年': 'Predicted Lifespan ≈ {0} years', '宫位：{0}（{1}）': 'Houses: {0} ({1})', '恒星 {0}': 'Star {0}',
-		'第{0}宫非释放位': 'House {0} is not a releasing place', '落 {0} 宫（{1}）': 'In House {0} ({1})',
+		'第{0}宫非释放位': 'House {0} is not a releasing place', '落 {0} 宫（{1}）': 'In House {0} ({1})', '{0}的{1}界': '{1} Bounds of {0}', 底: 'IC',
+		天社: 'Suhail', 帝星: 'Kochab', 天权: 'Megrez', 少卫增八: 'Errai',      // 星盘恒星表上的这几颗:与天文馆同名
 	},
 };
 // 桌面版没有英文的
 const MORE = {
-	视直径: 'Apparent Diameter', 紫微垣: 'Purple Palace', 太微垣: 'Supreme Palace', 天市垣: 'Heavenly Market', 近南极星区: 'Stars near the south celestial pole',
-	上升点: 'Ascendant', 月远地点: 'Lunar Apogee', 月近地点: 'Lunar Perigee', 内行星: 'Inner Planets', 福德: 'Fortune', 底: 'IC',
-	三分相: 'Trine', 停: 'Stop', 慢速: 'Slow', 全部恢复默认: 'Restore All Defaults', 分: 'min', 秒: 's',
-	'{0} 月': { n: 'Month {0}' }, '{0} 日': { n: 'Day {0}' }, '{0} 分': { n: '{0} min' }, '{0}分': { n: '{0} min' }, '前{0} 年': { n: '{0} BCE' },
+	紫微垣: 'Purple Palace', 太微垣: 'Supreme Palace', 天市垣: 'Heavenly Market', 近南极星区: 'Stars near the south celestial pole',
+	月远地点: 'Lunar Apogee', 月近地点: 'Lunar Perigee',
+	停: 'Stop', 慢速: 'Slow',
+	'{0} 日': { n: 'Day {0}' }, '{0}分': { n: '{0} min' }, '前{0} 年': { n: '{0} BCE' },
 	'≈{0}日{1}时': '≈{0} d {1} h', '≈{0}时{1}分': '≈{0} h {1} min', '前≈{0}日{1}时': '≈{0} d {1} h before birth', '前≈{0}时{1}分': '≈{0} h {1} min before birth',
-	'{0}的{1}界': '{1} Bounds of {0}', '{0}世平行·{1}': 'Mundane parallel of {0} · {1}', '{0}急平行·{1}': 'Rapt parallel of {0} · {1}',
+	'{0}世平行·{1}': 'Mundane parallel of {0} · {1}', '{0}急平行·{1}': 'Rapt parallel of {0} · {1}',
 	'南偏西{0}º': 'S {0}º W', '西偏南{0}º': 'W {0}º S', '西偏北{0}º': 'W {0}º N', '北偏西{0}º': 'N {0}º W', '北偏东{0}º': 'N {0}º E', '东偏北{0}º': 'E {0}º N', '东偏南{0}º': 'E {0}º S', '南偏东{0}º': 'S {0}º E',
 	'{0} 周': { 1: '{0} week', n: '{0} weeks' }, '照耀{0}星': { 1: 'shines on {0} planet', n: 'shines on {0} planets' }, '{0}联结': '{0} link', '{0} 落{1}': '{0}: {1}', '{0}→回退{1}': '{0} → fell back to {1}',
-	'{0}180°': '{0} 180°', '{0}相遇': '{0} crossing', '黄道取相位 {0} · {1}相遇': 'Zodiacal aspect {0} · {1} crossing', '{0}计算中…': '{0}: calculating…',
+	'{0}180°': '{0} 180°', '黄道取相位 {0} · {1}相遇': 'Zodiacal aspect {0} · {1} crossing',
 	'暗于 {0} 等': { n: 'fainter than mag {0}' },
+	'当前分宫制{0}宫神星表': 'House Rulers in the Current System {0}',
 	'渲染层装载异常（数据已到）：{0}。可点「重试」。': 'The sphere couldn’t be drawn (the data arrived): {0}. Press “Retry”.',
 };
 // 不许换的:语言按钮写的是那种语言自己的名字
@@ -102,6 +104,10 @@ SIGNS.forEach((x)=>PAGE_KEYS.forEach((p)=>put(texts, x, p)));
 // 星官资料里会写出来的分组与垣墙名
 const sky = (f)=>JSON.parse(fs.readFileSync(path.join(SRC, 'data', f), 'utf8'));
 [...sky('sanyuanWalls.json').walls.map((w)=>w.name), ...sky('chineseAsterisms.json').asterisms.map((a)=>a.group)].forEach((t)=>put(texts, t, 'planetarium'));
+
+// 星盘上的恒星名由计算服务给(flatlib 的 STAR_NAMES),界面源码里没有
+const stars = fs.readFileSync(path.join(SRC, '..', '..', 'flatlib-ctrad2', 'flatlib', 'const.py'), 'utf8').match(/^STAR_NAMES = \{\n([\s\S]*?)^\}/m)[1];
+[...stars.matchAll(/^\s*'[^']*':\s*'([^'，,]+)/gm)].forEach((m)=>put(texts, m[1], 'astrochart3D'));
 
 // 2. 整段
 const words = {};

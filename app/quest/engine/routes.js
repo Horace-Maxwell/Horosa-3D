@@ -8,6 +8,7 @@ import {
 	indiaParams, indiaEngineArgs, finishIndia, electionParams, finishElection,
 } from './javaWire';
 import { ephemSlices, joinEphem } from './ephemSlices';
+import { installEphemEdge } from './ephemEdge';
 
 // 天文馆与浑天仪播放时隔两秒要一次十二宫头,走的是整份天象的接口。只要宫头时引擎有条近路(engine/py/house_cusps.py),数字相同
 const cuspsOnly = (p)=>p.starLimit === 0 && p.includeTraditions === false && p.includeOverlays !== false && !p.includeTrails && !p.includeRiseSet && !p.southchart;
@@ -90,6 +91,7 @@ export function makeHandler(engine, spec, path){
 export function installQuestRoutes(engine, { holdCharts = false } = {}){
 	appCharts = !holdCharts;
 	const offs = Object.keys(QUEST_ROUTES).map((path)=>registerLocalComputeRoute(path, makeHandler(engine, QUEST_ROUTES[path], path)));
+	offs.push(installEphemEdge());
 	setLocalComputeStrict(true);
 	return ()=>{
 		offs.forEach((off)=>off());

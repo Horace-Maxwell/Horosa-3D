@@ -27,7 +27,7 @@ import { xrBoot, setXrLoading, xrLoadingText, XR_FAIL_READ_MS, XR_STALL_MS, CRAS
 import ProfilePanel from './ProfilePanel';
 import { nowProfile, homeNowProfile, deviceNowProfile, profileToFields, profileFromFields, skyProfile, keepSettings, patchFields, settleZone, profileSummary, profileDisplayName, momentInRange, yearLimitText } from './questProfile';
 import { chartPrefs } from './chartPrefs';
-import { MAX_PROFILES, loadProfiles, saveProfile, removeProfile, loadSession, saveSession, newProfileId } from './questStore';
+import { MAX_PROFILES, draftShelf, loadProfiles, saveProfile, removeProfile, loadSession, saveSession, newProfileId } from './questStore';
 import { SCALE_PRESETS, readScalePref, applyScale } from './questScale';
 import { I18N_SCOPE_ATTR } from '../utils/scriptModeScope';
 import { MODULES } from './questModules';
@@ -491,6 +491,7 @@ export default function QuestApp(){
 	const deleteProfile = useCallback((id)=>{
 		const p = loadProfiles().find((x)=>x.id === id);
 		setProfiles(removeProfile(id));
+		chartPage.forget(id);
 		if(p){ forgetResults({ ...fieldsToParams(keepSettings(profileToFields(p), fieldsRef.current)), name: p.name }); }
 	}, []);
 
@@ -549,7 +550,7 @@ export default function QuestApp(){
 
 	// 沉浸面板读写应用:每次渲染把最新状态放进 ref,面板按需来取(不随渲染重建面板)
 	// 「命盘」「关于」两页的状态放在这里:收起面板、换语言都还在;换模块、菜单回首页时小页收起,改过的命盘草稿留着(见 freshPages)
-	const chartPage = useMemo(()=>createChartPage(), []);
+	const chartPage = useMemo(()=>createChartPage({ shelf: draftShelf }), []);
 	const aboutPage = useMemo(()=>createAboutPage(), []);
 	const optionOf = (k)=>(fields[k] ? fields[k].value : undefined);
 	const xrCtxRef = useRef(null);

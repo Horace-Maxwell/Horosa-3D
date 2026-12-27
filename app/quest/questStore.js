@@ -6,6 +6,7 @@ import { safeStorageSetOn } from '../utils/safeStorage';
 
 export const PROFILES_KEY = 'horosa.quest.profiles.v1';
 export const SESSION_KEY = 'horosa.quest.session.v1';
+const DRAFT_KEY = 'horosa.quest.draft.v1';
 export const MAX_PROFILES = 200;
 
 function storage(){
@@ -68,9 +69,17 @@ export function saveProfile(profile){
 }
 
 export function removeProfile(id){
-	const next = readKept().filter((p)=>p.id !== id);
+	const next = readKept().filter((p)=>p.id !== id), half = draftShelf.read();
+	if(half && half.id === id){ draftShelf.write(null); }      // 照着它改到一半的那份也不留
 	return writeJson(PROFILES_KEY, next) ? readable(next) : loadProfiles();
 }
+
+// 命盘页上改到一半、还没起盘的那一份。读不懂的当没有:日期可以还没敲对(那一页自己写着哪里不对),但得是一张命盘的样子
+const isDraft = (p)=>!!p && ['date', 'time', 'zone'].every((k)=>typeof p[k] === 'string') && !!p.place && ['gpsLat', 'gpsLon'].every((k)=>p.place[k] !== null && p.place[k] !== '' && Number.isFinite(Number(p.place[k])));
+export const draftShelf = {
+	read(){ const p = readJson(DRAFT_KEY, null); return isDraft(p) ? p : null; },
+	write(p){ if(p){ writeJson(DRAFT_KEY, p); return; } try{ const s = storage(); if(s){ s.removeItem(DRAFT_KEY); } }catch(e){ /* 存储不可用 */ } },
+};
 
 export function loadSession(){
 	const s = readJson(SESSION_KEY, null);

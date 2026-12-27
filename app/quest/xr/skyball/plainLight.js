@@ -53,7 +53,7 @@ export class PlainLight{
 		['setParams', 'applyOption', 'resetOptions', 'rebuildAll', 'applyStarVisibility'].forEach((k)=>{ if(typeof a[k] === 'function'){ real[k] = a[k]; } });
 		this.real = real;
 		// 桌面版整场重建过:积着的活作废;粗线、收起来的轴当场重清点(见 poke)
-		const whole = (f)=>(...x)=>{ const g = a.group, out = f.apply(a, x); if(a.group !== g){ this.forget(); this.poke(); } return out; };
+		const whole = (f)=>(...x)=>{ const g = a.group, out = f.apply(a, x); if(a.group !== g){ this.forget(); this.stars.names(); this.poke(); } return out; };      // 星名排的时候整盘还没立好:再排一遍
 		if(real.setParams){ const full = whole(real.setParams); over.setParams = (o)=>{ if(!this.light(o)){ full(o); } }; }
 		if(real.rebuildAll){ over.rebuildAll = whole(real.rebuildAll); }
 		if(real.applyOption){
@@ -79,7 +79,7 @@ export class PlainLight{
 	}
 
 	forget(){ this.todo = []; this.stale.clear(); this.staleNear.clear(); }
-	finish(){ if(!this.a.disposed){ while(this.todo.length){ this.todo.shift()(); } } this.forget(); }
+	finish(){ if(!this.a.disposed && this.todo.length){ while(this.todo.length){ this.todo.shift()(); } this.stars.names(); } this.forget(); }
 
 	// 粗线、放大的字牌、站在球心时收起来的轴,都是会话隔一阵清点一次才跟上(见 sceneCare),最上面两层换了人就当帧清点:换一个空的占位,让它马上来
 	poke(){
@@ -92,10 +92,11 @@ export class PlainLight{
 
 	step(){
 		this.live = true;
+		if(!this.a.disposed){ this.stars.settle(); }
 		if(!this.todo.length || this.a.disposed){ return; }
 		const until = clock() + SLICE_MS;
 		do{ this.todo.shift()(); }while(this.todo.length && clock() < until);
-		if(!this.todo.length){ this.poke(); }
+		if(!this.todo.length){ this.stars.names(); this.poke(); }      // 行星名牌换了地方:星名跟着让
 	}
 
 	// ---------- 哪些星体、盘面选项、容许度 ----------
@@ -151,6 +152,7 @@ export class PlainLight{
 			if(!g){ this.staleNear.delete(x.id); this.todo.push(()=>only(x.id, ()=>{ a.initPlanets(a.radius * RING.earth * 1.02, a.planetEarthMap, true); const made = a.planetEarthMap.get(x.id); if(made){ made.visible = shown; } })); }
 			else if(this.staleNear.has(x.id)){ this.todo.push(()=>{ this.staleNear.delete(x.id); if(a.planetEarthMap.get(x.id) === g){ a.dressPlanet(g, g.planet, null, true); } }); }
 		});
+		if(!this.todo.length){ this.stars.names(); }      // 只撤不添:让出来的地方星名补上
 		this.poke();
 		if(!this.live){ this.finish(); }      // 没人每帧来叫:当场画完
 	}

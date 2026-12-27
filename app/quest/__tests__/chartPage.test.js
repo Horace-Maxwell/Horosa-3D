@@ -4,7 +4,7 @@ import { layoutPanel } from '../xr/xrPanel';
 import { cuts, faults } from './helpers/panelInk';
 import { validateProfile, zoneForPlace, profileDisplayName, isAutoName, stepProfileTime, TIME_STEPS } from '../questProfile';
 import { HOUSE_SYSTEM_OPTIONS, buildZodiacOptions, zodiacSelectValue } from '../../constants/AstroConst';
-import { MAX_PROFILES } from '../questStore';
+import { MAX_PROFILES, draftShelf, removeProfile } from '../questStore';
 import { setLang } from '../questI18n';
 
 beforeEach(()=>{ setLang('zh'); });
@@ -426,6 +426,31 @@ describe('接上查找', ()=>{
 		expect(search).toHaveBeenCalledTimes(2);
 		page.act('place', env); page.act('k:q', env); await later(200); jobs[2].rej(new Error('坏')); await later(0);
 		expect(page.state.found).toEqual([]);
+	});
+	test('改到一半退出应用:再打开还在,照样起得了盘;起了盘、撤掉、一格没动过的都不留;坏掉的当没有', ()=>{
+		window.localStorage.clear();
+		const env = envOf({ apply: jest.fn(), save: ()=>true, remove(){}, setOptions(){} }), open = ()=>createChartPage({ search: ()=>Promise.resolve([]), shelf: draftShelf }), KEY = 'horosa.quest.draft.v1', left = ()=>window.localStorage.getItem(KEY);
+		const a = open(); a.act('new', env); expect(left()).toBeNull();                       // 刚点「新建」,一格没动
+		digits('1988').forEach((k)=>a.act(k, env)); expect(left()).toContain('1988-');
+		const b = open(); expect(isEdited(b.state)).toBe(true); expect(b.state.draft.date).toBe(a.state.draft.date); expect(b.state.view).toBe('main');
+		expect(has(b.state, 'cast', env)).toBe(true);
+		b.act('cast', env); expect(env.apply.mock.calls[0][0].date).toMatch(/^1988-/); expect(left()).toBeNull(); expect(open().state.draft).toBeNull();
+		const c = open(); c.act('when', env); c.act('step:1', env); expect(left()).not.toBeNull(); c.act('back', env); c.act('undo', env); expect(left()).toBeNull();
+		['{', '5', '{"date":"1990-01-01"}', '{"date":"1990-01-01","time":"1:0:0","zone":"+08:00","place":{"gpsLat":null,"gpsLon":1}}'].forEach((x)=>{ window.localStorage.setItem(KEY, x); expect(open().state.draft).toBeNull(); });
+		window.localStorage.clear();
+		// 改了又改回去:不算改过;没存成:手里那份还在,本机的也还在
+		const e = open(); e.act('when', env); e.act('step:1', env); expect(left()).not.toBeNull(); e.act('step:-1', env); expect(left()).toBeNull();
+		const full = envOf({ ...env, save: ()=>false }); e.act('step:1', full); e.act('back', full); const mid = e.state.draft; e.act('save-new', full); expect(e.state.draft).toBe(mid); expect(left()).toContain(mid.date); expect(foot(e.state, full).bad).toBe(true);
+		e.forget('b'); expect(left()).not.toBeNull();
+		// 应用已经换到没存成的那一盘上:再点别的、收起面板,那份还留着;存进去了才放手
+		const g = open(), bad = (p)=>{ bad.now = p; return false; }; g.act('new', env); digits('1988').forEach((k)=>g.act(k, env)); g.act('back', env); g.act('save', envOf({ ...env, save: bad }));
+		const after = envOf({ ...env, profile: bad.now, save: ()=>false }); ['saved', 'back', 'when', 'back'].forEach((k)=>g.act(k, after)); g.fresh(); expect(isEdited(g.state)).toBe(true); expect(left()).toContain('1988-');
+		g.act('save', envOf({ ...env, profile: bad.now, save: ()=>true })); expect([left(), g.state.draft, g.state.held]).toEqual([null, null, false]);
+		e.act('step:1', full); e.forget('a'); expect([left(), e.state.draft]).toEqual([null, null]);
+		// 删掉一个命盘:照着它改到一半的那份也不留;别的盘改到一半的留着
+		const d = open(); d.act('when', env); d.act('step:1', env); d.act('back', env); d.act('saved', env); d.act('drop:b', env); d.act('drop:b', env); expect(left()).toContain('"id":"a"');
+		d.act('drop:a', env); d.act('drop:a', env); expect(left()).toBeNull(); expect(d.state.draft).toBeNull();
+		draftShelf.write({ ...ann, date: '1990-06-16' }); removeProfile('b'); expect(left()).not.toBeNull(); removeProfile('a'); expect(left()).toBeNull();
 	});
 	test('先记下状态再叫应用去办;没存进去要说', ()=>{
 		const page = createChartPage({ search: ()=>Promise.resolve([]) }), seen = [];

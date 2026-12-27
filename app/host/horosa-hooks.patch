@@ -499,7 +499,7 @@ index afe0263..d012357 100644
  			this._applyDirRotation(target * eased);
  			// 走过的路实线渐现(setDrawRange 与转角同步 —— 轨迹随转动陆续出现,不提前铺)
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
-index 8a17cce..ded8252 100644
+index 8b4b8a1..f57e13e 100644
 --- a/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/pdSphere/setupView.js
 @@ -12,6 +12,23 @@ import { unitOf, zenithOf, eastPointOf, northPointOf, horizonSelfCheck } from '.
@@ -545,9 +545,9 @@ index 8a17cce..ded8252 100644
 +				if(typeof this.onHoverPoint === 'function'){ this.onHoverPoint(pid); }
 +			}
  		};
+ 		this._onPickDown = (ev)=>{ this._pickDownAt = { x: ev.clientX, y: ev.clientY }; };
  		this._onPickClick = (ev)=>{
- 			// 球心档拖拽松手抑制一次(环视≠点星选行)
-@@ -207,6 +218,46 @@ export const setupViewMethods = {
+@@ -213,6 +224,46 @@ export const setupViewMethods = {
  		el.addEventListener('click', this._onPickClick);
  	},
  
@@ -595,7 +595,7 @@ index 8a17cce..ded8252 100644
  		if(this.disposed || !this.renderer){
  			return;
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js
-index 73ef490..dd1b963 100644
+index 466480c..81617ee 100644
 --- a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallDetail.js
 @@ -34,7 +34,7 @@ export default function SkyBallDetail({ engine }){
@@ -608,7 +608,7 @@ index 73ef490..dd1b963 100644
  				{canTurn && kindOf(ref) !== 'c' ? <XQButton size="small" onClick={()=>engine.goTo(ref)}>转过去</XQButton> : null}
  				{d.names.length ? <p className={`skyball-alias ${SCRIPT_KEEP_CLASS}`}>{d.names.map((x)=><span key={x}>{x}</span>)}</p> : null}
 diff --git a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js
-index 6e0b70b..68ca36c 100644
+index b1fe168..9d67ac9 100644
 --- a/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js
 +++ b/Horosa-Web/astrostudyui/src/components/astro3d/skyball/SkyBallEngine.js
 @@ -28,6 +28,7 @@ import { chart3dFirstSettleEnabled } from '../../../utils/perfFlags';
@@ -863,10 +863,10 @@ index 10a248b..1e46f8b 100644
  						const d = describeEntry(h, catalog, mode, nameOf);
  						return (
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js b/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js
-index 83b31e8..2e46bc3 100644
+index 262eddb..b319cb6 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js
 +++ b/Horosa-Web/astrostudyui/src/components/planetarium/SkyTimePopover.js
-@@ -87,7 +87,7 @@ function Cell({ unit, label, digits, value, onStep, onWrite }){
+@@ -89,7 +89,7 @@ function Cell({ unit, label, digits, value, onStep, onWrite }){
  export const SkyTimePopover = memo(function SkyTimePopover({ time, onChange, onNow }){
  	const live = useRef(time);
  	live.current = time;
@@ -876,20 +876,11 @@ index 83b31e8..2e46bc3 100644
  	const write = (unit, v)=>send(writeMoment(live.current, unit, v));
  	const era = (e)=>{ const t = live.current.clone(); t.ad = e.target.value === 'bc' ? -1 : 1; t.date = Math.min(t.date, t.getMonthDays(t.year * t.ad, t.month)); t.calcJdn(); send(t); };
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js
-index 058c598..c1ae7bd 100644
+index d18cef9..c649962 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js
 +++ b/Horosa-Web/astrostudyui/src/components/planetarium/sky/SkyEngine.js
-@@ -28,14 +28,15 @@ function slerp(a, b, t){
- }
- 
- export class SkyEngine{
--	constructor({ canvas, labels, catalog, onTick, onSelect, onStatus, onView, onApproach }){
-+	constructor({ canvas, labels, catalog, onTick, onSelect, onStatus, onData, onView, onApproach }){
- 		this.canvas = canvas;
- 		this.labels = labels;
- 		this.ctx = labels.getContext('2d');
--		this.on = { onTick, onSelect, onStatus, onView, onApproach };
-+		this.on = { onTick, onSelect, onStatus, onData, onView, onApproach };
+@@ -35,7 +35,8 @@ export class SkyEngine{
+ 		this.on = { onTick, onSelect, onStatus, onView, onApproach, onData };
  		this.catalog = catalog || sharedCatalog();
  		this.unwatch = this.catalog.watch(()=>this.invalidate());
 -		this.renderer = new SkyRenderer(canvas, this.catalog, ()=>this.invalidate());
@@ -898,15 +889,6 @@ index 058c598..c1ae7bd 100644
  		this.overlay = new Overlay(this.catalog);
  		this.view = new SkyView();
  		this.store = new EphemerisStore();
-@@ -171,7 +172,7 @@ export class SkyEngine{
- 	dataArrived(){
- 		if(!this.alive){ return; }
- 		this.status(this.store.failed && !this.store.find(this.jd) ? 'failed' : 'ready');   // 只是边上那几天没补到:眼前这一刻照常
--		if(this.on.onData){ this.on.onData(); }
-+		if(this.on.onData && !this.store.failed){ this.on.onData(); }
- 		if(!this.store.steady || !this.rate || !this.scene){ this.last = 0; }              // 正播着就接着走:清掉上一帧的时刻,这一帧会白白停住
- 		this.invalidate();
- 	}
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js
 index 42c6523..22739b2 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/catalog.js
@@ -929,7 +911,7 @@ index 42c6523..22739b2 100644
  	}
  }
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js
-index 0fd9d40..a2bff64 100644
+index f9fc115..a42196c 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js
 +++ b/Horosa-Web/astrostudyui/src/components/planetarium/sky/ephemeris.js
 @@ -1,11 +1,13 @@
@@ -958,16 +940,7 @@ index 0fd9d40..a2bff64 100644
  	if(!d || d.err){ throw new Error((d && d.err) || 'planetarium.failed'); }
  	return d;
  }
-@@ -100,6 +103,8 @@ export const warmBlock = (jd)=>(recent.some((b)=>jd >= b.jd0 && jd <= b.end) ? P
- 
- const PAUSED_BACK = 1.5, PAUSED_AHEAD = 1.8;
- 
-+const RETRY_MS = 250;
-+
- export class EphemerisStore{
- 	constructor(fetcher){
- 		this.fetcher = fetcher || fetchEphemeris;
-@@ -129,17 +134,24 @@ export class EphemerisStore{
+@@ -132,18 +135,23 @@ export class EphemerisStore{
  
  	// 保证 jd 附近(播放方向上的一段;停着时前后各一两天)有数据;返回这次请求的 promise(不需要时为 null)
  	ensure(jd, rate = 0){
@@ -980,9 +953,8 @@ index 0fd9d40..a2bff64 100644
  		// 正播着、手上那段快用完:从现在起再取一段接上;已经有一笔在路上而且盖得住就等它(开头那一小截只要还盖着就等它到,别作废)
  		const p = this.pending;
  		if(rate && p && jd >= p.from && jd <= p.to && (p.first ? p.rate === rate : (rate >= 0 ? p.to - jd : jd - p.from) > lead)){ return p.promise; }
+ 		if(rate && !p && this.failed && clockMs() - this.failed.t < REST_AFTER_FAIL){ return null; }
 -		if(rate && this.steady && (b ? (rate >= 0 ? b.end - jd : jd - b.jd0) : 0) < Math.abs(rate) * 0.5){ return this.load({ ...firstPlan(jd, rate), rate }); }
-+		// 刚没取成(计算引擎正歇着时当场就退回来):隔一小会儿再要,别每一帧都要一次
-+		if(rate && !p && this.failed && Math.abs(Date.now() - this.failed.at) < RETRY_MS){ return null; }
 +		if(rate && this.steady && left < Math.abs(rate) * 0.5){ return this.load({ ...firstPlan(jd, rate), rate }); }
  		return this.load(blockPlan(jd, rate, this.steady));
  	}
@@ -996,15 +968,6 @@ index 0fd9d40..a2bff64 100644
  	// 手上那段(或在路上的那段)前面剩得不到这么多天就去取下一段。段长有上限:要求的不能多过一段真给得出来的,不然每一帧都嫌不够、每一帧都作废重取
  	leadOf(jd, rate){
  		const want = Math.abs(rate) * 6;
-@@ -166,7 +178,7 @@ export class EphemerisStore{
- 		}, (err)=>{
- 			if(stale()){ return null; }
- 			this.pending = null;
--			this.failed = { message: `${(err && err.message) || err}`, jd: plan.from };
-+			this.failed = { message: `${(err && err.message) || err}`, jd: plan.from, at: Date.now() };
- 			if(this.onChange){ this.onChange(); }
- 			return null;
- 		});
 diff --git a/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js b/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js
 index 7e85d15..aecdef1 100644
 --- a/Horosa-Web/astrostudyui/src/components/planetarium/sky/horizon.js

@@ -175,7 +175,10 @@ describe('真的数据', ()=>{
 		const en = words();
 		expect(en.length).toBeGreaterThan(120);
 		expect(en.filter((x)=>CJK.test(x))).toEqual(['中文']);
-		expect(en).toEqual(expect.arrayContaining(['Naked eye', 'Chinese constellations', 'Sun', 'Julian Day']));
+		expect(en).toEqual(expect.arrayContaining(['Naked Eye', 'Chinese Constellations', 'Sun', 'Julian Day']));
+		const stars = fs.readFileSync(path.join(__dirname, '../../../../flatlib-ctrad2/flatlib/const.py'), 'utf8').match(/^STAR_NAMES = \{\n([\s\S]*?)^\}/m)[1].match(/': '[^'，,]+/g).map((x)=>x.slice(4));      // 星盘上的恒星:名字由计算服务给
+		expect(stars.length).toBeGreaterThan(60); expect(stars.filter((x)=>CJK.test(toEn(x, 'astrochart3D')))).toEqual([]);
+		expect(['牛', '女', '星'].map((x)=>toEn(x, 'xiu'))).toEqual(['Niu', 'Nü', 'Xing']);      // 画布上的宿名:单个字的不当普通词译
 		act(()=>{ mode.setLang('zh'); });
 		const zh = words();                                      // 不等下一拍:对照早已在手
 		expect(scriptMode.currentScriptMode()).toBe('hans');

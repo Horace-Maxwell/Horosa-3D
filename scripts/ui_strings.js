@@ -141,6 +141,12 @@ function createHarvester({ parser, traverse, src }){
 				const v = p.node.value;
 				if(p.node.name.name === 'data-horosa-i18n' && v && v.type === 'StringLiteral'){ v.value.split(/\s+/).filter(Boolean).forEach((s)=>scopes.add(s)); }
 			},
+			// 画布上的字没有元素可标:分区写在画字函数的第五个参数上(chartMeshes.text(字, 字号, 颜色, 字体, 分区))
+			CallExpression(p){
+				const f = p.node.callee, at = p.node.arguments[4];
+				if(!at || f.type !== 'MemberExpression' || f.property.name !== 'text'){ return; }
+				(at.type === 'ConditionalExpression' ? [at.consequent, at.alternate] : [at]).forEach((x)=>{ if(x.type === 'StringLiteral' && x.value){ scopes.add(x.value); } });
+			},
 			// 「第 {n} 宫」渲染成几个相邻的文字节点,显示层先按整行换:照整行收一条
 			JSXElement(p){
 				const parts = [];

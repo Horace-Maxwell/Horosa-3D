@@ -33,6 +33,16 @@ starts.forEach((from, i)=>{
 	if(whole !== joined){ bad.push(`接起来不同:${JSON.stringify(body)}`); }
 	cut += parts.length;
 });
+// 前端认的两头(app/quest/engine/ephemEdge.js)与引擎真有的一致:从头一刻起十五颗都在(再早一点就缺),到末一刻为止也都在;伸出去几年就整段不给
+{
+	const edge = fs.readFileSync(path.join(here, '..', '..', 'app', 'quest', 'engine', 'ephemEdge.js'), 'utf8').match(/DATA_FROM = ([\d.]+), DATA_TO = ([\d.]+)/), [A, B] = edge.slice(1).map(Number);
+	const whole = (d)=>!!d.pos && Array.from({ length: 15 }, (_, j)=>d.pos.startsWith('A', j * 64) && d.pos.substr(j * 64, 8) === 'AAAAAAAA').every((x)=>!x);
+	const head = ask({ from: A, to: A + 400, step: 2 }), early = ask({ from: A - 0.1, to: A + 399.9, step: 2 }), tail = ask({ from: B - 400, to: B, step: 2 });
+	if(!whole(head) || whole(early)){ bad.push(`星历的起点不是 ${A}`); }
+	const last = (d)=>!!d.pos && Buffer.from(d.pos, 'base64').subarray(-720).every((b, i, a)=>i % 48 || !Number.isNaN(a.readDoubleLE(i)));
+	if(!last(tail) || !last(ask({ from: 2816786, to: B, step: 0.25 }))){ bad.push(`到 ${B} 引擎就给不全了`); }
+	if(ask({ from: B - 400, to: B + 1400, step: 2 }).pos){ bad.push('往后伸几年引擎也给:前端不必再截'); }
+}
 // 小行星星历有起讫:跨过那一天的一段不能接(一口气取时缺法不同),得认出来
 {
 	const from = 2157000, parts = ephemSlices({ from, to: from + 2800, step: 2 }), got = parts.map((p)=>ask(p));
