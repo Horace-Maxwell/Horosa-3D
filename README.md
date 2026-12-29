@@ -1,4 +1,32 @@
-# 星阙 3D(头显版)
+# Horosa 3D · 星阙 3D
+
+**[Get it on the Meta Horizon Store](https://www.meta.com/experiences/horosa-3d/1556675444190762/)** (free, Meta Quest 3 and 3S, English and Chinese)
+
+A planetarium you stand inside, and your birth chart in 3D around you.
+
+- **The real night sky** for any date, time and place from 1200 to 2999: nearly 580,000 stars, Western and Chinese constellations, the Moon and planets up close.
+- **Fly into it.** Stars sit at their measured distances; move light-years out and watch the constellations come apart.
+- **Your chart as an armillary sphere.** Stand at the centre or walk around the outside, then fold the whole sky into a flat chart: Western, Qi Zheng Si Yu or Indian.
+- **What you enter stays on the headset.** No account, no uploads. Works offline once the files are down.
+
+You can also [open it in a desktop browser](https://horace-maxwell.github.io/Horosa-3D/). Bugs and ideas: [Issues](https://github.com/Horace-Maxwell/Horosa-3D/issues).
+
+![The Milky Way over a mountain horizon](docs/img/milky-way.jpg)
+
+| Armillary sphere | Constellations | Solar system model |
+|---|---|---|
+| ![A chart drawn as a brass armillary sphere](docs/img/armillary-sphere.jpg) | ![Constellation lines and star names](docs/img/constellations.jpg) | ![The planets in front of you](docs/img/solar-system.jpg) |
+
+---
+
+**[在 Meta 商店安装](https://www.meta.com/experiences/horosa-3d/1556675444190762/)**(免费,Meta Quest 3 / 3S,中英双语)
+
+站在真实的夜空下,走进星星之间;再把自己的星盘立起来,从里面看、绕着外面看。任选 1200 至 2999 年间的时刻与地点,近五十八万颗恒星,西方八十八星座与中国星官都在。一点,整片星空折成一张盘:占星盘、七政四余或印度盘。
+全部在头显上计算,不注册、不上传。也可以[在电脑浏览器里打开](https://horace-maxwell.github.io/Horosa-3D/)。遇到问题、想要什么:[Issues](https://github.com/Horace-Maxwell/Horosa-3D/issues)。
+
+---
+
+## 关于这个仓库
 
 [星阙 Horosa](https://github.com/Horace-Maxwell/Horosa-Web-App-comprehensively-improved-MacOS) 的三个 3D 模块(天文馆 / 主限法天球 / 3D 星盘)做成的 Meta Quest 应用。
 **本机计算**:计算引擎是星阙的计算服务源码,原样跑在头显浏览器的 WebAssembly Python(Pyodide)里;不上传任何数据。联网只为下载应用本身的文件,下完以后断网可用。
