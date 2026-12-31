@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import * as AstroConst from '../../constants/AstroConst';
 import { ChartOptKey, STYLE_PLAIN, defaultChartOpt } from '../../components/astro3d/astro3dMain/sceneConst';
 import { plainTarget } from '../xr/skyball/plainLook';
-import { nameBox } from '../xr/skyball/plainStars';
+import { nameBox } from '../xr/skyball/plainTags';
 import { sameSky } from '../xr/skyball/plainLight';
 import { createLegibility } from '../xr/legible3';
 import { heldFigures } from '../xr/three/heldFigures';

@@ -5,6 +5,7 @@
 // 星名:挨得近的两颗名字会叠在一起(桌面版可以拉近看,头显里不行)。行星名牌先占着位置;二十八宿、北斗、北极先写,别的从亮到暗写,压着已经写了的就不写;指着它时信息卡照样有名字。
 import * as THREE from 'three';
 import { RING, AMBIENT_INTENSITY_DEFAULT, colorToHex } from '../../../components/astro3d/astro3dMain/sceneConst';
+import { hangOf, nameBox, spreadTags, tagBoxes } from './plainTags';
 
 const STRIDE = 8, LOOK_DEG = 0.85, MOST = 2.2;      // 后两个数同 legible3 的缺省
 const RADIUS_DEF = 1.5;
@@ -50,15 +51,10 @@ export const starScale = (opt)=>Math.max(0.3, (Number(opt['恒星半径']) || RA
 /** 「恒星距离行星圈」→ 恒星壳的半径(桌面版 starRadius) */
 export const starShell = (a, opt)=>a.radius * RING.star + (Number(opt['恒星距离行星圈']) || 0) - 50;
 const groupsOf = (a)=>(typeof a.starGroups === 'function' ? a.starGroups() : []);
-const RAD = Math.PI / 180, GAP = 0.15, TRIM = 0.84;      // 两个名字之间至少空这么多度;行星名牌的字占整块的几成
+const RAD = Math.PI / 180, GAP = 0.15;      // 两个名字之间至少空这么多度
 const magOf = (s)=>{ const m = s && (Array.isArray(s.mag) ? Number(s.mag[0]) : Number(s.mag)); return Number.isFinite(m) ? m : 3; };
 const dotOf = (grp)=>grp.children.find((o)=>o.isSprite && o.material && o.material.mtype === 'StarSpriteMesh');
 
-/** 站在球心看,名字各占多大一块(度):[左右, 上下, 半宽, 半高];小于 LOOK_DEG 的会被放大,照放大后的算 */
-export function nameBox(tag, dir, r){
-	const h = Math.max(1e-6, tag.scale.y / r / RAD), k = h < LOOK_DEG ? Math.min(MOST, LOOK_DEG / h) : 1, alt = Math.asin(Math.max(-1, Math.min(1, dir.y))) / RAD;
-	return { yaw: Math.atan2(dir.x, -dir.z) / RAD, alt, w: tag.scale.x / r / RAD * k / 2, h: h * k / 2 };
-}
 const hits = (a, b)=>{
 	const turn = Math.abs(((a.yaw - b.yaw) % 360 + 540) % 360 - 180) * Math.cos((a.alt + b.alt) / 2 * RAD);
 	return turn < a.w + b.w + GAP && Math.abs(a.alt - b.alt) < a.h + b.h + GAP;
@@ -120,39 +116,32 @@ export class PlainStars{
 		this.names();
 	}
 
-	/** 行星、四轴的名牌占着的几块(字牌四周留了白边,照桌面版排版的口径收一点) */
-	taken(){
-		const { a } = this;
-		a.group.updateWorldMatrix(true, false);
-		const mid = new THREE.Vector3().setFromMatrixPosition(a.group.matrixWorld), unit = new THREE.Vector3().setFromMatrixColumn(a.group.matrixWorld, 0).length(), at = new THREE.Vector3(), out = [];
-		const tags = Array.from((a.planetMap || new Map()).values()).filter((g)=>g.visible !== false && g.userData.tag && g.userData.tag.badge).map((g)=>g.userData.tag.badge);
-		// 开着四角连线时,四轴的字牌归连线那一组
-		tags.concat(a.axesGroup ? a.axesGroup.children.filter((o)=>o.isSprite && o.visible !== false) : []).forEach((o)=>{
-			o.updateWorldMatrix(true, false);
-			at.setFromMatrixPosition(o.matrixWorld).sub(mid);
-			const r = at.length() / unit;
-			if(r > 0){ const b = nameBox(o, at.normalize(), r); out.push({ ...b, w: b.w * TRIM, h: b.h * TRIM }); }
-		});
-		return out;
-	}
+	/** 行星、四轴的名牌占着的几块 */
+	taken(){ return tagBoxes(this.a, this.hang); }
 
 	// 头顶在这颗球上是哪一点:左右转不影响谁压着谁,歪了才要重排
 	tilt(){ const e = this.a.group.matrixWorld.elements, d = Math.hypot(e[1], e[5], e[9]) || 1; return [e[1] / d, e[5] / d, e[9] / d]; }
 
-	/** 每帧问一声:球立起来、放平、换了朝向,等它停稳了重排星名 */
+	/** 每帧问一声:球立起来、放平、换了朝向,等它停稳了重排名牌与星名;站进去、捧出来(四轴的字换了挂法)也重排。重排过返回 true */
 	settle(){
-		if(!this.a.group || !this.up || !this.mesh){ return; }
-		const now = this.tilt(), near = (p, q)=>!!p && Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 2e-3, still = near(this.last, now);
-		this.last = now;
-		if(still && !near(this.up, now)){ this.names(); }
+		if(!this.a.group || !this.up){ return false; }
+		const now = this.tilt(), near = (p, q)=>!!p && Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 2e-3, hang = hangOf(this.a, this.hang), still = near(this.last, now) && hang === this.hung;      // 新建的四轴字当帧稍后才挂上去:挂法也要连着两帧一样
+		this.last = now; this.hung = hang;
+		if(!still || (near(this.up, now) && hang === this.hang)){ return false; }
+		this.hang = hang;
+		this.names();
+		return true;
 	}
 
-	/** 哪几颗写名字。看得见的才占位置;行星名牌重画、换语言以后字宽变了,要重排 */
+	/** 行星名牌先让开四轴的字,再定哪几颗恒星写名字。看得见的才占位置;行星名牌重画、换语言以后字宽变了,要重排 */
 	names(){
 		const { a } = this, on = groupsOf(a).map((g)=>g.visible !== false), rank = (x)=>(x.k === 0 ? 10 : 0) + magOf(x.grp.planet), dir = new THREE.Vector3();
-		if(!a.group || !this.items.some((x)=>x.tag)){ return; }
-		const put = this.taken();
+		if(!a.group){ return; }
+		if(this.hang === undefined){ this.hang = hangOf(a); }      // 以后只在 settle 里认:刚重建的字还没挂好,读出来的不算数
+		spreadTags(a, this.hang);
 		this.up = this.tilt();
+		if(!this.items.some((x)=>x.tag)){ return; }
+		const put = this.taken();
 		this.items.filter((x)=>x.tag).sort((p, q)=>rank(p) - rank(q)).forEach((x)=>{
 			if(!on[x.k]){ x.tag.visible = true; return; }
 			const b = nameBox(x.tag, dir.copy(x.grp.position).transformDirection(a.group.matrixWorld), x.grp.position.length());

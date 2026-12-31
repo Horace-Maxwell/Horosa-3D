@@ -4,6 +4,7 @@ import { chart3dInspect, chart3dInsideHide } from '../paneInspect';
 import { chartAspects } from '../aspectStrum';
 import { repaintTextSprites } from '../../../components/astro3d/labelSprite';
 import { PlainLight } from './plainLight';
+import { AXIS_GAP, pullStem } from './plainTags';
 
 const own = (o, k)=>Object.prototype.hasOwnProperty.call(o, k);
 
@@ -20,8 +21,9 @@ export function suspendPlain(a, onBack = null){
 	// 名牌一律竖在星的上方(平面上从正上方看时它往圆心收,重画的那几块会照着收);引线平时由平面那一套排版拉长,这里跟着名牌拉
 	const upright = (grp)=>{
 		putLabel.call(a, grp, 0);
-		const t = grp.userData.tag, pos = t && t.stem && t.stem.geometry && t.stem.geometry.getAttribute('position');
-		if(pos){ const p = t.badge.position; pos.setXYZ(1, p.x * 0.55, p.y * 0.45, p.z * 0.55); pos.needsUpdate = true; }
+		const t = grp.userData.tag;
+		if(t && t.badge){ t.home = t.badge.position.clone(); }      // 让开别的字以前该在的地方(见 plainTags)
+		pullStem(grp);
 	};
 	// 换中心时星体从旧位飞到新位,两头按世界坐标算;沉浸里这套场景装在缩过、摆过的壳里,算出来全挤到中心:算的那一下先把它拿出来
 	const bare = (f)=>{ const p = a.scene && a.scene.parent; if(p){ p.remove(a.scene); } try{ a.scene.updateMatrixWorld(true); return f(); }finally{ if(p){ p.add(a.scene); a.scene.updateMatrixWorld(true); } } };
@@ -49,7 +51,7 @@ export function suspendPlain(a, onBack = null){
 
 // 站在球心时黄道盘上的度数、星座、宫号都落在同一条线上,一个压一个:各排一行挂到线下面(gap = 字高的几倍),线上面留给星体与四轴的名牌。
 // 从外面看时照旧(见 three/sceneCare 的 applyLabelSides)。盘重建后组就换了:换过才重标
-const ROWS = { number: { side: 'below', gap: 0.35 }, sign: { side: 'below', gap: 1.1 }, house: { side: 'below', gap: 3.2 }, axis: { side: 'above', gap: 0.12 } };
+const ROWS = { number: { side: 'below', gap: 0.35 }, sign: { side: 'below', gap: 1.1 }, house: { side: 'below', gap: 3.2 }, axis: { side: 'above', gap: AXIS_GAP } };
 export function rowLabels(a, seen){
 	const w = a.wheelGroup, h = a.houseGroup, x = a.axesGroup;
 	if(seen.w === w && seen.h === h && seen.x === x){ return; }

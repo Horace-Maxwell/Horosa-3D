@@ -11,6 +11,7 @@ import { ChartOptKey, RING, defaultChartOpt, styleOf } from '../../../components
 import { skyPalette } from '../../../components/astro3d/astro3dMain/skyPalette';
 import { shadowMethods } from '../xrSupport';
 import { PlainStars } from './plainStars';
+import { tagLaps } from './plainTags';
 
 const SLICE_MS = 2;                         // 画积着的字图:一帧最多这么久
 const ANGLES = [AstroConst.ASC, AstroConst.DESC, AstroConst.MC, AstroConst.IC];
@@ -65,6 +66,7 @@ export class PlainLight{
 		this.undo = shadowMethods(a, over);
 		if(a.orbits){ a.orbits.autoRotate = false; }      // 平面的镜头不跟着转:头显里转的是这颗球(见 chartTarget.js)
 		this.stars.sync();
+		if(!this.stars.up){ this.stars.names(); }      // 盘里一颗恒星都没有:名牌照样排
 		return this;
 	}
 
@@ -92,7 +94,7 @@ export class PlainLight{
 
 	step(){
 		this.live = true;
-		if(!this.a.disposed){ this.stars.settle(); }
+		if(!this.a.disposed && this.stars.settle()){ this.poke(); }      // 名牌挪了:粗引线当帧跟上
 		if(!this.todo.length || this.a.disposed){ return; }
 		const until = clock() + SLICE_MS;
 		do{ this.todo.shift()(); }while(this.todo.length && clock() < until);
@@ -217,5 +219,5 @@ export class PlainLight{
 		if(a.wake){ a.wake(2); }
 	}
 
-	info(){ return { stars: this.stars.items.length, waiting: this.todo.length }; }
+	info(){ return { stars: this.stars.items.length, waiting: this.todo.length, laps: tagLaps(this.a, this.stars.hang) }; }
 }
