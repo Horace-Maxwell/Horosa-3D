@@ -5,9 +5,9 @@
 // 星名:挨得近的两颗名字会叠在一起(桌面版可以拉近看,头显里不行)。行星名牌先占着位置;二十八宿、北斗、北极先写,别的从亮到暗写,压着已经写了的就不写;指着它时信息卡照样有名字。
 import * as THREE from 'three';
 import { RING, AMBIENT_INTENSITY_DEFAULT, colorToHex } from '../../../components/astro3d/astro3dMain/sceneConst';
-import { hangOf, nameBox, spreadTags, tagBoxes } from './plainTags';
+import { LOOK_DEG, MOST, hangOf, nameBox, spreadTags, tagBoxes } from './plainTags';
 
-const STRIDE = 8, LOOK_DEG = 0.85, MOST = 2.2;      // 后两个数同 legible3 的缺省
+const STRIDE = 8;
 const RADIUS_DEF = 1.5;
 const VS = `
 attribute vec4 a_at;
@@ -61,7 +61,7 @@ const hits = (a, b)=>{
 };
 
 export class PlainStars{
-	constructor(a){ this.a = a; this.items = []; this.mesh = null; this.from = null; }
+	constructor(a){ this.a = a; this.items = []; this.mesh = null; this.from = null; this.held = null; }      // held:捧在面前时谁来排(见 plainHeld)
 
 	// 恒星层是哪一批:重建过(组换了、或组里的换了)就要重拼
 	stamp(){ return [].concat(...groupsOf(this.a).map((g)=>[g, g.children[0], g.children.length])); }
@@ -83,6 +83,7 @@ export class PlainStars{
 		const data = new Float32Array(items.length * STRIDE), at = new THREE.Vector3();
 		items.forEach((x, i)=>{
 			x.base = x.dot.scale.x / scale;
+			if(x.tag){ x.tall = x.tag.userData.questTall || (x.tag.userData.questTall = x.tag.scale.y); }      // 星名没放大时多高
 			at.copy(x.grp.position).normalize();
 			const tone = x.grp.planet && x.grp.planet.isBeiji ? polar : tones[x.k];
 			data.set([at.x, at.y, at.z, x.base, tone[0], tone[1], tone[2], x.k], i * STRIDE);
@@ -135,17 +136,23 @@ export class PlainStars{
 
 	/** 行星名牌先让开四轴的字,再定哪几颗恒星写名字。看得见的才占位置;行星名牌重画、换语言以后字宽变了,要重排 */
 	names(){
-		const { a } = this, on = groupsOf(a).map((g)=>g.visible !== false), rank = (x)=>(x.k === 0 ? 10 : 0) + magOf(x.grp.planet), dir = new THREE.Vector3();
+		const { a } = this, dir = new THREE.Vector3();
 		if(!a.group){ return; }
+		if(this.held && this.held.on){ this.held.again(); return; }
 		if(this.hang === undefined){ this.hang = hangOf(a); }      // 以后只在 settle 里认:刚重建的字还没挂好,读出来的不算数
 		spreadTags(a, this.hang);
 		this.up = this.tilt();
 		if(!this.items.some((x)=>x.tag)){ return; }
-		const put = this.taken();
+		this.pick(this.taken(), (x)=>nameBox(x.tag, dir.copy(x.grp.position).transformDirection(a.group.matrixWorld), x.grp.position.length()));
+	}
+
+	/** 哪几颗恒星写名字:put = 已经占着的几块;boxOf(x) = 这颗的名字占哪一块;touch(p, q) = 碰上没有 */
+	pick(put, boxOf, touch = hits){
+		const on = groupsOf(this.a).map((g)=>g.visible !== false), rank = (x)=>(x.k === 0 ? 10 : 0) + magOf(x.grp.planet);
 		this.items.filter((x)=>x.tag).sort((p, q)=>rank(p) - rank(q)).forEach((x)=>{
 			if(!on[x.k]){ x.tag.visible = true; return; }
-			const b = nameBox(x.tag, dir.copy(x.grp.position).transformDirection(a.group.matrixWorld), x.grp.position.length());
-			x.tag.visible = !put.some((o)=>hits(o, b));
+			const b = boxOf(x);
+			x.tag.visible = !put.some((o)=>touch(o, b));
 			if(x.tag.visible){ put.push(b); }
 		});
 	}

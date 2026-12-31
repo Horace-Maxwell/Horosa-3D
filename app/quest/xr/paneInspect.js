@@ -98,7 +98,7 @@ function axisBadges(a){
 		let best = null;
 		let cos = 0.999;
 		tags.forEach((o)=>{
-			const p = o.position;
+			const p = (o.userData && o.userData.questHome) || o.position;      // 让开别的字挪过的,照原处认(见 skyball/plainHeld)
 			const l = Math.hypot(p.x, p.y, p.z) || 1;
 			const c = (p.x * d.x + p.y * d.y + p.z * d.z) / l;
 			if(c > cos){ cos = c; best = o; }
@@ -178,7 +178,11 @@ export function chart3dInspect(a, { turn = null } = {}){
 		act(id, t){ if(id === MORE){ if(t){ turned.next(idOf(t)); } return; } turned.back(); if(turn){ turn(id); } },
 		position(t){
 			const b = find(t);
-			return b ? worldPos(b.obj) : null;
+			if(!b){ return null; }
+			const home = b.obj.userData && b.obj.userData.questHome;      // 四轴的字让开了:转过去看的还是轴的那一头
+			if(!home || !b.obj.parent){ return worldPos(b.obj); }
+			const v = b.obj.parent.localToWorld(home.clone());
+			return { x: v.x, y: v.y, z: v.z };
 		},
 		// 选中一颗:只突出它的相位线(与平面里点它一样);关掉卡片全部回来
 		select(t){

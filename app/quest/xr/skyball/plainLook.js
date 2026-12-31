@@ -88,7 +88,7 @@ export function plainTarget(a, alive, onBack = null){
 		alive,
 		// 先停平面那几样,再接手改设置;退出时反过来
 		suspend: ()=>{ const undo = suspendPlain(a, onBack); light.begin(); return ()=>{ light.end(); undo(); }; },
-		step: ()=>light.step(),                  // 每帧:改过显示设置、积着的字图画几块
+		step: (ctx)=>light.step(ctx),                  // 每帧:改过显示设置、积着的字图画几块
 		// 指向星体看详情 / 锁定(桌面版提示卡同一出处)。恒星的光点合成一次画了,摘到手上另拼一份
 		inspect: (o)=>{ const base = chart3dInspect(a, o); return { ...base, figure: (t)=>{ const f = base.figure(t); return (f && light.stars.figure(f)) || f; } }; },
 		strings: ()=>chartAspects(a),            // 拨响相位线

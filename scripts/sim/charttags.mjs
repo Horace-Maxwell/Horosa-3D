@@ -47,7 +47,7 @@ export default async (k)=>{
 	await check('天顶朝上 · 前后各挪几刻钟,从四面挨近 Dsc 都不压', async ()=>{
 		for(const m of [-24, -12, 12, 24]){ await cast(near.at + m * 60000); await shot(`tags-up${m > 0 ? '+' : ''}${m}`); await clear(); }
 	});
-	await check('捧在面前,把北交点转到正面:照球心排的那一遍不叠(从外面看的样子看图)', async ()=>{
+	await check('捧在面前,把北交点转到正面:从眼睛看不叠', async ()=>{
 		await cast(near.at); await view('orb'); await panelTap('tab:find'); await panelTap('ball:findcat:body');
 		for(let i = 0; i < 4 && !(await has('ball:find:b:North Node')); i += 1){ await panelTap('ball:find:next'); }
 		await panelTap('ball:find:b:North Node'); await close(); const off = await h.faced('b:North Node'); await frames(40);

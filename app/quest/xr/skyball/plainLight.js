@@ -2,7 +2,7 @@
 // 头显里画面会停住好几帧。沉浸期间换成只动变了的那几样:撤哪颗、添哪颗、哪几条连线、哪几块名牌,字图一帧画几块。
 // 画出来的与桌面版整场重建的一样(单测拿真的 Astro3D 对着比);认不准的(换了时刻、换了主题)照旧交给桌面版。
 //   begin() / end()      进来接手 / 退出放回(没画完的一口气画完)
-//   step()               每帧:画几块积着的字图
+//   step(ctx)            每帧:画几块积着的字图;名牌该让的让开(ctx = 会话给的那一份,认得出人在球里还是球外、眼睛在哪)
 //   a.applyOption        同桌面版;a.tryOption(键, 值) 拖着杆时试看,不存
 import * as THREE from 'three';
 import * as AstroConst from '../../../constants/AstroConst';
@@ -11,6 +11,7 @@ import { ChartOptKey, RING, defaultChartOpt, styleOf } from '../../../components
 import { skyPalette } from '../../../components/astro3d/astro3dMain/skyPalette';
 import { shadowMethods } from '../xrSupport';
 import { PlainStars } from './plainStars';
+import { PlainHeld } from './plainHeld';
 import { tagLaps } from './plainTags';
 
 const SLICE_MS = 2;                         // 画积着的字图:一帧最多这么久
@@ -44,7 +45,7 @@ const TRIED = new Set(['light', 'stars']);      // 拖着杆就看得到变化�
 
 export class PlainLight{
 	constructor(a){
-		this.a = a; this.stars = new PlainStars(a);
+		this.a = a; this.stars = new PlainStars(a); this.held = this.stars.held = new PlainHeld(a, this.stars);
 		this.todo = []; this.stale = new Set(); this.staleNear = new Set();      // 积着的活;名牌要重画的星体(天球上的 / 贴着地球的)
 		this.live = false; this.undo = null;
 	}
@@ -72,6 +73,7 @@ export class PlainLight{
 
 	end(){
 		if(!this.undo){ return; }
+		this.held.leave();
 		this.finish();
 		this.undo(); this.undo = null;
 		this.stars.drop();
@@ -92,10 +94,19 @@ export class PlainLight{
 		shell.add(this.mark);
 	}
 
-	step(){
+	step(ctx){
 		this.live = true;
-		if(!this.a.disposed && this.stars.settle()){ this.poke(); }      // 名牌挪了:粗引线当帧跟上
-		if(!this.todo.length || this.a.disposed){ return; }
+		if(!this.a.disposed){
+			const out = !!ctx && !!ctx.head && ctx.mode !== 'inside';
+			if(!out && this.held.on){ this.held.leave(); this.stars.names(); this.poke(); }      // 走进球里:名牌先回到照球心排的地方
+			if(!out && this.stars.settle()){ this.poke(); }      // 名牌挪了:粗引线当帧跟上
+			this.draw();
+			if(out){ this.held.step(ctx); }      // 排在画字图后面:这一帧刚画的名牌当帧就放好
+		}
+	}
+
+	draw(){
+		if(!this.todo.length){ return; }
 		const until = clock() + SLICE_MS;
 		do{ this.todo.shift()(); }while(this.todo.length && clock() < until);
 		if(!this.todo.length){ this.stars.names(); this.poke(); }      // 行星名牌换了地方:星名跟着让
@@ -219,5 +230,5 @@ export class PlainLight{
 		if(a.wake){ a.wake(2); }
 	}
 
-	info(){ return { stars: this.stars.items.length, waiting: this.todo.length, laps: tagLaps(this.a, this.stars.hang) }; }
+	info(){ return { stars: this.stars.items.length, waiting: this.todo.length, laps: this.held.on ? this.held.laps() : tagLaps(this.a, this.stars.hang), held: this.held.on }; }
 }
